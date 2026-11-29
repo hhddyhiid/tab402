@@ -114,13 +114,13 @@ both only reproduce its answer so the refusal can be explained in plain language
 ### The charge
 
 ```solidity
-Charge(uint256 sessionId, address payee, uint256 amount, bytes32 orderId, uint256 deadline)
+Charge(uint256 sessionId, address payee, uint256 amount, bytes32 orderId, uint256 deadline, bytes32 memo)
 ```
 
-signed with EIP-712 (`name: "Tab402 SpendTab"`, `version: "1"`, `chainId`, `verifyingContract`).
-`orderId` is a random 32-byte value chosen by the buyer; the contract stores it per session, so a
-signature can be settled exactly once and never at another payee or amount (both are inside the
-signed struct).
+signed with EIP-712 (`name: "Tab402 SpendTab"`, `version: "1"`, `chainId`, `verifyingContract`) by
+an EOA or an ERC-1271 contract wallet. `orderId` is issued by the merchant in the 402 challenge and
+the contract stores it per session, so a signature can be settled exactly once; `memo` must hash to
+the resource the payment is for, so a charge cannot be moved to another endpoint.
 
 ### The policy
 
@@ -135,20 +135,23 @@ signed struct).
 | payee allowlist (optional) | if set, the session may only pay listed addresses |
 
 `preview(sessionId, payee, amount)` returns a code (0 ok, 1 inactive, 2 expired, 3 payee,
-4 per-charge, 5 window, 6 lifetime, 7 depth) pointing at the exact session that refused — which
+4 per-charge, 5 window, 6 lifetime, 7 depth, 8 zero payee, 9 zero amount, 10 tab balance,
+11 unknown) pointing at the exact session that refused — which
 is what lets the UI say *"agent B is fine, but agent A already spent 1.25 of its 1.50 window"*
 instead of "execution reverted".
 
 ### Delegation as a budget tree
 
-`openSession(key, parent, policy)` is owner-only for a root session and parent-key-only for a
-child. Static checks reject a child broader than its parent (per-charge, window, lifetime), and
-`charge` walks the ancestor chain at settlement time, checking and debiting **every** level. So:
+`openSession(key, parent, policy, allowPayees)` is owner-only for a root session and parent-key-only
+for a child; the parent (and every ancestor) must be live. Static checks reject a child broader than
+its parent (per-charge, window, lifetime, expiry), and `charge` walks the ancestor chain at
+settlement time, checking and debiting **every** level. So:
 
 * a child's spend consumes the parent's window and lifetime budget;
-* revoking a parent deactivates its direct children, and any deeper descendant is still blocked
-  because its chain contains an inactive session;
-* depth is capped at 4 (`MAX_DEPTH`), so gas stays predictable.
+* revoking a session is one flag and constant gas; descendants are refused at charge time because
+  their chain contains an inactive session, and `status(id)` says which one;
+* a delegated key under a revoked or expired ancestor cannot open new sessions;
+* depth is capped at 4 (`MAX_DEPTH`); the initial allowlist is capped at 32 entries.
 
 ## 4. Security model
 
@@ -156,7 +159,7 @@ child. Static checks reject a child broader than its parent (per-charge, window,
 |---|---|
 | Agent cannot exceed its mandate | every charge checks per-charge, window and lifetime caps on the whole ancestor chain before transferring |
 | Agent cannot drain the tab | funds stay in the contract; only a passing charge moves them, and only to a payee the policy allows |
-| Signature cannot be replayed | `orderUsed[sessionId][orderId]`; a second settlement of the same order reverts, and the merchant refuses it before touching the chain |
+| Signature cannot be replayed | `orderUsed[sessionId][orderId]`; the merchant also issues and remembers each order id and answers an identical retry with the stored receipt instead of charging again |
 | Signature cannot be re-targeted | payee, amount, session and deadline are all inside the EIP-712 struct |
 | Malleable signatures rejected | OpenZeppelin `ECDSA.recover` |
 | Stale quotes rejected | `deadline` (contract) and a 10-minute ceiling (merchant) |
@@ -200,7 +203,8 @@ Discord faucet — it controls the deployed tab, so it is never committed either
 
 The dashboard (`web/`) is a zero-dependency page served by the merchant API: tab balance, the
 session tree with live budget bars, the paid catalogue with "agent A buys / agent B buys"
-buttons, the step-by-step agent log (including plain-language refusals) and the on-chain
+buttons, the animated payment stepper (challenge → policy → sign → settle → receipt) with the
+plain-language refusal and the on-chain
 receipts table.
 
 `make demo` writes `evidence/demo-run.json` and `evidence/DEMO_RUN.md`;
