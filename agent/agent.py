@@ -1,0 +1,197 @@
+"""Tab402 agent client.
+
+The agent owns a *session key* and nothing else: no tUSD8, no native gas, no access to the
+owner's wallet. It reads a 402 challenge, checks its own budget locally (so it can explain a
+refusal before spending a signature), signs an EIP-712 `Charge`, and lets the merchant settle
+it on chain. The on-chain policy is the real guard; the local check only improves the UX.
+
+Run standalone:
+
+    python3 agent/agent.py --server http://127.0.0.1:8402 --agent a --resource /api/v1/market-signal
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import secrets
+import sys
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from lib import tab402  # noqa: E402
+
+
+@dataclass
+class Step:
+    n: int
+    action: str
+    detail: str
+    ok: bool = True
+
+    def as_dict(self) -> dict:
+        return {"n": self.n, "action": self.action, "detail": self.detail, "ok": self.ok}
+
+
+@dataclass
+class BuyResult:
+    ok: bool
+    status: int
+    steps: list[Step] = field(default_factory=list)
+    reason: str = ""
+    data: dict | None = None
+    payment: dict | None = None
+
+    def as_dict(self) -> dict:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "reason": self.reason,
+            "steps": [s.as_dict() for s in self.steps],
+            "data": self.data,
+            "payment": self.payment,
+        }
+
+
+class Agent:
+    def __init__(self, label: str, private_key: str, session_id: int, rpc: str, tab_address: str):
+        self.label = label
+        self.key = private_key
+        self.session_id = int(session_id)
+        self.w3 = tab402.connect(rpc)
+        self.tab = self.w3.eth.contract(
+            address=tab402.Web3.to_checksum_address(tab_address), abi=tab402.artifact("SpendTab").abi
+        )
+        self.address = tab402.Account.from_key(private_key).address
+
+    # ------------------------------------------------------------------
+    def _http(self, url: str, payment: str | None = None) -> tuple[int, dict, dict]:
+        req = urllib.request.Request(url, headers={"accept": "application/json"})
+        if payment:
+            req.add_header("X-PAYMENT", payment)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                body = resp.read().decode()
+                return resp.status, dict(resp.headers), json.loads(body) if body else {}
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode()
+            try:
+                payload = json.loads(body)
+            except json.JSONDecodeError:
+                payload = {"raw": body}
+            return exc.code, dict(exc.headers), payload
+
+    # ------------------------------------------------------------------
+    def buy(self, server: str, resource: str) -> BuyResult:
+        steps: list[Step] = []
+        url = server.rstrip("/") + resource
+
+        # 1. Ask for the resource without paying.
+        status, _headers, body = self._http(url)
+        steps.append(Step(1, "request", f"GET {resource} -> HTTP {status}"))
+        if status != 402:
+            return BuyResult(False, status, steps, reason="expected a 402 challenge, got something else")
+
+        accepts = (body.get("accepts") or [{}])[0]
+        price = int(accepts.get("maxAmountRequired", body.get("price", 0)))
+        payee = accepts.get("payTo") or body.get("payTo")
+        network = accepts.get("network", "")
+        steps.append(
+            Step(
+                2,
+                "challenge",
+                f"402 from {network}: {tab402.fmt(price)} tUSD8 to {payee[:10]}… for {accepts.get('resource', resource)}",
+            )
+        )
+
+        # 2. Local budget guard (the chain enforces the same limits again).
+        window_left, total_left, per_charge_left = tab402.remaining(self.tab, self.session_id)
+        cap = min(window_left, total_left, per_charge_left)
+        steps.append(
+            Step(
+                3,
+                "budget",
+                f"session {self.session_id}: per-charge {tab402.fmt(per_charge_left)}, "
+                f"window {tab402.fmt(window_left)}, lifetime {tab402.fmt(total_left)} left",
+            )
+        )
+        code, _failing = tab402.preview(self.tab, self.session_id, payee, price)
+        if code != 0 or price > cap:
+            reason = tab402.REASON.get(code) or "amount above the remaining budget"
+            if tab402.REASON.get(code) == "ok" and price > cap:
+                reason = "amount above the remaining budget"
+            steps.append(Step(4, "refuse", f"local guard: {reason} - not signing", ok=False))
+            return BuyResult(False, 402, steps, reason=reason)
+
+        # 3. Sign the charge (the key never leaves the agent).
+        order_id = secrets.token_bytes(32)
+        deadline = int(time.time()) + 240
+        memo = tab402.Web3.keccak(text=f"{self.label}:{resource}")
+        signature = tab402.sign_charge(
+            self.key, tab402.Web3.to_checksum_address(self.tab.address), self.w3.eth.chain_id,
+            self.session_id, payee, price, order_id, deadline,
+        )
+        steps.append(Step(4, "sign", f"EIP-712 Charge signed by {self.address[:10]}… (no gas, no token)"))
+
+        # 4. Retry with the payment inside the header.
+        payload = {
+            "x402Version": 1,
+            "scheme": "tab402-exact",
+            "sessionId": self.session_id,
+            "payer": self.address,
+            "payTo": payee,
+            "amount": str(price),
+            "orderId": "0x" + order_id.hex(),
+            "deadline": deadline,
+            "memo": "0x" + memo.hex(),
+            "signature": signature,
+        }
+        header = base64.b64encode(json.dumps(payload).encode()).decode()
+        status, headers, body = self._http(url, payment=header)
+        steps.append(Step(5, "settle", f"GET with X-PAYMENT -> HTTP {status}"))
+
+        if status != 200:
+            reason = body.get("error") or body.get("reason") or f"HTTP {status}"
+            detail = body.get("detail") or ""
+            steps.append(Step(6, "refused", f"{reason}{(' - ' + detail) if detail else ''}", ok=False))
+            return BuyResult(False, status, steps, reason=reason)
+
+        receipt_raw = headers.get("X-PAYMENT-RESPONSE") or headers.get("x-payment-response")
+        payment = json.loads(base64.b64decode(receipt_raw)) if receipt_raw else None
+        steps.append(
+            Step(
+                6,
+                "receipt",
+                f"settled in tx {payment['txHash'][:18]}… , {tab402.fmt(price)} tUSD8 moved to the merchant"
+                if payment
+                else "paid, no receipt header",
+            )
+        )
+        return BuyResult(True, 200, steps, data=body, payment=payment)
+
+
+def _main() -> int:
+    ap = argparse.ArgumentParser(description="Buy one Tab402 resource as an agent")
+    ap.add_argument("--server", default=os.environ.get("TAB402_SERVER", "http://127.0.0.1:8402"))
+    ap.add_argument("--agent", default="a", choices=["a", "b"])
+    ap.add_argument("--resource", default="/api/v1/market-signal")
+    args = ap.parse_args()
+
+    suffix = args.agent.upper()
+    key = os.environ[f"AGENT_{suffix}_KEY"]
+    session_id = int(os.environ[f"AGENT_{suffix}_SESSION"])
+    agent = Agent(args.agent, key, session_id, os.environ["RPC_URL"], os.environ["TAB_ADDRESS"])
+    result = agent.buy(args.server, args.resource)
+    print(json.dumps(result.as_dict(), indent=2, ensure_ascii=False))
+    return 0 if result.ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

@@ -1,0 +1,16 @@
+# build artifacts
+contracts/out/
+contracts/cache/
+__pycache__/
+*.pyc
+
+# secrets and local env
+secrets/
+.env
+.env.demo
+.env.testnet
+.env.local
+
+# local run leftovers
+anvil*.log
+evidence/*.log

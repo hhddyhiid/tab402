@@ -1,0 +1,30 @@
+# Tab402 - build, test, demo
+PATH := /workspace/bin:$(PATH)
+export PATH
+
+.PHONY: build test test-fork demo testnet serve clean
+
+build:
+	cd contracts && forge build
+
+test: test-fork
+	cd contracts && forge test --no-match-path 'test/fork/*'
+
+test-fork:
+	cd contracts && forge test --match-path 'test/fork/*'
+
+## Full end-to-end run on a local fork of Aevum (no faucet needed)
+demo:
+	python3 ops/demo.py
+
+## Deploy to Aevum testnet (once) and run the flow with real tUSD8
+testnet:
+	python3 ops/testnet_run.py
+
+## Merchant API + dashboard on http://127.0.0.1:8402 using .env.testnet
+serve:
+	env $$(grep -v '^#' .env.testnet | xargs) python3 server/app.py
+
+clean:
+	cd contracts && forge clean
+	rm -rf evidence/demo-run.json evidence/testnet-run.json

@@ -1,0 +1,262 @@
+"""Shared helpers for Tab402: chain access, EIP-712 charge signing, receipts.
+
+Everything here talks to a plain EVM JSON-RPC endpoint; nothing is Aevum-specific except the
+defaults, so the same code runs against a local fork, anvil, or the live testnet.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from eth_account import Account
+from eth_account.messages import encode_typed_data
+from web3 import Web3
+from web3.contract import Contract
+from web3.contract.contract import ContractEvent
+
+ROOT = Path(__file__).resolve().parent.parent
+ARTIFACT_DIR = ROOT / "contracts" / "out"
+
+# Official QDay Aevum testnet parameters (see qday.io/official-links).
+AEVUM_RPC = "https://rpc-test.qday.info"
+AEVUM_CHAIN_ID = 44005
+AEVUM_EXPLORER = "https://explorer-test.qday.info"
+TUSD8 = "0x456569838f1d43009A91ebA4263147Afd7233483"
+TUSD8_DECIMALS = 6
+ENTRYPOINT_V07 = "0x0000000071727De22E5E9d8BAf0edAc6f37da032"
+
+# Policy refusal codes returned by SpendTab.preview / SpendTab.remaining.
+REASON = {
+    0: "ok",
+    1: "session revoked (inactive)",
+    2: "session expired",
+    3: "payee not on the session allowlist",
+    4: "amount above the per-charge cap",
+    5: "window budget exhausted",
+    6: "lifetime budget exhausted",
+    7: "unknown session or delegation depth exceeded",
+}
+
+
+def fmt(amount: int, decimals: int = TUSD8_DECIMALS) -> str:
+    """Human tUSD8 string, e.g. 250000 -> '0.25'."""
+    return f"{amount / 10**decimals:.{decimals}f}".rstrip("0").rstrip(".") or "0"
+
+
+def parse(text: str, decimals: int = TUSD8_DECIMALS) -> int:
+    whole, _, frac = str(text).partition(".")
+    frac = (frac + "0" * decimals)[:decimals]
+    return int(whole or "0") * 10**decimals + int(frac or "0")
+
+
+@dataclass
+class Artifact:
+    abi: list
+    bytecode: str
+
+
+def artifact(contract: str, file: str | None = None) -> Artifact:
+    """Load a compiled contract from contracts/out (run `forge build` first)."""
+    name = file or contract
+    path = ARTIFACT_DIR / f"{name}.sol" / f"{contract}.json"
+    if not path.exists():
+        raise FileNotFoundError(f"{path} missing - run `forge build` in contracts/ first")
+    data = json.loads(path.read_text())
+    bytecode = data.get("bytecode", {}).get("object", "")
+    return Artifact(abi=data["abi"], bytecode=bytecode)
+
+
+def connect(rpc: str | None = None) -> Web3:
+    from web3 import HTTPProvider
+
+    url = rpc or os.environ.get("RPC_URL") or AEVUM_RPC
+    w3 = Web3(HTTPProvider(url))
+    if not w3.is_connected():
+        raise RuntimeError(f"cannot reach RPC {url}")
+    return w3
+
+
+def deploy(w3: Web3, acct: Any, art: Artifact, *args: Any, gas: int = 3_000_000) -> Contract:
+    factory = w3.eth.contract(abi=art.abi, bytecode=art.bytecode)
+    nonce = w3.eth.get_transaction_count(acct.address)
+    tx = factory.constructor(*args).build_transaction(
+        {
+            "from": acct.address,
+            "nonce": nonce,
+            "gas": gas,
+            "gasPrice": w3.eth.gas_price,
+            "chainId": w3.eth.chain_id,
+        }
+    )
+    signed = acct.sign_transaction(tx)
+    h = w3.eth.send_raw_transaction(signed.raw_transaction)
+    rc = w3.eth.wait_for_transaction_receipt(h)
+    if rc.status != 1:
+        raise RuntimeError(f"deploy failed: {h.hex()}")
+    return w3.eth.contract(address=rc.contractAddress, abi=art.abi)
+
+
+def send(w3: Web3, acct: Any, fn: Any, gas: int = 2_000_000, value: int = 0) -> dict:
+    """Sign and send one contract call, wait for the receipt, and return it."""
+    tx = fn.build_transaction(
+        {
+            "from": acct.address,
+            "nonce": w3.eth.get_transaction_count(acct.address),
+            "gas": gas,
+            "gasPrice": w3.eth.gas_price,
+            "chainId": w3.eth.chain_id,
+            "value": value,
+        }
+    )
+    signed = acct.sign_transaction(tx)
+    h = w3.eth.send_raw_transaction(signed.raw_transaction)
+    rc = w3.eth.wait_for_transaction_receipt(h)
+    if rc["status"] != 1:
+        raise RuntimeError(f"transaction reverted: {rc['transactionHash'].to_0x_hex()}")
+    return rc
+
+
+def send_native(w3: Web3, acct: Any, to: str, amount: int, gas: int = 60_000) -> dict:
+    """Plain native-value transfer (used to top up a session key's gas)."""
+    tx = {
+        "from": acct.address,
+        "to": Web3.to_checksum_address(to),
+        "value": amount,
+        "nonce": w3.eth.get_transaction_count(acct.address),
+        "gas": gas,
+        "gasPrice": w3.eth.gas_price,
+        "chainId": w3.eth.chain_id,
+    }
+    signed = acct.sign_transaction(tx)
+    h = w3.eth.send_raw_transaction(signed.raw_transaction)
+    rc = w3.eth.wait_for_transaction_receipt(h)
+    if rc["status"] != 1:
+        raise RuntimeError(f"transaction reverted: {rc['transactionHash'].to_0x_hex()}")
+    return rc
+
+
+def typed_data(tab_address: str, chain_id: int, session_id: int, payee: str, amount: int, order_id: bytes, deadline: int) -> dict:
+    return {
+        "types": {
+            "EIP712Domain": [
+                {"name": "name", "type": "string"},
+                {"name": "version", "type": "string"},
+                {"name": "chainId", "type": "uint256"},
+                {"name": "verifyingContract", "type": "address"},
+            ],
+            "Charge": [
+                {"name": "sessionId", "type": "uint256"},
+                {"name": "payee", "type": "address"},
+                {"name": "amount", "type": "uint256"},
+                {"name": "orderId", "type": "bytes32"},
+                {"name": "deadline", "type": "uint256"},
+            ],
+        },
+        "primaryType": "Charge",
+        "domain": {
+            "name": "Tab402 SpendTab",
+            "version": "1",
+            "chainId": chain_id,
+            "verifyingContract": Web3.to_checksum_address(tab_address),
+        },
+        "message": {
+            "sessionId": int(session_id),
+            "payee": Web3.to_checksum_address(payee),
+            "amount": int(amount),
+            "orderId": order_id,
+            "deadline": int(deadline),
+        },
+    }
+
+
+def sign_charge(agent_key: str, tab_address: str, chain_id: int, session_id: int, payee: str, amount: int, order_id: bytes, deadline: int) -> str:
+    """EIP-712 signature the agent key hands to the merchant. The key stays local."""
+    data = typed_data(tab_address, chain_id, session_id, payee, amount, order_id, deadline)
+    signed = Account.sign_typed_data(agent_key, full_message=data)
+    return signed.signature.to_0x_hex()
+
+
+def preview(tab: Contract, session_id: int, payee: str, amount: int) -> tuple[int, int]:
+    code, failing = tab.functions.preview(session_id, Web3.to_checksum_address(payee), amount).call()
+    return int(code), int(failing)
+
+
+def remaining(tab: Contract, session_id: int) -> tuple[int, int, int]:
+    window_left, total_left, per_charge_left = tab.functions.remaining(session_id).call()
+    return int(window_left), int(total_left), int(per_charge_left)
+
+
+def session(tab: Contract, session_id: int) -> dict:
+    s = tab.functions.session(session_id).call()
+    return {
+        "id": session_id,
+        "key": s[0],
+        "parent": int(s[1]),
+        "expiresAt": int(s[2]),
+        "epochLength": int(s[3]),
+        "windowStart": int(s[4]),
+        "perChargeCap": int(s[5]),
+        "windowCap": int(s[6]),
+        "totalCap": int(s[7]),
+        "windowSpent": int(s[8]),
+        "totalSpent": int(s[9]),
+        "allowDelegate": s[10],
+        "active": s[11],
+        "label": s[12].hex(),
+    }
+
+
+def charge(
+    w3: Web3,
+    relayer: Any,
+    tab: Contract,
+    session_id: int,
+    payee: str,
+    amount: int,
+    order_id: bytes,
+    deadline: int,
+    memo: bytes,
+    signature: str,
+    gas: int = 400_000,
+) -> dict:
+    """The merchant (relayer) submits the agent's signature. The agent pays no gas."""
+    fn = tab.functions.charge(session_id, Web3.to_checksum_address(payee), amount, order_id, deadline, memo, signature)
+    return send(w3, relayer, fn, gas=gas)
+
+
+def _event(tab: Contract, name: str) -> ContractEvent:
+    return getattr(tab.events, name)
+
+
+def charged_events(tab: Contract, from_block: int = 0, to_block: str = "latest") -> list[dict]:
+    logs = _event(tab, "Charged").get_logs(from_block=from_block, to_block=to_block)
+    out = []
+    for log in logs:
+        a = log["args"]
+        out.append(
+            {
+                "sessionId": int(a["sessionId"]),
+                "payee": a["payee"],
+                "amount": int(a["amount"]),
+                "orderId": "0x" + a["orderId"].hex(),
+                "signer": a["signer"],
+                "windowSpent": int(a["windowSpent"]),
+                "totalSpent": int(a["totalSpent"]),
+                "memo": "0x" + a["memo"].hex(),
+                "txHash": log["transactionHash"].to_0x_hex(),
+                "blockNumber": int(log["blockNumber"]),
+            }
+        )
+    return out
+
+
+def explorer_tx(h: str) -> str:
+    return f"{AEVUM_EXPLORER}/tx/{h}"
+
+
+def explorer_address(a: str) -> str:
+    return f"{AEVUM_EXPLORER}/address/{a}"

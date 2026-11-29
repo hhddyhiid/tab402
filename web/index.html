@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tab402 — spending tabs for AI agents</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div class="brand">
+        <span class="logo">T</span>
+        <div>
+          <h1>Tab402</h1>
+          <p class="tag">Stablecoin spending tabs for AI agents · QDay Aevum testnet</p>
+        </div>
+      </div>
+      <div class="net" id="net">connecting…</div>
+    </header>
+
+    <main>
+      <section class="cards">
+        <div class="card">
+          <h2>Tab balance</h2>
+          <p class="big" id="balance">—</p>
+          <p class="muted" id="tabaddr">—</p>
+        </div>
+        <div class="card">
+          <h2>Merchant received</h2>
+          <p class="big" id="merchant">—</p>
+          <p class="muted" id="merchantaddr">—</p>
+        </div>
+        <div class="card">
+          <h2>Charges settled</h2>
+          <p class="big" id="chargecount">—</p>
+          <p class="muted">one on-chain receipt per API call</p>
+        </div>
+      </section>
+
+      <section>
+        <h2 class="section">Sessions</h2>
+        <p class="muted">
+          Each agent key gets a policy: a per-charge cap, a window budget, a lifetime budget and an
+          expiry. A session can delegate a narrower child session; the child's spend always draws
+          from the parent's budget.
+        </p>
+        <div id="sessions" class="grid"></div>
+      </section>
+
+      <section>
+        <h2 class="section">Paid API</h2>
+        <p class="muted">
+          An unpaid request gets <code>402 Payment Required</code> with the accepted terms. The agent
+          signs an EIP-712 charge, the merchant settles it and returns the data with a receipt.
+        </p>
+        <div id="resources" class="grid"></div>
+      </section>
+
+      <section>
+        <h2 class="section">Agent activity</h2>
+        <div id="log" class="log"><p class="muted">Press a buy button to run the agent flow.</p></div>
+      </section>
+
+      <section>
+        <h2 class="section">Receipts</h2>
+        <div class="table-wrap">
+          <table id="receipts">
+            <thead>
+              <tr>
+                <th>session</th>
+                <th>amount</th>
+                <th>order</th>
+                <th>tx</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="controls" class="controls hidden">
+        <h2 class="section">Owner controls (demo)</h2>
+        <button id="revoke">Revoke root session</button>
+        <button id="withdraw">Withdraw 1.00 tUSD8</button>
+        <span class="muted" id="controlnote"></span>
+      </section>
+    </main>
+
+    <footer class="muted">
+      tUSD8 and tQDAY are test tokens with no value. Contracts, prices and agents in this page run on
+      QDay's test network.
+    </footer>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>
