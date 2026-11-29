@@ -201,6 +201,51 @@ class PaymentFlowTest(SDKTest):
         self.assertTrue(ctx.exception.order_id.startswith("0x"))
         self.assertIn("recover", str(ctx.exception))
 
+    def test_a_lost_response_hands_back_a_full_url_to_recover(self):
+        """`recover()` must not depend on the client having been built with `network=`."""
+        client = _client()  # no network: the documented three-line usage
+        full = self.base + "/api/v1/market-signal"
+        original = client._request
+
+        def flaky(url, payment=None, refetch=None):
+            if payment:
+                raise Tab402Error("connection reset by peer")
+            return original(url, payment, refetch)
+
+        client._request = flaky
+        with self.assertRaises(SettlementUnknown) as ctx:
+            client.pay(full)
+        self.assertEqual(ctx.exception.resource, full)
+        seen = {}
+
+        def capture(url, payment=None, refetch=None):
+            seen["url"] = url
+            raise Tab402Error("stop here")
+
+        client._request = capture
+        with self.assertRaises(Tab402Error):
+            client.recover(ctx.exception.resource, ctx.exception.order_id)
+        self.assertEqual(seen["url"], full)
+
+    def test_settlement_pending_is_not_a_refusal(self):
+        """A 402 that says the broadcast is still pending must not look like a policy refusal,
+        or an agent loop takes a fresh quote and pays a second time."""
+        client = _client(network=self.base)
+        original = client._request
+
+        def pending(url, payment=None, refetch=None):
+            if payment:
+                return 402, {}, {"error": "settlement pending", "detail": "retry in a moment"}
+            return original(url, payment, refetch)
+
+        client._request = pending
+        with self.assertRaises(SettlementUnknown) as ctx:
+            client.pay("/api/v1/market-signal")
+        self.assertTrue(ctx.exception.resource.startswith("http"))
+        # try_fetch only swallows a real refusal: an unknown settlement must surface
+        with self.assertRaises(SettlementUnknown):
+            client.try_fetch("/api/v1/market-signal")
+
     def test_fetch_returns_body_only(self):
         client = _client(network=self.base)
         body = client.fetch("/api/v1/sentiment")

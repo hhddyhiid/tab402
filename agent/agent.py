@@ -58,6 +58,7 @@ class BuyResult:
     reason: str = ""
     data: dict | None = None
     payment: dict | None = None
+    order_id: str | None = None  # set once a charge was signed, so a lost answer can be recovered
 
     def as_dict(self) -> dict:
         return {
@@ -67,6 +68,7 @@ class BuyResult:
             "steps": [s.as_dict() for s in self.steps],
             "data": self.data,
             "payment": self.payment,
+            "orderId": self.order_id,
         }
 
 
@@ -91,7 +93,7 @@ class Agent:
             req.add_header("X-PAYMENT-REFETCH", refetch)
         opener = urllib.request.build_opener(_NoRedirect)
         try:
-            with opener.open(req, timeout=45) as resp:
+            with opener.open(req, timeout=120) as resp:
                 body = resp.read(MAX_RESPONSE).decode()
                 return resp.status, dict(resp.headers), json.loads(body) if body else {}
         except urllib.error.HTTPError as exc:
@@ -139,6 +141,8 @@ class Agent:
         problems = []
         if max_price is not None and price > max_price:
             problems.append(f"challenge asks {tab402.fmt(price)}, above the {tab402.fmt(max_price)} ceiling")
+        if price <= 0:
+            problems.append(f"challenge asks a non-positive amount ({price})")
         if not payee or not isinstance(payee, str):
             problems.append("challenge has no payee")
         if accepts.get("chainId") != self.w3.eth.chain_id:
@@ -181,7 +185,10 @@ class Agent:
         # 3. Sign the charge (the key never leaves the agent). The memo commits to the resource
         #    path and is part of the signature, so the merchant can prove what this paid for.
         deadline = int(time.time()) + 240
-        memo = tab402.resource_memo(resource)
+        # the merchant signs and checks the memo against the *path*: a query string is not part of
+        # the resource and must not change the hash
+        from urllib.parse import urlparse as _urlparse
+        memo = tab402.resource_memo(_urlparse(resource).path or resource)
         signature = tab402.sign_charge(
             self.key, tab402.Web3.to_checksum_address(self.tab.address), self.w3.eth.chain_id,
             self.session_id, payee, price, order_id, deadline, memo,
@@ -215,8 +222,14 @@ class Agent:
         if status != 200:
             reason = body.get("error") or body.get("reason") or f"HTTP {status}"
             detail = body.get("detail") or ""
+            if status == 0 or status >= 500 or str(body.get("error", "")).startswith("settlement pending"):
+                # the charge is signed and may have been broadcast: hand back the order id so the
+                # caller recovers it instead of signing a second payment
+                steps.append(Step(6, "settlement unknown", f"{reason}{(' - ' + detail) if detail else ''}", ok=False))
+                return BuyResult(False, status or 504, steps, reason=reason + " (recover this order before paying again)",
+                                 order_id="0x" + order_id.hex())
             steps.append(Step(6, "refused", f"{reason}{(' - ' + detail) if detail else ''}", ok=False))
-            return BuyResult(False, status, steps, reason=reason)
+            return BuyResult(False, status, steps, reason=reason, order_id="0x" + order_id.hex())
 
         receipt_raw = headers.get("X-PAYMENT-RESPONSE") or headers.get("x-payment-response")
         payment = json.loads(base64.b64decode(receipt_raw)) if receipt_raw else None
@@ -229,7 +242,7 @@ class Agent:
         else:
             detail = "paid, no receipt header"
         steps.append(Step(6, "receipt", detail))
-        return BuyResult(True, 200, steps, data=body, payment=payment)
+        return BuyResult(True, 200, steps, data=body, payment=payment, order_id="0x" + order_id.hex())
 
 
 def _main() -> int:

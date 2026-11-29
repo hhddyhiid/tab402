@@ -434,11 +434,24 @@ class Tab402Client:
             # letting the caller pay a second time for the same purchase
             raise SettlementUnknown(
                 f"the settlement request failed ({exc}); order {self.last_order_id} may still land — "
-                f"call recover({path!r}, {self.last_order_id!r}) before paying again",
-                self.last_order_id, path,
+                f"call recover({url!r}, {self.last_order_id!r}) before paying again",
+                self.last_order_id, url,
             ) from exc
         if status != 200:
             reason = body.get("error") or body.get("detail") or f"merchant answered {status}"
+            # a broadcast the merchant has not seen mined yet is not a refusal: the payment may
+            # land, so the caller must recover this order instead of taking a fresh quote
+            if status == 402 and str(body.get("error", "")).startswith("settlement pending"):
+                raise SettlementUnknown(
+                    f"settlement still pending ({reason}); order {self.last_order_id} may land — "
+                    f"call recover({url!r}, {self.last_order_id!r}) before paying again",
+                    self.last_order_id, url,
+                )
+            if status >= 500:
+                raise SettlementUnknown(
+                    f"merchant answered {status} ({reason}); order {self.last_order_id} may still land",
+                    self.last_order_id, url,
+                )
             if status == 402:
                 raise PaymentRequired(str(reason), body)
             raise Tab402Error(f"settlement failed ({status}): {reason}")

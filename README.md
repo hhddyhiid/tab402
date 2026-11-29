@@ -295,7 +295,8 @@ settlement time, checking and debiting **every** level. So:
 | Fee cannot be abused | capped at 500 bps in the contract, charged on the gross amount, and `facilitator` must be non-zero whenever the rate is |
 | Signature cannot be replayed | `orderUsed[sessionId][orderId]`; the merchant also issues and remembers each order id and answers an identical retry with the stored receipt instead of charging again |
 | A paid body cannot be read by a bystander | the `charge` signature is public calldata, so the merchant never unlocks a stored body on it alone: a retry must also carry `X-PAYMENT-REFETCH`, a short-lived `Refetch(sessionId, orderId, issuedAt)` signature from the session key (EOA or ERC-1271). The SDK and the agent add it automatically |
-| A payment survives a merchant restart | claimed and settled orders (with their receipts) are written to a small state file (`TAB402_STATE_DIR`, default `.tab402-state/`) so a restart after settlement can still deliver the paid data and answer a retry. If even that answer is lost, the merchant rebuilds it from `receiptOf` on chain |
+| A payment survives a merchant restart | claimed and settled orders (with their receipts) are written to a small state file (`TAB402_STATE_DIR`, default `.tab402-state/`) so a restart after settlement can still deliver the paid data and answer a retry. If even that answer is lost, the merchant rebuilds it from `receiptOf` on chain — and only when that receipt names this merchant as the payee and covers the quoted price, because anyone may call `charge()` with an order id the merchant issued |
+| A retry never turns into a second payment | a retry of an order whose transaction is still in flight is answered with `settlement pending` **and the same order id** (a new quote would invite a second payment), the quote stays claimed until the broadcast resolves, and the SDK/agent report `SettlementUnknown` with the URL and order id to recover instead of treating the pending answer as a refusal |
 | Signature cannot be re-targeted | payee, amount, session and deadline are all inside the EIP-712 struct |
 | Malleable signatures rejected | OpenZeppelin `ECDSA.recover` |
 | Stale quotes rejected | `deadline` (contract) and a 10-minute ceiling (merchant) |
@@ -333,7 +334,7 @@ Prerequisites: [Foundry](https://book.getfoundry.sh) and Python 3.10+ with
 make build test demo testnet serve
 
 # without make
-cd contracts && forge build && forge test          # compile + 78 tests
+cd contracts && forge build && forge test          # compile + 79 tests
 python3 ops/demo.py                                # end-to-end run on a local Aevum fork
 python3 ops/testnet_run.py --fresh                 # deploy the v2 stack to Aevum testnet and run the flow
 python3 ops/adversarial_run.py                     # rogue keys, refused on chain (see §1b)
@@ -422,15 +423,15 @@ receipts table with the per-charge split.
 `make testnet` writes `evidence/testnet-run.json` and `evidence/ONCHAIN_RUN.md`;
 `ops/adversarial_run.py` writes `evidence/adversarial-run.json` and `evidence/ADVERSARIAL_RUN.md`;
 `ops/capture_ui.py` refreshes the screenshots in `evidence/`. [`evidence/forge-test.log`](evidence/forge-test.log)
-is the captured `forge test` output the test report is generated from (78 passed, 0 failed).
+is the captured `forge test` output the test report is generated from (79 passed, 0 failed).
 
 ## 6. Tests
 
 ```
-75 tests passed (unit, boundary, permission, failure-rollback, audit regressions, fuzz with 256 runs each)
+76 tests passed (unit, boundary, permission, failure-rollback, audit regressions, fuzz with 256 runs each)
  3 tests passed (fork of live Aevum: real tUSD8, real EntryPoint, real chain id)
-47 tests passed (merchant server: quote binding, replay + re-download proof, lost-response recovery, restart durability, pending-tx revert release, ERC-1271, HTTP, verifier, fee pairing)
-20 tests passed (Python SDK: strict terms, live-session discovery, preflight, quote split)
+51 tests passed (merchant server: quote binding, replay + re-download proof, lost-response recovery, restart durability, pending-tx revert release, ERC-1271, HTTP, verifier, fee pairing, receipt/payee/amount checks on a rebuilt body)
+23 tests passed (Python SDK: strict terms, live-session discovery, preflight, quote split, SettlementUnknown carries a recoverable URL)
 ```
 
 `tests/test_server.py` and `sdk/test_client.py` need no chain and no network beyond localhost:
@@ -461,7 +462,7 @@ path. See [`TEST_REPORT.md`](TEST_REPORT.md).
 | 2. Demo and verifiable on-chain activity | 5 settled charges (1.25 tUSD8 gross, 0.0375 fee) plus deployment, revoke and withdraw in the main run; 4 **mined refusals** in the adversarial run; every hash links to the explorer; `/api/verify` re-reads the receipt, the `Charged` and the `FeePaid` events (paired per charge) from chain |
 | 3. Documentation | this README, `docs/ARCHITECTURE.md` (sequence + state machine + failure table), `docs/AUDIT_REPORT.md`, `docs/COMPETITIVE_REVIEW.md`, `docs/DEMO_SCRIPT.md`, `docs/SUBMISSION.md`, the env-var table in §5 and `ops/verify_create2.py` (source ↔ deployment check) |
 | 4. Innovation | spending *mandates* with hierarchical delegation (agent sub-contracts part of its budget), an identity-verified payee set, and a facilitator fee split inside the settlement — not a plain checkout template |
-| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, ERC-1271, an ERC-8004 identity adapter, on-chain receipts, merchant relayer so the agent needs no gas, 78 contract tests plus 68 off-chain tests |
+| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, ERC-1271, an ERC-8004 identity adapter, on-chain receipts, merchant relayer so the agent needs no gas, 79 contract tests plus 74 off-chain tests |
 | 6. Real-world utility | metered API billing for agents: the buyer is a program, the seller is an API, the risk is a leaked key. The 97/3 split is **live**, not a slide: the collector holds exactly the fees of the recorded run, so the operator's revenue is on chain and auditable. A three-line Python **buyer** SDK lets any agent pay; a merchant-side SDK that turns an endpoint into a paid one is roadmap item 4 (§9) |
 | 7. Safety and controls | caps, expiry, allowlist, payee identity registry, instant revocation, least privilege, audit events + on-chain receipts, no lock-up, documented limits |
 

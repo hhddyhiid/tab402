@@ -52,7 +52,7 @@ builds land on ground near Tab402, and each of them does one thing better than w
    time because their chain contains an inactive session (30,764 gas in the recorded run).
 4. **Evidence a judge can open.** 12 transactions in the main run (deployment, 5 settled charges,
    revoke, withdraw), 4 more in the adversarial run that are *mined refusals*
-   (`PerChargeCapExceeded`, `PayeeNotAllowed`, `PayeeNotRegistered`, `SessionInactive`), 78 Foundry
+   (`PerChargeCapExceeded`, `PayeeNotAllowed`, `PayeeNotRegistered`, `SessionInactive`), 79 Foundry
    tests including fork tests against the real tUSD8, and a documented review.
 5. **Revenue and identity are on chain, not in the pitch.** Since v2 the tab splits every settlement
    97/3 (`feeBps`, `FeePaid`, a separate facilitator address) and refuses any payee its identity

@@ -164,6 +164,16 @@ class QuotesTest(unittest.TestCase):
         self.assertIsNone(self.q.recall(oid, RESOURCE, "0xother"))
         self.assertIsNone(self.q.recall(oid, "/api/v1/sentiment", "0xsig"))
 
+    def test_claim_extends_the_quote_past_the_broadcast(self):
+        """A claim is followed by a tx that can take a minute: the quote must not expire under it."""
+        oid = self.q.issue(RESOURCE, PRICE, ttl=240)
+        self.assertTrue(self.q.claim(oid, RESOURCE, PRICE, session_id=SESSION_ID)[0])
+        entry = self.q.entry(oid)
+        self.assertGreaterEqual(entry["expiresAt"], int(time.time()) + merchant.IN_FLIGHT_TTL - 5)
+        # a later issue() (any new 402) must not be able to evict it
+        self.q.issue(RESOURCE, PRICE, ttl=240)
+        self.assertEqual(self.q.entry(oid)["expiresAt"], entry["expiresAt"])
+
     def test_issue_never_evicts_a_live_quote(self):
         old = merchant.Quotes.MAX_ENTRIES
         merchant.Quotes.MAX_ENTRIES = 1
@@ -477,6 +487,54 @@ class PaymentRequestTest(unittest.TestCase):
         self.assertEqual(body["receipt"]["recovered"], "rebuilt from receiptOf after a lost response")
         self.assertEqual(body["receipt"]["merchantAmount"], str(PRICE - 7_500))
         self.assertIn("X-PAYMENT-RESPONSE", headers)
+
+    def test_recovery_rejects_a_receipt_paid_to_another_payee(self):
+        """Anyone can call charge() with an order id this merchant issued: a receipt to someone
+        else at any amount must never unlock the body."""
+        order = merchant.QUOTES.issue(RESOURCE, PRICE, ttl=240)
+        self.assertTrue(merchant.QUOTES.claim(order, RESOURCE, PRICE, session_id=SESSION_ID)[0])
+        original = merchant.CHAIN
+        merchant.CHAIN = SimpleNamespace(
+            w3=original.w3, lock=threading.Lock(), balance=lambda: 1_000_000,
+            invalidate=lambda: None,
+            tab=SimpleNamespace(functions=SimpleNamespace(receiptOf=lambda sid, oid: SimpleNamespace(
+                call=lambda: ("0x" + "99" * 20, SESSION_ADDRESS, PRICE, 0, 1_795_944_000)))),
+        )
+        try:
+            code, _, body = self._get(refetch=self._proof(order))
+        finally:
+            merchant.CHAIN = original
+        self.assertEqual(code, 402)
+        self.assertIn("no settled payment", body["error"])
+
+    def test_recovery_rejects_a_one_wei_receipt_for_an_expensive_resource(self):
+        order = merchant.QUOTES.issue(RESOURCE, PRICE, ttl=240)
+        self.assertTrue(merchant.QUOTES.claim(order, RESOURCE, PRICE, session_id=SESSION_ID)[0])
+        original = merchant.CHAIN
+        merchant.CHAIN = SimpleNamespace(
+            w3=original.w3, lock=threading.Lock(), balance=lambda: 1_000_000,
+            invalidate=lambda: None,
+            tab=SimpleNamespace(functions=SimpleNamespace(receiptOf=lambda sid, oid: SimpleNamespace(
+                call=lambda: (PAYEE, SESSION_ADDRESS, 1, 0, 1_795_944_000)))),
+        )
+        try:
+            code, _, body = self._get(refetch=self._proof(order))
+        finally:
+            merchant.CHAIN = original
+        self.assertEqual(code, 402)
+        self.assertIn("no settled payment", body["error"])
+
+    def test_recovery_of_a_pending_broadcast_keeps_the_same_order_id(self):
+        """A tx still in flight is not "nothing was paid": handing out a fresh order id here is
+        exactly how a client ends up paying twice."""
+        order = merchant.QUOTES.issue(RESOURCE, PRICE, ttl=240)
+        self.assertTrue(merchant.QUOTES.claim(order, RESOURCE, PRICE, session_id=SESSION_ID)[0])
+        pending = "0x" + "ab" * 32
+        merchant.QUOTES.note_tx(order, pending)
+        code, _, body = self._get(refetch=self._proof(order))
+        self.assertEqual(code, 402)
+        self.assertEqual(body["error"], "settlement pending")
+        self.assertEqual(body["accepts"][0]["orderId"], order)
 
     def test_recovery_of_an_unsettled_order_is_refused(self):
         order = merchant.QUOTES.issue(RESOURCE, PRICE, ttl=240)

@@ -65,6 +65,7 @@ MIN_DEADLINE = 30  # a quote that would settle with less than this left is not w
 # A re-download of a paid body needs a fresh signature from the session key; it lives this long.
 REFETCH_TTL = 300
 RECONCILE_TTL = 3600  # how long a settled/pending quote is kept for a retry
+IN_FLIGHT_TTL = 600  # a claimed quote must outlive the broadcast that follows it
 NETWORK = os.environ.get("NETWORK_NAME", "qday-aevum-44005")
 
 # The merchant's catalogue. Prices are in tUSD8 base units (6 decimals) and are the only
@@ -316,6 +317,9 @@ class Quotes:
             q["used"] = True
             if session_id is not None:
                 q["sessionId"] = int(session_id)  # who is paying: the only key that may read the body
+            # a claim is followed by a broadcast that can take a minute: do not let a concurrent
+            # issue() evict the in-flight quote on its original 240 s expiry
+            q["expiresAt"] = max(q["expiresAt"], now + IN_FLIGHT_TTL)
             self._save()
             return True, ""
 
@@ -1288,7 +1292,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if quote_why == "order id already settled":
                 return self._challenge(
-                    path, "settlement pending", "a transaction for this order id was broadcast; retry in a moment"
+                    path, "settlement pending",
+                    "a transaction for this order id was broadcast; retry in a moment",
+                    order_id=order_hex, issue_quote=False,
                 )
             return refuse("quote not usable", quote_why)
 
@@ -1358,7 +1364,9 @@ class Handler(BaseHTTPRequestHandler):
                         return
                 # the transaction may still land: keep the quote reserved and say so
                 return self._challenge(
-                    path, "settlement pending", f"transaction {pending} was broadcast; retry in a moment"
+                    path, "settlement pending",
+                    f"transaction {pending} was broadcast; retry in a moment",
+                    order_id=order_hex, issue_quote=False,
                 )
             QUOTES.release(order_hex)
             return refuse("settlement failed", _short(exc))
@@ -1445,6 +1453,15 @@ class Handler(BaseHTTPRequestHandler):
         rebuilt = self._rebuild_from_chain(path, order_hex, session_id)
         if rebuilt is not None:
             return rebuilt
+        # 4. a broadcast this order is still waiting on: say so, with the same order id, so the
+        # client retries the recovery instead of taking a fresh quote and paying a second time
+        pending = QUOTES.pending_tx(order_hex)
+        if pending:
+            return self._challenge(
+                path, "settlement pending",
+                f"transaction {pending} was broadcast for this order; retry the re-download in a moment",
+                order_id=order_hex, issue_quote=False,
+            )
         return self._challenge(
             path, "no settled payment for that order id",
             "the order must have been settled under this resource; ask for a fresh 402 to pay",
@@ -1471,6 +1488,10 @@ class Handler(BaseHTTPRequestHandler):
             return None
         if amount <= 0:
             return None  # no stored receipt: nothing was settled under this order
+        # the receipt must be this merchant's sale at the quoted price: anyone can call charge()
+        # with an order id the merchant issued, so a one-wei receipt to another payee proves nothing
+        if str(r[0]).lower() != MERCHANT_ADDRESS.lower() or amount < int(entry["price"]):
+            return None
         receipt = {
             "scheme": "tab402-exact",
             "network": NETWORK,
@@ -1491,6 +1512,7 @@ class Handler(BaseHTTPRequestHandler):
         }
         QUOTES.remember(order_hex, body, receipt, "", session_id=session_id)
         self._json(200, body, {"X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(receipt).encode()).decode()})
+        return True  # the response is already written: the caller must not fall through to a 402
 
     def _receipt_or_none(self, tx_hash: str) -> dict | None:
         try:

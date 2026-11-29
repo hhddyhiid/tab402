@@ -46,9 +46,11 @@ contract SpendTabTest is Test {
     uint256 internal constant OWNER_PK = 0xA11CE;
     uint256 internal constant AGENT_PK = 0xB0B;
     uint256 internal constant AGENT2_PK = 0xC0FFEE;
+    uint256 internal constant AGENT3_PK = 0xDEC0DE;
     address internal owner = vm.addr(OWNER_PK);
     address internal agent = vm.addr(AGENT_PK);
     address internal agent2 = vm.addr(AGENT2_PK);
+    address internal agent3 = vm.addr(AGENT3_PK);
     address internal merchant = makeAddr("merchant");
     address internal otherMerchant = makeAddr("otherMerchant");
     address internal attacker = makeAddr("attacker");
@@ -542,6 +544,51 @@ contract SpendTabTest is Test {
             300_000,
             keccak256("c1")
         );
+    }
+
+    /// @dev Two siblings may each stay inside their own caps and still overdraw the parent: the
+    ///      ancestor loop has to count their spends together against the parent's lifetime cap.
+    function testTwoSiblingsCannotJointlyOverdrawTheParentBudget() public {
+        SpendTab.Policy memory rootP = _policy(500_000, 1_000_000, 1_000_000, EPOCH, uint64(T0 + 7 days));
+        rootP.allowDelegate = true;
+        vm.prank(owner);
+        uint16 root = tab.openSession(agent, 0, rootP, _noPayees());
+
+        SpendTab.Policy memory p = _policy(300_000, 900_000, 900_000, EPOCH, uint64(T0 + 1 days));
+        vm.prank(agent);
+        uint16 childA = tab.openSession(agent2, root, p, _noPayees());
+        vm.prank(agent);
+        uint16 childB = tab.openSession(agent3, root, p, _noPayees());
+
+        // 0.30 + 0.30 + 0.30 through one child and, after the window rolls, 0.10 through the other
+        _charge(AGENT2_PK, childA, merchant, 300_000, keccak256("sib-a1"));
+        _charge(AGENT3_PK, childB, merchant, 300_000, keccak256("sib-b1"));
+        _charge(AGENT2_PK, childA, merchant, 300_000, keccak256("sib-a2"));
+        vm.warp(block.timestamp + EPOCH + 1); // a fresh window: only the lifetime cap can still bind
+        _charge(AGENT3_PK, childB, merchant, 100_000, keccak256("sib-b2"));
+        assertEq(tab.session(root).totalSpent, 1_000_000, "parent total is the sum of both children");
+
+        // each child still has room in its own 0.90 lifetime cap; only the parent refuses now
+        __chargeRevert(
+            abi.encodeWithSelector(SpendTab.TotalCapExceeded.selector, root, 50_000, 1_000_000),
+            AGENT2_PK,
+            childA,
+            merchant,
+            50_000,
+            keccak256("sib-a3")
+        );
+        __chargeRevert(
+            abi.encodeWithSelector(SpendTab.TotalCapExceeded.selector, root, 1, 1_000_000),
+            AGENT3_PK,
+            childB,
+            merchant,
+            1,
+            keccak256("sib-b3")
+        );
+        // and preview() names the parent, so an agent can see why before signing
+        (uint8 code, uint16 who) = tab.preview(childB, merchant, 1);
+        assertGt(code, 0, "preview must refuse");
+        assertEq(who, root, "preview names the parent that is exhausted");
     }
 
     function testRevokingParentBlocksDirectChildren() public {
