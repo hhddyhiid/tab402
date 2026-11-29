@@ -53,6 +53,9 @@ OWNER_KEY = os.environ.get("OWNER_KEY", "")
 PORT = int(os.environ.get("PORT", "8402"))
 HOST = os.environ.get("HOST", "127.0.0.1")
 DEMO_TOKEN = os.environ.get("DEMO_ADMIN_TOKEN", "")
+# Let the public press "Agent A / Agent B" on the hosted demo without the owner token. Owner
+# actions (revoke, withdraw) still require DEMO_ADMIN_TOKEN.
+PUBLIC_BUY = os.environ.get("DEMO_PUBLIC_BUY", "1") == "1"
 MAX_BODY = 8 * 1024
 MAX_PAYMENT_HEADER = 16 * 1024  # a post-quantum signature is ~3.3 KB before base64
 MAX_DETAIL = 300
@@ -126,6 +129,13 @@ def _sig_hash(signature: str) -> str:
 
 
 ERC1271_MAGIC = bytes.fromhex("1626ba7e")
+# IERC1271.isValidSignature returns a bytes4 selector, which ABI encoding right-pads to a
+# 32-byte word: OpenZeppelin `SignatureChecker` accepts only `returndata.length >= 32` and a
+# decoded `bytes32` equal to the padded magic. A wallet that answers with 4 raw bytes, or with
+# the magic followed by junk, is *not* compliant and is rejected here as well, so the merchant
+# never relays a charge the contract would refuse.
+ERC1271_WORD = ERC1271_MAGIC + b"\x00" * 28
+ERC1271_GAS = 100_000  # a staticcall from the contract is gas-bounded; the pre-check is too
 
 
 def _erc1271_ok(w3, tab, session_id: int, payee: str, amount: int, order_id: bytes, deadline: int,
@@ -140,11 +150,10 @@ def _erc1271_ok(w3, tab, session_id: int, payee: str, amount: int, order_id: byt
         raw = bytes.fromhex(signature.removeprefix("0x"))
         selector = w3.keccak(text="isValidSignature(bytes32,bytes)")[:4]
         data = selector + abi_encode(["bytes32", "bytes"], [digest, raw])
-        out = w3.eth.call({"to": w3.to_checksum_address(wallet), "data": data})
+        out = w3.eth.call({"to": w3.to_checksum_address(wallet), "data": data, "gas": ERC1271_GAS})
     except Exception:
         return False
-    # IERC1271 returns a right-padded bytes4; anything shorter is not a compliant answer
-    return len(out) >= 32 and out[:4] == ERC1271_MAGIC
+    return len(out) >= 32 and bytes(out[:32]) == ERC1271_WORD
 
 
 def _short(exc: Exception | str) -> str:
@@ -268,11 +277,35 @@ class Quotes:
 
 CHALLENGE_MAX = 120  # new quotes per address per window
 CHALLENGE_WINDOW = 60
+DEMO_BUY_MAX = 20     # demo purchases per client per window (a purchase spends real testnet funds)
+DEMO_BUY_WINDOW = 3600
 _RL: dict[str, tuple[int, int]] = {}
 _RL_LOCK = threading.Lock()
 
 
-def _challenge_rate_ok(ip: str) -> bool:
+def _client_ip(handler) -> str:
+    """The address to rate-limit on, seen through the reverse proxy in front of the demo.
+
+    Behind nginx every request arrives from 127.0.0.1, so limiting on that would let one client
+    exhaust the budget of every other visitor. Cloudflare puts the real address in
+    `CF-Connecting-IP`; nginx adds `X-Forwarded-For`; otherwise use the socket address.
+    """
+    if handler.client_address and handler.client_address[0] not in ("127.0.0.1", "::1"):
+        return handler.client_address[0]
+    cf = handler.headers.get("CF-Connecting-IP")
+    if cf:
+        return cf.strip()
+    xff = handler.headers.get("X-Forwarded-For")
+    if xff:
+        return xff.split(",")[0].strip()
+    return handler.client_address[0] if handler.client_address else "?"
+
+
+def _demo_buy_rate_ok(ip: str) -> bool:
+    return _challenge_rate_ok("buy:" + ip, limit=DEMO_BUY_MAX, window=DEMO_BUY_WINDOW)
+
+
+def _challenge_rate_ok(ip: str, limit: int = CHALLENGE_MAX, window: int = CHALLENGE_WINDOW) -> bool:
     """A 402 hands out a quote that lives for minutes: without a limit, a few thousand requests
     would fill the store and lock every real buyer out."""
     now = int(time.time())
@@ -280,11 +313,11 @@ def _challenge_rate_ok(ip: str) -> bool:
         if len(_RL) > 8192:
             _RL.clear()
         start, n = _RL.get(ip, (now, 0))
-        if now - start >= CHALLENGE_WINDOW:
+        if now - start >= window:
             start, n = now, 0
         n += 1
         _RL[ip] = (start, n)
-        return n <= CHALLENGE_MAX
+        return n <= limit
 
 
 class RoomError(Exception):
@@ -334,6 +367,14 @@ class Chain:
         self._snapshot: dict | None = None
         self._snapshot_at = 0.0
         self._snapshot_lock = threading.Lock()
+
+    def invalidate(self) -> None:
+        """Drop the cached snapshot and receipt log: a settlement just changed both."""
+        with self._receipts_lock:
+            self._receipts_at = 0.0
+        with self._snapshot_lock:
+            self._snapshot = None
+            self._snapshot_at = 0.0
 
     def session_count(self) -> int:
         return int(self.tab.functions.sessionCount().call())
@@ -428,7 +469,9 @@ def _build_state() -> dict:
         ],
         "sessions": sessions,
         "receipts": CHAIN.receipts()[-50:],
+        "receiptCount": len(CHAIN.receipts()),
         "tabReceived": sum(int(r.get("amount", 0)) for r in CHAIN.receipts()),
+        "publicBuy": bool(DEMO_MODE and PUBLIC_BUY),
         "serverTime": int(time.time()),
         "demoMode": DEMO_MODE,
     }
@@ -492,7 +535,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "chainId": CHAIN.w3.eth.chain_id if CHAIN else None})
         if path == "/api/state":
             try:
-                return self._json(200, state())
+                snap = dict(state())
+                snap["demoAuthorized"] = self._demo_authorized()
+                return self._json(200, snap)
             except Exception as exc:  # a broken read should not look like a payment problem
                 return self._json(503, {"error": "state unavailable", "detail": str(exc)})
         if path == "/demo/buy":
@@ -523,10 +568,11 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(404, {"error": "not found"})
 
     # -- paid resource --------------------------------------------------
-    def _challenge(self, path: str, reason: str, detail: str = "", order_id: str | None = None) -> None:
+    def _challenge(self, path: str, reason: str, detail: str = "", order_id: str | None = None,
+                   issue_quote: bool = True) -> None:
         r = RESOURCES[path]
-        if order_id is None:
-            if not _challenge_rate_ok(self.client_address[0] if self.client_address else "?"):
+        if order_id is None and issue_quote:
+            if not _challenge_rate_ok(_client_ip(self)):
                 return self._json(429, {"error": "too many quotes from this address, retry in a minute"})
             try:
                 order_id = QUOTES.issue(path, r["price"], ttl=240)
@@ -567,10 +613,17 @@ class Handler(BaseHTTPRequestHandler):
         if len(header) > MAX_PAYMENT_HEADER:
             return self._json(413, {"error": "X-PAYMENT too large"})
 
+        parsed_ok = False
+
+        def refuse(reason: str, detail: str = "") -> None:
+            """402 for a payment we already looked at: no new quote, echo the client's order id."""
+            oid = ("0x" + order_id.hex()) if parsed_ok else None  # noqa: F821 - set below
+            return self._challenge(path, reason, detail, order_id=oid, issue_quote=False)
+
         try:
             payload = json.loads(base64.b64decode(header))
         except Exception:
-            return self._challenge(path, "malformed payment", "X-PAYMENT must be base64 JSON")
+            return refuse("malformed payment", "X-PAYMENT must be base64 JSON")
 
         price = RESOURCES[path]["price"]
         try:
@@ -582,15 +635,16 @@ class Handler(BaseHTTPRequestHandler):
             signature = payload["signature"]
             memo = bytes.fromhex(str(payload.get("memo", "0x")).removeprefix("0x"))
         except Exception as exc:
-            return self._challenge(path, "malformed payment", f"missing or invalid field: {exc}")
+            return refuse("malformed payment", f"missing or invalid field: {exc}")
+        parsed_ok = True
 
         # 1. Terms are the server's, not the client's.
         if payee != MERCHANT_ADDRESS:
-            return self._challenge(path, "wrong payee", "pay the merchant address from this challenge")
+            return refuse("wrong payee", "pay the merchant address from this challenge")
         if amount != price:
-            return self._challenge(path, "wrong amount", f"this resource costs {tab402.fmt(price)} tUSD8")
+            return refuse("wrong amount", f"this resource costs {tab402.fmt(price)} tUSD8")
         if len(order_id) != 32:
-            return self._challenge(path, "bad order id", "orderId must be 32 bytes")
+            return refuse("bad order id", "orderId must be 32 bytes")
         # 1b. The order id must be one this merchant quoted for this resource, and the signature
         #     must commit to that resource through the memo.
         if memo != tab402.resource_memo(path):
@@ -605,9 +659,9 @@ class Handler(BaseHTTPRequestHandler):
         now = int(time.time())
         if not quote_ok and quote_why == "order id was not issued by this merchant":
             # an id we never handed out can never be a retry: refuse before any chain read
-            return self._challenge(path, "quote not usable", quote_why)
+            return refuse("quote not usable", quote_why)
         if not 1 <= session_id <= 65535:
-            return self._challenge(path, "bad session id", "sessionId must fit in uint16")
+            return refuse("bad session id", "sessionId must fit in uint16")
 
         # 3. The signature must come from the session key, and the policy must allow it.
         s = tab402.session(CHAIN.tab, session_id)
@@ -634,7 +688,7 @@ class Handler(BaseHTTPRequestHandler):
             if not has_code or not _erc1271_ok(
                 CHAIN.w3, CHAIN.tab, session_id, payee, amount, order_id, deadline, memo, s["key"], signature
             ):
-                return self._challenge(path, "bad signature", "signature is not from the session key")
+                return refuse("bad signature", "signature is not from the session key")
 
         # Only now that the signature is known to be the session key's may a cached answer be
         # released (see Quotes.recall).
@@ -655,32 +709,32 @@ class Handler(BaseHTTPRequestHandler):
                 return self._challenge(
                     path, "settlement pending", "a transaction for this order id was broadcast; retry in a moment"
                 )
-            return self._challenge(path, "quote not usable", quote_why)
+            return refuse("quote not usable", quote_why)
 
         # a retry of a settled payment was answered above; only a *new* payment needs time left
         if deadline <= now + MIN_DEADLINE:
-            return self._challenge(path, "expired quote", "sign a fresh Charge with a later deadline")
+            return refuse("expired quote", "sign a fresh Charge with a later deadline")
         if deadline > now + 600:
-            return self._challenge(path, "deadline too far", "deadline must be within 10 minutes")
+            return refuse("deadline too far", "deadline must be within 10 minutes")
 
         # 2. One payment per order id: the contract has the final word. Checked after the cached
         #    answer above, because a landed payment is exactly what makes the order id used.
         try:
             if CHAIN.tab.functions.orderUsed(session_id, order_id).call():
-                return self._challenge(path, "order already settled", "each orderId can be paid once")
+                return refuse("order already settled", "each orderId can be paid once")
         except Exception as exc:
-            return self._challenge(path, "cannot read order state", str(exc))
+            return refuse("cannot read order state", str(exc))
 
         code, failing = tab402.preview(CHAIN.tab, session_id, payee, amount)
         if code != 0:
             detail = f"session {failing}: {tab402.REASON.get(code, 'refused')}"
-            return self._challenge(path, "policy refused the charge", detail)
+            return refuse("policy refused the charge", detail)
 
         # 3b. Reserve the quote before touching the chain; release it again if settlement fails
         #     for a reason that is not the payment's fault.
         claimed, why = QUOTES.claim(order_hex, path, price)
         if not claimed:
-            return self._challenge(path, "quote not usable", why)
+            return refuse("quote not usable", why)
 
         # 4. Settle: the merchant pays the gas, the tab pays the merchant. The policy, deadline
         #    and replay checks that ran before the lock are repeated inside it, because another
@@ -697,7 +751,7 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 if int(time.time()) > deadline - MIN_DEADLINE:
                     QUOTES.release(order_hex)
-                    return self._challenge(path, "expired quote", "the deadline passed before settlement")
+                    return refuse("expired quote", "the deadline passed before settlement")
                 # dry-run the exact call first: a contract-wallet signature that the chain will
                 # refuse costs the relayer gas, so it is caught here instead of in a mined revert
                 try:
@@ -706,7 +760,7 @@ class Handler(BaseHTTPRequestHandler):
                     ).call({"from": CHAIN.relayer.address})
                 except Exception as exc:
                     QUOTES.release(order_hex)
-                    return self._challenge(path, "settlement would revert", _short(exc))
+                    return refuse("settlement would revert", _short(exc))
                 rc = tab402.charge(
                     CHAIN.w3, CHAIN.relayer, CHAIN.tab, session_id, payee, amount, order_id, deadline, memo, signature,
                     on_broadcast=lambda h: QUOTES.note_tx(order_hex, h),
@@ -717,7 +771,7 @@ class Handler(BaseHTTPRequestHandler):
                 rc = self._receipt_or_none(pending)
                 if rc is not None and int(rc.get("status", 0)) != 1:
                     QUOTES.release(order_hex)
-                    return self._challenge(path, "settlement reverted on chain", pending)
+                    return refuse("settlement reverted on chain", pending)
                 if rc is not None and _has_charged_event(rc, session_id, payee, amount, order_id):
                     if self._deliver_settled(order_hex, path, payee, amount, order_id, session_id, pending, signature):
                         return
@@ -726,11 +780,11 @@ class Handler(BaseHTTPRequestHandler):
                     path, "settlement pending", f"transaction {pending} was broadcast; retry in a moment"
                 )
             QUOTES.release(order_hex)
-            return self._challenge(path, "settlement failed", _short(exc))
+            return refuse("settlement failed", _short(exc))
 
         if rc["status"] == 1 and not _has_charged_event(rc, session_id, payee, amount, order_id):
             QUOTES.release(order_hex)
-            return self._challenge(path, "settlement not confirmed", "no matching Charged event in the receipt")
+            return refuse("settlement not confirmed", "no matching Charged event in the receipt")
         if rc["status"] != 1:
             QUOTES.release(order_hex)
         tx_hash = rc["transactionHash"].to_0x_hex()
@@ -748,7 +802,7 @@ class Handler(BaseHTTPRequestHandler):
             "settledAt": now,
         }
         if rc["status"] != 1:
-            return self._challenge(path, "settlement reverted on chain", tx_hash)
+            return refuse("settlement reverted on chain", tx_hash)
 
         body = {
             "resource": path,
@@ -757,6 +811,7 @@ class Handler(BaseHTTPRequestHandler):
             "receipt": receipt,
         }
         QUOTES.remember(order_hex, body, receipt, signature)
+        CHAIN.invalidate()  # the bars and the receipt table just changed
         self._json(
             200,
             body,
@@ -805,6 +860,7 @@ class Handler(BaseHTTPRequestHandler):
             "receipt": receipt,
         }
         QUOTES.remember(order_hex, body, receipt, signature)
+        CHAIN.invalidate()
         self._json(
             200,
             body,
@@ -820,18 +876,29 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return self._deliver_settled(order_hex, path, payee, amount, order_id, session_id, pending, signature)
 
-    def _demo_guard(self) -> bool:
+    def _demo_authorized(self) -> bool:
+        """True when this request carries the demo token (or none is configured)."""
+        return not DEMO_TOKEN or self.headers.get("X-Demo-Token") == DEMO_TOKEN
+
+    def _demo_guard(self, owner_action: bool = True) -> bool:
         if not DEMO_MODE:
             self._json(403, {"error": "demo endpoints are disabled", "hint": "set DEMO_MODE=1 locally"})
             return False
-        if DEMO_TOKEN and self.headers.get("X-Demo-Token") != DEMO_TOKEN:
-            self._json(401, {"error": "demo token required"})
+        if owner_action and not self._demo_authorized():
+            self._json(401, {
+                "error": "the owner controls (revoke / withdraw) need the demo token",
+                "hint": "open the dashboard with ?token=… ; buying is open to everyone",
+            })
             return False
         return True
 
     def _demo_buy(self, query: dict) -> None:
-        if not self._demo_guard():
+        if not self._demo_guard(owner_action=False):
             return
+        if not self._demo_authorized() and not PUBLIC_BUY:
+            return self._json(401, {"error": "demo purchases are token-gated", "hint": "open the dashboard with ?token=…"})
+        if not self._demo_authorized() and not _demo_buy_rate_ok(_client_ip(self)):
+            return self._json(429, {"error": f"this demo allows {DEMO_BUY_MAX} purchases per hour per visitor"})
         from agent.agent import Agent
 
         agent_id = (query.get("agent") or ["a"])[0]
@@ -864,6 +931,8 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             return self._json(502, {"error": _short(exc), "revoked": session_id, "status": 0})
         ok = rc["status"] == 1
+        if ok:
+            CHAIN.invalidate()
         self._json(
             200 if ok else 502,
             {
@@ -895,6 +964,8 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             return self._json(502, {"error": _short(exc), "withdrawn": 0, "status": 0})
         ok = rc["status"] == 1
+        if ok:
+            CHAIN.invalidate()
         self._json(
             200 if ok else 502,
             {
@@ -958,9 +1029,11 @@ def main() -> int:
     print(f"tab402 merchant on http://{HOST}:{PORT}  chain={CHAIN.w3.eth.chain_id}  tab={TAB_ADDRESS}")
     print(f"merchant={MERCHANT_ADDRESS}  demo_mode={DEMO_MODE}")
     exposed = HOST not in ("127.0.0.1", "localhost", "::1")
-    if exposed and DEMO_MODE and not DEMO_TOKEN:
-        print("refusing to start: demo controls (withdraw/revoke) would be reachable without a token")
-        print("set DEMO_ADMIN_TOKEN, or bind HOST=127.0.0.1, or run with DEMO_MODE=0")
+    # A reverse proxy in front hides `exposed`, so the owner key is the real tell: if it is on this
+    # server, the withdraw/revoke buttons must be behind a token no matter what HOST says.
+    if DEMO_MODE and not DEMO_TOKEN and (exposed or OWNER_KEY):
+        print("refusing to start: demo owner controls (withdraw/revoke) would be reachable without a token")
+        print("set DEMO_ADMIN_TOKEN, drop OWNER_KEY from this host, or run with DEMO_MODE=0")
         return 2
     if exposed:
         print(f"serving on {HOST}:{PORT} (demo controls: {'token-protected' if DEMO_TOKEN else 'off'})")

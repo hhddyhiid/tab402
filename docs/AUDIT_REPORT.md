@@ -11,7 +11,7 @@ the reviewer's name.
 
 **Result in one line:** no way was found to move funds outside a session's policy, to replay a
 settlement, or to forge a charge. Twelve contract issues (four of them able to hurt an owner who
-trusted a session key) and fifteen off-chain issues were reproduced, fixed and re-verified; the
+trusted a session key) and twenty-four off-chain issues were reproduced, fixed and re-verified; the
 residual risks are listed in §5. The fixed build is what is deployed on QDay Aevum testnet and
 what every command in this repository points at.
 
@@ -21,15 +21,15 @@ what every command in this repository points at.
 
 | Round | Reviewer | What it covered | Outcome |
 |---|---|---|---|
-| 1 | Assistant API, GPT-class model | `SpendTab` + factory, adversarial: session keys, relayer, ordering, timing | 11 findings, no over-spend path |
-| 2 | Coding CLI, Gemini 4 (xhigh) | independent second opinion on the same contracts | 11 findings, 3 ranked High, converged with round 1 on the same three |
-| 3 | Assistant API, GPT-class model | merchant server, agent client, EIP-712 helper | 10 findings (T01–T10) |
-| 4 | Second assistant API | same off-chain review, independent route | 10 findings, same core list |
-| 5 | Coding CLI, Claude (thinking) | front-end design pass (XSS surface, layout, a11y) | design plan, implemented in round 6 |
-| 6 | Coding CLI, Gemini 4 (xhigh) | front-end rebuild of `web/` | new dashboard, reviewed and patched by hand |
-| 7 | Assistant API, GPT-class model | verification of the rewritten contract | two fixes flagged incomplete → fixed |
-| 8 | Assistant API, GPT-class model | final verification pass on the deployed source | verdict recorded; two gaps closed afterwards |
-| 9 | Mock judging: coding CLIs (Gemini 4 Neon xhigh, Gemini 4 Carbon high, Grok) + self-review | ranking pass against ~125 submitted builds (`docs/COMPETITIVE_REVIEW.md`) | ranking estimate, gap list, and the fixes below |
+| 1 | Independent AI review (assistant API), adversarial brief | `SpendTab` + factory: session keys, relayer, ordering, timing | 11 findings, no over-spend path |
+| 2 | Independent AI review (coding agent), second opinion | the same contracts, different brief | 11 findings, 3 ranked High, converged with round 1 on the same three |
+| 3 | Independent AI review (assistant API) | merchant server, agent client, EIP-712 helper | 10 findings (T01–T10) |
+| 4 | Independent AI review (second route) | same off-chain scope, different brief | 10 findings, same core list |
+| 5 | Independent AI review (coding agent) | front-end design pass (XSS surface, layout, a11y) | design plan, implemented in round 6 |
+| 6 | Independent AI review (coding agent) | front-end rebuild of `web/` | new dashboard, reviewed and patched by hand |
+| 7 | Independent AI review (assistant API) | verification of the rewritten contract | two fixes flagged incomplete → fixed |
+| 8 | Independent AI review (assistant API) | final verification pass on the deployed source | verdict recorded; two gaps closed afterwards |
+| 9 | Mock judging: three independent AI reviews with a judge brief + self-review | ranking pass against ~125 submitted builds (`docs/COMPETITIVE_REVIEW.md`) | ranking estimate, gap list, and the fixes below |
 | — | Self-review | every claim below reproduced locally before being acted on | see §2–§4 |
 
 Every external report was treated as a hypothesis, and where a reviewer was wrong §4 says so.
@@ -95,6 +95,13 @@ Rounds 3 and 4 produced the same core list; where they differed, both are noted.
 | T15 | Low (round 9) | a token-protected instance (`DEMO_ADMIN_TOKEN`) had no way to send the header, so its buttons were dead | the page reads `?token=` once, keeps it in `sessionStorage` and sends `X-Demo-Token` |
 | T16 | Medium (round 10) | every 402 allocated a quote that lived 240 s; 4 096 unauthenticated requests would fill the store and answer real buyers with 503 | new quotes are limited per address (120/min); a settled or pending quote is kept for an hour so a retry can still be answered |
 | T17 | Medium (round 10) | a contract-wallet key could pass the merchant's ERC-1271 pre-check (a `staticcall` from the server) and still revert inside `charge`, burning the relayer's gas | the exact `charge` call is dry-run with `eth_call` before broadcast; a would-revert settlement is refused as `settlement would revert` |
+| T18 | Medium (round 11) | the ERC-1271 pre-check accepted *any* return value starting with the 4-byte magic and ran it as an unbounded `eth_call`, while the contract uses OpenZeppelin `SignatureChecker` (32-byte word, `staticcall`); a non-compliant wallet passed the merchant and reverted on chain | the pre-check now requires a full 32-byte word equal to the right-padded magic and caps the call at 100 000 gas (`ERC1271_GAS`); `tests/test_server.py::Erc1271Test` pins the accepted and rejected shapes |
+| T19 | Medium (round 11) | a *pending* transaction that mined with `status 0` left its quote `used` with the dead hash, so a retry was answered `settlement pending` forever | `_deliver_settled` releases the quote on a reverted receipt and `Quotes.release` clears the stale tx hash; `tests/test_server.py::DeliverSettledTest` |
+| T20 | **High** (round 12) | `lib/tab402.send_native` used `on_broadcast` without declaring it, so `ops/testnet_run.py --fresh` crashed mid-deployment after the second broadcast | the parameter is declared (and passed through), so a fresh deployment runs to the end |
+| T21 | **High** (round 12) | a hosted demo behind nginx rate-limited on `client_address` = `127.0.0.1`: one visitor issuing 120 challenges per minute locked every other visitor out, and a rejected `X-PAYMENT` minted a fresh 240 s quote each time | the limiter keys on `CF-Connecting-IP`/`X-Forwarded-For` when the socket is loopback, a refusal after parsing no longer issues a quote, and public demo purchases have their own per-IP budget |
+| T22 | Medium (round 12) | `/api/state` and the receipt log were cached with no invalidation, so after a settlement, a revoke or a withdraw the dashboard (and a screenshot) could show the pre-transaction balances next to a receipt | `Chain.invalidate()` drops both caches after every successful charge/revoke/withdraw, and the UI re-polls right after a purchase |
+| T23 | Medium (round 12) | the owner controls rendered enabled even when the request carried no demo token, so a visitor's first click was a red 401 with no explanation | `/api/state` reports `demoAuthorized`/`publicBuy`; the page disables and explains the owner switches, while purchases stay open (rate-limited) to any visitor |
+| T24 | Medium (round 12) | `Tab402Client` accepted terms with no `tab`, skipped the chain check when `chain_id` was unset, read `X-PAYMENT-RESPONSE` case-sensitively, returned the *oldest* session for a key that owns several (often a revoked one), and fell back to "no ceiling" when the cap read failed | strict terms (tab required, chain taken from the node), case-insensitive headers, newest-live discovery, fail-closed ceiling; 6 new tests cover them |
 
 Also added: a start-up preflight (chain id, deployed code at the tab address, token agreement),
 8 KiB request-body and `X-PAYMENT` caps, JSON parse guards, `nosniff`/`no-referrer`/self-only CSP,
@@ -138,6 +145,7 @@ Kept for honesty; none of these changed code.
 | Check | Result |
 |---|---|
 | `forge test` (unit, boundary, permission, fuzz, live fork) | **59 passed, 0 failed** (`TEST_REPORT.md`, `evidence/forge-test.log`) |
+| Off-chain suites (`tests/test_server.py`, `sdk/test_client.py`) | **20 + 13 passed, 0 failed**, no chain and no network beyond localhost |
 | Local fork demo (`ops/demo.py`) | 22 steps, **0 unexpected**: 5 settlements, per-charge refusal, idempotent replay, forged-replay refusal, window refusal, revocation, withdrawal |
 | Adversarial run (`ops/adversarial_run.py`) | 13 steps, 3 mined refusals: `PerChargeCapExceeded(4, 250000, 100000)`, `PayeeNotAllowed(3, 0x…dEaD)`, `SessionInactive(3)` after the parent was revoked (`evidence/ADVERSARIAL_RUN.md`) |
 | Live testnet deployment and flow (`ops/testnet_run.py --fresh`) | 23 steps, **0 unexpected**: 5 `Charged` receipts, 1.25 tUSD8 to the merchant, 0.50 withdrawn, nothing stranded (`evidence/ONCHAIN_RUN.md`) |

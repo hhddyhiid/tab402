@@ -1,0 +1,82 @@
+# Tab402 Python SDK
+
+**Pay a per-request API from an AI agent without giving the agent money.**
+
+The agent signs with a *session key*. The money stays in the `SpendTab` contract, which enforces
+the per-charge cap, the window budget, the lifetime budget, the expiry and the payee allowlist
+before a single token moves. The merchant relays the settlement, so the agent needs no gas.
+
+```python
+from sdk.tab402_client import Tab402Client
+
+client = Tab402Client(private_key, tab_address)   # 1. the tab and the session key
+payment = client.pay("https://tab402.amerb.com/api/v1/market-signal")  # 2. pay + fetch
+print(payment.body["data"], payment.receipt.tx_hash)            # 3. the data and its receipt
+```
+
+`client.fetch(url)` is the shortest form when only the body matters.
+
+## Install
+
+The SDK uses the repository's three dependencies and nothing else:
+
+```bash
+pip install web3==8.0.0 eth-account==0.14.0 eth-abi==6.0.0
+```
+
+Keep `sdk/` and `lib/` beside each other (or `pip install -e .` once a package layout lands); the
+client imports `lib.tab402` for the EIP-712 helpers and the checked-in ABI.
+
+## What a call does
+
+| Step | Wire | Who enforces it |
+|---|---|---|
+| 1 | `GET /resource` → `402` + `X-PAYMENT-REQUIRED` (tab, chain, payee, amount, orderId, deadline) | the merchant sets the price |
+| 2 | client checks tab / chain / payee / `max_price` **before** signing | the client's own ceiling |
+| 3 | client signs the EIP-712 `Charge`, memo = `keccak256(resource path)` | the merchant verifies, then the **contract** checks the policy |
+| 4 | `GET /resource` + `X-PAYMENT` → `200` + `X-PAYMENT-RESPONSE` | the merchant relays, pays gas, returns the data |
+| 5 | receipt: tx hash, amount, order id — replayable and auditable | `Charged` event on chain |
+
+## API
+
+```python
+Tab402Client(private_key, tab_address, session_id=None, *,
+             network=None, max_price=None, rpc_url=None, chain_id=None, timeout=60)
+
+client.address                  # the session key's address
+client.discover_session()       # session id from the key (read-only RPC), if you did not pass one
+client.remaining()              # (window left, lifetime left, per-charge left) in base units
+client.pay(url_or_path)         # -> Payment(body, receipt, amount, resource, steps)
+client.fetch(url_or_path)       # -> body dict, or raises
+client.try_fetch(url_or_path)   # -> Payment or None (refusal), for an agent loop
+```
+
+`max_price` is in tUSD8 base units (6 decimals); leave it unset and the client uses the session's
+own `perChargeCap`, so a hostile merchant cannot quote above the mandate. `PaymentRequired` carries
+the refused `terms`, and every step of the exchange is in `Payment.steps` for logging.
+
+## CLI
+
+```bash
+TAB402_SESSION_KEY=0x… TAB_ADDRESS=0x… python3 sdk/tab402_client.py \
+    https://tab402.amerb.com/api/v1/market-signal --session 13 --max-price 0.30
+```
+
+Exit code `0` paid, `2` refused by the client's own limits (nothing was signed), `1` error.
+
+## Economics
+
+A per-call price has to survive per-call fees. Settlement is one token transfer inside one
+transaction, so a facilitator can relay it and charge **3%** while the merchant keeps **97%** — no
+fixed per-transaction fee to eat a $0.25 call. On this testnet build the split is not in the
+contract: 100% of each charge goes to the merchant, which acts as its own facilitator. The 97/3
+model is what the mainnet v2 facilitator fee is designed to look like.
+
+## Tests
+
+```bash
+python3 -m pytest sdk/test_client.py -q        # or: python3 sdk/test_client.py
+```
+
+The suite runs a fake merchant over real HTTP and verifies the client's signature the same way the
+merchant does, with no chain and no network beyond localhost.

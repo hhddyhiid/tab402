@@ -136,7 +136,7 @@ def send(w3: Web3, acct: Any, fn: Any, gas: int = 2_000_000, value: int = 0, on_
     return rc
 
 
-def send_native(w3: Web3, acct: Any, to: str, amount: int, gas: int = 60_000) -> dict:
+def send_native(w3: Web3, acct: Any, to: str, amount: int, gas: int = 60_000, on_broadcast: Any = None) -> dict:
     """Plain native-value transfer (used to top up a session key's gas)."""
     tx = {
         "from": acct.address,

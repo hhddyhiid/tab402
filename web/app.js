@@ -125,7 +125,7 @@
     if (s == null || s === "") return "Unknown session";
     if (typeof s === "object") {
       const label = labelText(s.label);
-      if (label) return label;
+      if (label) return s.id != null ? label + " (#" + s.id + ")" : label;
       return s.id != null ? "Session " + s.id : "Session";
     }
     const found = byId.get(String(s).toLowerCase());
@@ -140,7 +140,8 @@
     // merchant wallet, which may hold funds from other tabs and runs.
     const bal = formatUsd(state.balance);
     const merch = formatUsd(Number.isFinite(Number(state.tabReceived)) ? state.tabReceived : 0);
-    const count = Array.isArray(state.receipts) ? state.receipts.length : 0;
+    const count = Number.isFinite(Number(state.receiptCount)) ? Number(state.receiptCount)
+      : (Array.isArray(state.receipts) ? state.receipts.length : 0);
     const balEl = $("stat-tab-balance"), merchEl = $("stat-merchant-balance"), countEl = $("stat-charges-count");
     balEl.textContent = bal; merchEl.textContent = merch; countEl.textContent = String(count);
     if (prevStats) { flashIf(balEl, prevStats.bal !== bal); flashIf(merchEl, prevStats.merch !== merch); flashIf(countEl, prevStats.count !== count); }
@@ -168,7 +169,28 @@
     sigSessions = sig;
 
     const nowMs = Date.now() + serverOffsetMs, byId = sessionMap(sessions);
-    grid.replaceChildren(...sessions.map((s) => {
+    // newest first: the sessions a visitor came to watch are the ones still live
+    const ordered = [...sessions].sort((a, b) => num(b.id) - num(a.id));
+    const live = [], closed = [];
+    for (const s of ordered) {
+      const card = renderSessionCard(s, { state, nowMs, byId });
+      ((card.dataset.live === "1") ? live : closed).push(card);
+    }
+    const nodes = [...live];
+    if (closed.length) {
+      // closed sessions stay one click away instead of burying the live tree
+      const box = el("details", { className: "session-history" });
+      const sum = el("summary", { text: "History — " + closed.length + " closed session" + (closed.length > 1 ? "s" : "") + " (revoked or blocked)" });
+      const inner = el("div", { className: "sessions-grid" }, ...closed);
+      box.append(sum, inner);
+      nodes.push(box);
+    }
+    grid.replaceChildren(...(nodes.length ? nodes : [el("div", { className: "panel muted", text: "No sessions yet." })]));
+  }
+
+  function renderSessionCard(s, ctx) {
+    const { state, nowMs, byId } = ctx;
+    {
       const id = String(s.id || ""), st = s.status && typeof s.status === "object" ? s.status : {};
       const live = typeof st.live === "boolean" ? st.live : Boolean(s.active);
       const revoked = !live && (s.active === false || num(st.code) === 1);
@@ -205,8 +227,9 @@
         )
       );
       prevSessions.set(id, { remWin, remTotal, perCap });
+      card.dataset.live = live ? "1" : "0";
       return card;
-    }));
+    }
   }
 
   function syncCardButtons(card, path) {
@@ -338,7 +361,26 @@
     renderSessions(state);
     renderResources(state);
     renderReceipts(state);
-    $("owner-section").hidden = !Boolean(state.demoMode);
+    const owner = $("owner-section");
+    owner.hidden = !Boolean(state.demoMode);
+    const authorized = state.demoAuthorized !== false;
+    const note = $("owner-note");
+    if (note) {
+      note.textContent = authorized
+        ? "Demo owner actions execute directly against the spending tab contract."
+        : "Public demo: the owner switches (revoke / withdraw) need the demo token. Buying works for everyone.";
+    }
+    for (const id of ["btn-revoke", "btn-withdraw"]) {
+      const b = $(id);
+      if (b) { b.disabled = !authorized; b.title = authorized ? "" : "open the dashboard with ?token=… to use the owner controls"; }
+    }
+    // the withdraw button states the live balance instead of a stale fixed amount
+    $("btn-withdraw").textContent = "Withdraw " + formatUsd(num(state.balance));
+    const liveRoots = (Array.isArray(state.sessions) ? state.sessions : [])
+      .filter((s) => s && num(s.depth) === 1 && s.active === true && (!s.status || s.status.live))
+      .sort((a, b) => num(b.id) - num(a.id));
+    $("btn-revoke").textContent = liveRoots.length ? "Revoke root session #" + liveRoots[0].id : "No live root to revoke";
+    if (!liveRoots.length) $("btn-revoke").disabled = true;
   }
 
   async function refreshState() {
@@ -368,7 +410,9 @@
       const res = await fetchJson("/demo/buy?agent=" + encodeURIComponent(agent) + "&resource=" + encodeURIComponent(path), { timeoutMs: 60000 });
       if (seq === buySeq) renderStepperResult(agent, path, res, lastState ? lastState.explorer : "");
     } finally {
-      inFlightCards.delete(path); syncCardButtons(card, path); refreshState();
+      inFlightCards.delete(path); syncCardButtons(card, path);
+      refreshState();
+      setTimeout(refreshState, 1500);  // the chain read right after mining can still be one block behind
     }
   }
 
@@ -390,11 +434,10 @@
     renderStepperStages(["idle", "idle", "idle", "idle", "idle"]);
     $("btn-revoke").addEventListener("click", () => {
       const sessions = lastState && Array.isArray(lastState.sessions) ? lastState.sessions : [];
-      const roots = sessions.filter((s) => num(s && s.depth) === 1);
-      // prefer a root that is still live, so a fresh deployment revokes the session people can see
-      const root = roots.find((s) => s.active && (!s.status || s.status.live)) || roots[0]
-        || sessions.find((s) => !s || !s.parent || /^0x0+$/.test(String(s.parent))) || sessions[0];
-      if (!root || !root.id) { $("owner-feedback").hidden = false; $("owner-feedback").textContent = "No root session available to revoke."; return; }
+      // only a *live* root is worth revoking: a revoked one would burn gas and change nothing
+      const roots = sessions.filter((s) => s && num(s.depth) === 1 && s.active === true && (!s.status || s.status.live));
+      const root = roots.sort((a, b) => num(b.id) - num(a.id))[0];  // newest live root, never a stale one
+      if (!root || !root.id) { $("owner-feedback").hidden = false; $("owner-feedback").textContent = "No active root session to revoke."; return; }
       handleOwnerPost($("btn-revoke"), "/demo/revoke", { sessionId: root.id }, "Revoking root session…");
     });
     $("btn-withdraw").addEventListener("click", () => {

@@ -1,17 +1,25 @@
 # Tab402 - build, test, demo
-PATH := $(HOME)/.foundry/bin:$(PATH)
+PATH := $(HOME)/.foundry/bin:/workspace/bin:$(PATH)
 export PATH
 
-.PHONY: build test test-fork demo testnet serve clean
+.PHONY: build test test-fork test-all test-py demo testnet serve clean
 
 build:
 	cd contracts && forge build
 
-test: test-fork
+test:
 	cd contracts && forge test --no-match-path 'test/fork/*'
 
 test-fork:
 	cd contracts && forge test --match-path 'test/fork/*'
+
+## every suite: contracts (unit + fork) and the two off-chain suites
+test-all: test test-fork test-py
+
+## merchant server + SDK tests: no chain, no network beyond localhost
+test-py:
+	python3 tests/test_server.py
+	python3 sdk/test_client.py
 
 ## Full end-to-end run on a local fork of Aevum (no faucet needed)
 demo:

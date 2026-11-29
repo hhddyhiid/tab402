@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from lib import tab402  # noqa: E402
 
 MAX_RESPONSE = 1 << 20  # a merchant response larger than this is not a receipt we need
+USER_AGENT = "Tab402Agent/1.0 (+https://tab402.amerb.com)"  # identify ourselves to bot filters
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -82,7 +83,7 @@ class Agent:
 
     # ------------------------------------------------------------------
     def _http(self, url: str, payment: str | None = None) -> tuple[int, dict, dict]:
-        req = urllib.request.Request(url, headers={"accept": "application/json"})
+        req = urllib.request.Request(url, headers={"accept": "application/json", "user-agent": USER_AGENT})
         if payment:
             req.add_header("X-PAYMENT", payment)
         opener = urllib.request.build_opener(_NoRedirect)

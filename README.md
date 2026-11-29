@@ -15,6 +15,13 @@ merchant relays it on chain (so the agent needs no gas) and returns the data wit
 
 Built for the **Aevum Builder Challenge #1** (QDay, stablecoin payments on Aevum testnet, tUSD8).
 
+| | |
+|---|---|
+| **Live demo** | <https://tab402.amerb.com> — dashboard + 402 merchant API on chain 44005, funded and live |
+| **Demo video** (2:37, 1080p, captioned) | [`docs/tab402-demo.mp4`](docs/tab402-demo.mp4) |
+| **Python SDK** | `Tab402Client(private_key, tab_address, session_id=None).fetch(url)` — it finds the key's live session — [§5](#python-sdk) |
+| **Repository** | <https://github.com/hhddyhiid/tab402> |
+
 ---
 
 ## 1. Live on QDay Aevum testnet (chain 44005)
@@ -87,11 +94,11 @@ killed session 4. Readable log: [`evidence/ADVERSARIAL_RUN.md`](evidence/ADVERSA
 
 ![Tab402 dashboard](evidence/ui-dashboard.png)
 
-*(Screenshots are from the audited build. The merchant tile has since been relabelled "Paid by this
-tab" and now sums this tab's `Charged` events rather than showing the merchant wallet balance.)*
+Both screenshots are of the **live deployment** (<https://tab402.amerb.com>) on chain 44005, taken by
+`ops/capture_ui.py` — the payment screenshot is a real 0.20 tUSD8 settlement, not a mock.
 
-Sessions show what is *left*, a revoked session names the session in its chain that refused it, and
-every purchase animates through the five stages of the payment:
+Sessions show what is *left* (newest first), a revoked session names the session in its chain that
+refused it, and every purchase animates through the five stages of the payment:
 
 ![Payment flow](evidence/ui-payment-flow.png)
 
@@ -203,12 +210,14 @@ settlement time, checking and debiting **every** level. So:
 
 **Known limits.** The payee list is per session and optional; a session with no allowlist can pay
 anyone within its caps (the main run below opened its root session that way; the adversarial run
-opens one properly allowlisted). Window accounting is per session, a **fixed window** that starts
-on the first charge and resets every `epochLength` — two charges around a boundary can therefore
-touch `windowCap` twice, still bounded by `totalCap`. Session keys are EOAs by default; the
-contract accepts any ERC-1271 wallet (Safe, ERC-4337 account, a post-quantum wallet) as the key
-today — see `testContractWalletKeyCanCharge` and the merchant's `isValidSignature` check — and
-the design deliberately does not require ERC-4337, so any wallet or script can be the agent.
+opens one properly allowlisted). Window accounting is per session, a **fixed window** that opens
+at the session's `openSession` timestamp and resets every `epochLength` — two charges around a
+boundary can therefore touch `windowCap` twice, still bounded by `totalCap`. Session keys are EOAs
+by default; the contract accepts any ERC-1271 wallet (Safe, ERC-4337 account, a post-quantum
+wallet) as the key today — see `testContractWalletKeyCanCharge` and the merchant's
+`isValidSignature` check, which is gas-bounded and requires the ABI-padded magic like
+OpenZeppelin's `SignatureChecker` — and the design deliberately does not require ERC-4337, so any
+wallet or script can be the agent.
 Contracts are not verified on the Aevum explorer yet (its verifier is offline — QDay's own
 starter kit says the same); the exact source and commit are linked in
 [`docs/SUBMISSION.md`](docs/SUBMISSION.md).
@@ -230,6 +239,21 @@ python3 ops/adversarial_run.py                     # rogue keys, refused on chai
 env $(grep -v '^#' .env.testnet | xargs) python3 server/app.py   # API + dashboard on :8402
 ```
 
+### Python SDK
+
+Any agent framework that already talks to an EVM chain can pay a Tab402 resource in three lines:
+
+```python
+from sdk.tab402_client import Tab402Client
+
+client = Tab402Client(private_key, tab_address)   # finds this key's live session
+body = client.fetch("https://tab402.amerb.com/api/v1/market-signal")   # pays, returns the data
+```
+
+`client.pay(url)` also returns the receipt and every step of the exchange; `max_price` is a local
+ceiling checked before anything is signed, and `PaymentRequired` carries the refused terms. See
+[`sdk/README.md`](sdk/README.md).
+
 ### Docker
 
 The merchant API and the dashboard also run as a container, which is enough for the "live
@@ -244,6 +268,21 @@ docker run --rm -p 8402:8402 --env-file .env tab402
 is listed there, with the deployed tab as the default. With `DEMO_MODE=1` on a public host,
 `DEMO_ADMIN_TOKEN` is **required** — the server refuses to start otherwise, and the dashboard picks
 the token up from `?token=...`.
+
+### Deploying it publicly
+
+`ops/deploy_public.py` is what runs <https://tab402.amerb.com>: it uploads `server/ web/ lib/ agent/`
+to a host, creates a venv, installs the three dependencies, writes a root-only env file (keys included,
+`DEMO_ADMIN_TOKEN` generated once into `secrets/public-demo.json`), and installs a systemd unit plus an
+nginx server block in front of `127.0.0.1:8402`. `ops/top_up.py` funds the tab and opens a fresh root +
+child session pair without redeploying any contract.
+
+Two operational notes from running it:
+
+* Cloudflare's bot filter answers the bare `Python-urllib` user agent with 403; both the SDK and the agent
+  send an identifying `User-Agent`, and any ordinary client (curl, requests, fetch) passes.
+* The demo token is what protects the owner buttons (`revoke`, `withdraw`) on a public host — the server
+  refuses to start in demo mode on a non-loopback address without one.
 
 ### Environment variables
 
@@ -278,6 +317,15 @@ receipts table.
 ```
 56 tests passed (unit, boundary, permission, failure-rollback, audit regressions, fuzz with 256 runs each)
  3 tests passed (fork of live Aevum: real tUSD8, real EntryPoint, real chain id)
+20 tests passed (merchant server: quote binding, replay, pending-tx revert release, ERC-1271, HTTP)
+13 tests passed (Python SDK: signing, strict terms, live-session discovery)
+```
+
+`tests/test_server.py` and `sdk/test_client.py` need no chain and no network beyond localhost:
+
+```bash
+python3 tests/test_server.py        # merchant: why a retry is answered, when a quote is released
+python3 sdk/test_client.py          # SDK: strict terms, discovery, what the merchant verifies
 ```
 
 `contracts/test/SpendTab.t.sol` covers deposit/withdraw permissions, every policy limit, window
@@ -296,11 +344,30 @@ See [`TEST_REPORT.md`](TEST_REPORT.md).
 | 2. Demo and verifiable on-chain activity | 14 real transactions in the main run, 5 `Charged` receipts, plus 3 **mined refusals** in the adversarial run (§1b), all with explorer links; `evidence/` holds the machine-readable runs |
 | 3. Documentation | this README, `docs/ARCHITECTURE.md` (sequence + state machine + failure table), `docs/AUDIT_REPORT.md`, `docs/COMPETITIVE_REVIEW.md`, `docs/DEMO_SCRIPT.md`, `docs/SUBMISSION.md`, the env-var table in §5 and `ops/verify_create2.py` (source ↔ deployment check) |
 | 4. Innovation | spending *mandates* with hierarchical delegation (agent sub-contracts part of its budget) instead of a plain checkout template |
-| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, agentic payment primitive, 59 tests, merchant relayer so the agent needs no gas |
-| 6. Real-world utility | metered API billing for agents: the buyer is a program, the seller is an API, the risk is a leaked key — exactly the product shape QDay is building for. Revenue model: the merchant keeps the spread it already charges per call and pays the ~0.00014 tQDAY of gas; a hosted facilitator (settle-and-verify as a service) is the later paid tier, and the tab stays the policy layer under it |
+| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, agentic payment primitive, 59 contract tests plus 33 off-chain tests (merchant server + Python SDK), merchant relayer so the agent needs no gas |
+| 6. Real-world utility | metered API billing for agents: the buyer is a program, the seller is an API, the risk is a leaked key — exactly the product shape QDay is building for. Economics: the merchant keeps 97% and a facilitator earns 3% for relaying, so a $0.25 call costs ~$0.0077 instead of a card's $0.30 fixed fee; a Python SDK turns any HTTP endpoint into a paid one in three lines (§8) |
 | 7. Safety and controls | caps, expiry, allowlist, instant revocation, least privilege, audit events, no lock-up, documented limits |
 
-## 8. Roadmap
+## 8. Economics: who pays whom
+
+A per-call price has to survive per-call fees. A settled charge is one token transfer inside one
+transaction, so the whole payment costs the gas of a `charge` (~0.00014 tQDAY here) instead of a
+percentage plus a fixed fee.
+
+| Party | Gets | Pays |
+|---|---|---|
+| Merchant | **97%** of the charge, straight to its address in the settlement transaction | the settlement gas when it relays its own calls |
+| Facilitator | **3%** for relaying and verifying the settlement, which is what makes the agent gasless | the gas it pays to relay |
+| Owner | everything unspent, withdrawable at any time | tab administration (deposit, open session) |
+
+With that split a $0.25 API call costs about $0.0077 in fees — against a card processor's
+$0.30 fixed fee, which is larger than the payment itself. A merchant can also act as its own
+facilitator and keep 100% net of gas, which is exactly what this testnet deployment does: **v1.2
+has no fee in the contract** and each charge pays the merchant in full. The 97/3 split is the
+facilitator fee model the mainnet v2 settlement wrapper is designed around, not a claim about the
+deployed testnet contract.
+
+## 9. Roadmap
 
 1. Session keys as ERC-4337 smart accounts (EntryPoint v0.7 is already deployed on Aevum) so a
    session can be rotated without a new key file.
@@ -309,16 +376,18 @@ See [`TEST_REPORT.md`](TEST_REPORT.md).
    own relayer, keeping this contract as the policy layer.
 4. A merchant SDK (Node/Python) that turns any HTTP endpoint into a paid resource in ~10 lines.
 
-## 9. Repository layout
+## 10. Repository layout
 
 ```
 contracts/          Foundry project: SpendTab.sol, SpendTabFactory.sol, tests, fork tests
 server/             merchant API: 402 challenges, verification, settlement, dashboard API
 agent/              agent client: reads the challenge, guards locally, signs, pays
+sdk/                Python SDK: Tab402Client(private_key, tab, session_id).fetch(url)
 web/                dashboard (no build step)
 ops/                demo.py (local fork run), testnet_run.py (live run), adversarial_run.py
                     (rogue keys refused on chain), verify_create2.py (source ↔ deployment)
-lib/                shared chain helpers (web3, EIP-712 signing, receipts)
+lib/                shared chain helpers (web3, EIP-712 signing, receipts) + the checked-in ABI
+tests/              off-chain tests: merchant quote/replay/ERC-1271 behaviour over real HTTP
 evidence/           recorded runs (json + markdown) for both the fork and the testnet
 docs/               architecture, audit report, competitive review, demo script, submission checklist
 ```

@@ -1,0 +1,296 @@
+"""Tests for the Tab402 Python SDK, against a fake merchant over real HTTP.
+
+The fake merchant issues a 402 challenge, then verifies the client's `X-PAYMENT` exactly the way
+the real server does (EIP-712 recovery against the session key, order id, memo and amount), so the
+test proves the signing path without a chain or a deployed contract.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import secrets
+import sys
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from eth_account import Account  # noqa: E402
+from eth_account.messages import encode_typed_data  # noqa: E402
+
+from lib import tab402  # noqa: E402
+from sdk.tab402_client import PaymentRequired, Tab402Client, Tab402Error  # noqa: E402
+
+TAB = "0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5"
+OTHER_TAB = "0x000000000000000000000000000000000000dEaD"
+CHAIN_ID = 44005
+PRICE = 250_000
+SESSION_ID = 5
+SESSION_KEY = "0x" + "11" * 32
+PAYEE = Account.from_key("0x" + "22" * 32).address
+
+
+class FakeMerchant:
+    """The smallest merchant that honours the x402 shape this SDK speaks."""
+
+    def __init__(self, tab: str = TAB, price: int = PRICE, session_key: str | None = None):
+        self.tab = tab
+        self.price = price
+        self.session_key = session_key or Account.from_key(SESSION_KEY).address
+        self.orders: dict[str, str] = {}
+        self.attempts: list[dict] = []
+        self.paid: list[dict] = []
+
+    def terms(self, path: str) -> dict:
+        order_id = "0x" + secrets.token_bytes(32).hex()
+        self.orders[order_id] = path
+        return {
+            "x402Version": 1,
+            "accepts": [
+                {
+                    "scheme": "tab402-exact",
+                    "network": "qday-aevum-44005",
+                    "chainId": CHAIN_ID,
+                    "tab": self.tab,
+                    "asset": tab402.TUSD8,
+                    "assetSymbol": "tUSD8",
+                    "payTo": PAYEE,
+                    "maxAmountRequired": str(self.price),
+                    "resource": path,
+                    "orderId": order_id,
+                    "expiresIn": 240,
+                }
+            ],
+        }
+
+    def verify(self, header: str, path: str) -> tuple[bool, str]:
+        payload = json.loads(base64.b64decode(header))
+        self.attempts.append(payload)
+        order_hex = str(payload.get("orderId", "")).lower()
+        if self.orders.get(order_hex) != path:
+            return False, "order id was not issued by this merchant"
+        if int(payload.get("amount", 0)) != self.price:
+            return False, "wrong amount"
+        if int(payload.get("sessionId", 0)) != SESSION_ID:
+            return False, "wrong session"
+        if tab402.Web3.to_checksum_address(payload["payTo"]) != PAYEE:
+            return False, "wrong payee"
+        data = tab402.typed_data(
+            self.tab,
+            CHAIN_ID,
+            int(payload["sessionId"]),
+            tab402.Web3.to_checksum_address(payload["payTo"]),
+            int(payload["amount"]),
+            bytes.fromhex(order_hex.removeprefix("0x")),
+            int(payload["deadline"]),
+            bytes.fromhex(str(payload["memo"]).removeprefix("0x")),
+        )
+        try:
+            signer = Account.recover_message(
+                encode_typed_data(full_message=data), signature=payload["signature"]
+            )
+        except Exception as exc:  # malformed signature
+            return False, f"bad signature: {exc}"
+        if signer.lower() != self.session_key.lower():
+            return False, "signature is not from the session key"
+        if bytes.fromhex(str(payload["memo"]).removeprefix("0x")) != tab402.resource_memo(path):
+            return False, "memo does not match the resource"
+        return True, ""
+
+
+class _Handler(BaseHTTPRequestHandler):
+    merchant: FakeMerchant
+
+    def log_message(self, *args):  # keep the test output clean
+        pass
+
+    def _send(self, status: int, body: dict, headers: dict | None = None) -> None:
+        raw = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(raw)))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        m = self.merchant
+        header = self.headers.get("X-PAYMENT")
+        if not header:
+            terms = m.terms(path)
+            self._send(
+                402,
+                terms,
+                {"X-PAYMENT-REQUIRED": base64.b64encode(json.dumps(terms).encode()).decode()},
+            )
+            return
+        ok, why = m.verify(header, path)
+        if not ok:
+            self._send(402, {"error": why})
+            return
+        payload = json.loads(base64.b64decode(header))
+        receipt = {
+            "success": True,
+            "network": "qday-aevum-44005",
+            "txHash": "0x" + "ab" * 32,
+            "amount": payload["amount"],
+            "asset": "tUSD8",
+            "payTo": payload["payTo"],
+            "orderId": payload["orderId"],
+            "sessionId": payload["sessionId"],
+            "settledAt": int(time.time()),
+            "explorer": tab402.explorer_tx("0x" + "ab" * 32),
+        }
+        m.paid.append(receipt)
+        self._send(
+            200,
+            {"resource": path, "data": {"mid": 1.23}, "paid": {"amount": payload["amount"]}},
+            {"X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(receipt).encode()).decode()},
+        )
+
+
+class SDKTest(unittest.TestCase):
+    def setUp(self):
+        self.merchant = FakeMerchant()
+        handler = type("BoundHandler", (_Handler,), {"merchant": self.merchant})
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+
+def _client(**kwargs) -> Tab402Client:
+    return Tab402Client(SESSION_KEY, TAB, session_id=SESSION_ID, network=kwargs.pop("network", None),
+                        max_price=kwargs.pop("max_price", PRICE), chain_id=CHAIN_ID, **kwargs)
+
+
+class PaymentFlowTest(SDKTest):
+    def test_pay_returns_body_and_receipt(self):
+        client = _client(network=self.base)
+        payment = client.pay("/api/v1/market-signal")
+        self.assertEqual(payment.body["data"], {"mid": 1.23})
+        self.assertIsNotNone(payment.receipt)
+        self.assertEqual(payment.receipt.amount, str(PRICE))
+        self.assertEqual(payment.amount, PRICE)
+        self.assertTrue(payment.receipt.tx_hash.startswith("0xab"))
+        self.assertEqual(len(self.merchant.paid), 1)
+
+    def test_fetch_returns_body_only(self):
+        client = _client(network=self.base)
+        body = client.fetch("/api/v1/sentiment")
+        self.assertEqual(body["resource"], "/api/v1/sentiment")
+
+    def test_signature_covers_the_resource_memo(self):
+        client = _client(network=self.base)
+        client.pay("/api/v1/forecast")
+        sent = self.merchant.attempts[0]
+        self.assertEqual(
+            bytes.fromhex(str(sent["memo"]).removeprefix("0x")), tab402.resource_memo("/api/v1/forecast")
+        )
+        self.assertEqual(sent["sessionId"], SESSION_ID)
+        self.assertEqual(int(sent["amount"]), PRICE)
+
+    def test_local_ceiling_refuses_before_signing(self):
+        client = Tab402Client(SESSION_KEY, TAB, session_id=SESSION_ID, network=self.base,
+                              max_price=100_000, chain_id=CHAIN_ID)
+        with self.assertRaises(PaymentRequired):
+            client.pay("/api/v1/market-signal")
+        self.assertEqual(self.merchant.attempts, [])
+
+    def test_terms_for_another_tab_are_refused(self):
+        self.merchant.tab = OTHER_TAB
+        client = _client(network=self.base)
+        with self.assertRaises(PaymentRequired):
+            client.pay("/api/v1/market-signal")
+        self.assertEqual(self.merchant.attempts, [])
+
+    def test_wrong_price_is_refused_by_the_ceiling(self):
+        self.merchant.price = 900_000
+        client = _client(network=self.base)
+        with self.assertRaises(PaymentRequired):
+            client.pay("/api/v1/market-signal")
+        self.assertEqual(self.merchant.attempts, [])
+
+    def test_missing_tab_is_refused(self):
+        self.merchant.tab = ""
+        client = _client(network=self.base)
+        with self.assertRaises(PaymentRequired):
+            client.pay("/api/v1/market-signal")
+        self.assertEqual(self.merchant.attempts, [])
+
+    def test_wrong_chain_is_refused(self):
+        original = self.merchant.terms
+
+        def wrong_chain(path):
+            t = original(path)
+            t["accepts"][0]["chainId"] = 1
+            return t
+
+        self.merchant.terms = wrong_chain
+        client = _client(network=self.base)
+        with self.assertRaises(PaymentRequired) as ctx:
+            client.pay("/api/v1/market-signal")
+        self.assertIn("chain", str(ctx.exception))
+        self.assertEqual(self.merchant.attempts, [])
+
+    def test_header_lookup_is_case_insensitive(self):
+        from sdk.tab402_client import _header
+
+        self.assertEqual(_header({"x-payment-response": "abc"}, "X-PAYMENT-RESPONSE"), "abc")
+        self.assertEqual(_header({"X-Payment-Response": "abc"}, "x-payment-response"), "abc")
+        self.assertEqual(_header({}, "x-payment-response"), "")
+
+    def test_try_fetch_returns_none_on_refusal(self):
+        self.merchant.price = 900_000
+        client = _client(network=self.base)
+        self.assertIsNone(client.try_fetch("/api/v1/market-signal"))
+
+
+class DiscoveryTest(unittest.TestCase):
+    """`discover_session` must never hand back a revoked session for a key that has a live one."""
+
+    def _client(self, sessions: dict[int, dict], live: dict[int, bool]):
+        import types
+
+        client = Tab402Client(SESSION_KEY, TAB, chain_id=CHAIN_ID, max_price=PRICE)
+        tab = types.SimpleNamespace()
+        client._tab = tab
+        client._w3 = types.SimpleNamespace(eth=types.SimpleNamespace(chain_id=CHAIN_ID))
+        orig_session, orig_status = tab402.session, tab402.status
+        tab402.session = lambda _tab, sid: sessions[sid]
+        tab402.status = lambda _tab, sid: {"live": live.get(sid, False), "failing": 0, "code": 0, "reason": ""}
+        self.addCleanup(setattr, tab402, "session", orig_session)
+        self.addCleanup(setattr, tab402, "status", orig_status)
+        tab.functions = types.SimpleNamespace(sessionCount=lambda: types.SimpleNamespace(call=lambda: len(sessions)))
+        return client
+
+    def test_picks_the_newest_live_session(self):
+        me = Account.from_key(SESSION_KEY).address
+        other = "0x" + "99" * 20
+        # same key re-issued: 1 is dead, 3 is live, 2 belongs to someone else
+        sessions = {1: {"key": me, "active": False}, 2: {"key": other, "active": True}, 3: {"key": me, "active": True}}
+        client = self._client(sessions, live={1: False, 2: True, 3: True})
+        self.assertEqual(client.discover_session(), 3)
+
+    def test_skips_an_inactive_newest_session(self):
+        me = Account.from_key(SESSION_KEY).address
+        sessions = {1: {"key": me, "active": True}, 2: {"key": me, "active": False}}
+        client = self._client(sessions, live={1: True, 2: False})
+        self.assertEqual(client.discover_session(), 1)
+
+    def test_raises_when_every_session_is_dead(self):
+        me = Account.from_key(SESSION_KEY).address
+        sessions = {1: {"key": me, "active": False}}
+        client = self._client(sessions, live={1: False})
+        with self.assertRaises(Tab402Error):
+            client.discover_session()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

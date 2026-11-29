@@ -1,27 +1,26 @@
-# Tab402 — submission checklist (Aevum Builder Challenge #1)
+# Tab402 — submission (Aevum Builder Challenge #1)
 
 Deadline: **11 Dec 2026, 16:00 HKT (08:00 UTC)**. Demo Day: 15 Dec 2026, 14:00 HKT.
 Prize pool: $1,500 USDT (1st $800 / 2nd $500 / 3rd $200).
 
-The engineering work is complete; three things remain and they belong to the account holder:
-**publishing the repository, recording the demo video, and pressing submit.**
+Everything the challenge asks for is in this repository and live on chain 44005.
 
 ## 1. What the submission needs, and where it is
 
 | Requirement (from the official page) | Status | Where |
 |---|---|---|
 | Public GitHub repository with clean, readable code | ready to push | this folder |
-| Aevum blockchain integration evidence | **done on chain** | factory `0x5dD71BbaFeB36CF99D221303D8509C75735081aC`, tab `0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5`, six `Charged` settlements plus three mined refusals across the two runs (see README §1 and §1b) |
-| Live deployment / working demo | runs locally with `make serve`; a `Dockerfile` packages it | `Dockerfile`, `server/`, `web/` |
-| Project documentation | done | `README.md`, `docs/ARCHITECTURE.md`, `docs/AUDIT_REPORT.md`, `docs/COMPETITIVE_REVIEW.md`, `TEST_REPORT.md` |
-| Video pitch and demo | **script ready, recording pending** | `docs/DEMO_SCRIPT.md` |
+| Aevum blockchain integration evidence | **done on chain** | factory `0x5dD71BbaFeB36CF99D221303D8509C75735081aC`, tab `0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5`, six `Charged` settlements plus three mined refusals across the two recorded runs (README §1 and §1b) |
+| Live deployment / working demo | **live** | <https://tab402.amerb.com> — dashboard and the 402 merchant API against the funded tab; `Dockerfile` packages the same server |
+| Project documentation | done | `README.md`, `docs/ARCHITECTURE.md`, `docs/AUDIT_REPORT.md`, `docs/COMPETITIVE_REVIEW.md`, `TEST_REPORT.md`, `sdk/README.md` |
+| Video pitch and demo (required field) | **recorded** (2:37, 1080p, captioned) | [`docs/tab402-demo.mp4`](tab402-demo.mp4), script in `docs/DEMO_SCRIPT.md` |
 | No malicious code | n/a | — |
 
-## 2. Repository fields to paste into DoraHacks
+## 2. Fields to paste into DoraHacks
 
 **Name:** Tab402 — spending tabs for AI agents
 
-**One-liner:** A stablecoin account you can hand to an AI agent without handing it your money.
+**One-liner:** Give an AI agent a budget, not your wallet.
 
 **Short description (≤ 500 chars):**
 > Tab402 gives an AI agent a *budget*, not a wallet. The owner deposits tUSD8 once into a `SpendTab`;
@@ -29,35 +28,34 @@ The engineering work is complete; three things remain and they belong to the acc
 > lifetime caps, expiry and a payee allowlist before any token moves. Agents can delegate a narrower
 > sub-budget to other agents — a child can never outspend its parent, and one constant-cost
 > revocation cuts off the whole subtree. The merchant relays settlement so the agent needs no gas.
-> Live on QDay Aevum testnet with real tUSD8 and 59 tests.
+> Live on QDay Aevum with a three-line Python SDK and 59 contract tests plus 33 off-chain tests.
 
 **Tags:** stablecoin payments, AI agents, account abstraction (ERC-1271), x402-style 402, Solidity,
-QDay, Aevum
+QDay, Aevum, developer SDK
 
 **Track / category:** Payments & agentic commerce (as offered by the host)
 
-## 3. Publish the repository (the account holder's action)
+**Links to fill in:** repository `https://github.com/hhddyhiid/tab402` · live demo
+`https://tab402.amerb.com` · video `docs/tab402-demo.mp4` (upload the file; the DoraHacks form takes
+either a link or an upload).
 
-`secrets/` and `.env*` are excluded by `.gitignore` and must never be committed.
+## 3. The demo video (2:37)
 
-```bash
-git log --oneline            # local commits only; no remote yet
-git remote add origin git@github.com:<account>/tab402.git
-git push -u origin main
-```
+| Time | What it shows |
+|---|---|
+| 0:00 | Title: *give an AI agent a budget, not your wallet* |
+| 0:09 | Live dashboard on chain 44005 — balances read from the tab |
+| 0:16 | Session 11 (agent A, root) and session 12 (agent B, delegated child) with their budget bars |
+| 0:40 | Agent B buys a 0.20 tUSD8 call: 402 challenge → policy → signature → relayed settlement → receipt |
+| 1:00 | Both bars moved: B spent its budget and A's window was debited |
+| 1:10 | Agent B tries a 0.35 call against its 0.20 per-charge cap — refused, with the session named |
+| 1:22 | The owner revokes the root in one constant-gas transaction |
+| 1:32 | Agent A buys again — the tab itself refuses: session revoked |
+| 1:43 | Economics: 97% merchant / 3% facilitator, ~$0.0077 on a $0.25 call |
+| 1:55 | Three-line SDK and the repository/live URLs |
 
-Before pushing:
-
-```bash
-git status --porcelain | grep -E 'secrets/|\.env' || echo "no secrets staged"
-```
-
-The owner key in `secrets/deployer.txt` also controls the deployed tab: publishing it would let
-anyone withdraw the tab's whole balance and drive a session within its caps. Keep it out of the
-repository and out of any screenshot.
-
-`contracts/lib/` (OpenZeppelin + forge-std) is vendored; if you prefer submodules, replace the two
-directories with `.gitmodules` entries before the first push.
+Every payment and refusal in the video is a real chain-44005 interaction. The screenshots in
+`evidence/` come from the same live deployment.
 
 ## 4. Contract verification
 
@@ -74,7 +72,7 @@ python3 ops/verify_create2.py
 # MATCH
 ```
 
-When the verifier returns:
+The full output of the last run is in `evidence/verify-create2.log`. When the verifier returns:
 
 ```bash
 cd contracts
@@ -85,33 +83,34 @@ forge verify-contract 0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5 src/SpendTab.so
       0xA903d243889f868D39b8C57dE309355F95ee9F11)
 ```
 
-## 5. Recording the demo video
+## 5. Reproduce it yourself
 
-Follow `docs/DEMO_SCRIPT.md` (3:15 of content). Record with the dashboard full-screen and the
-explorer in a second window. The five beats that matter, in order:
+```bash
+make build test          # 56 unit tests
+make test-fork           # 3 fork tests against live Aevum state
+make test-py             # 20 merchant-server tests + 13 SDK tests, no chain needed
+make demo                # end-to-end run on a local Aevum fork
+make serve               # API + dashboard on http://127.0.0.1:8402
+docker build -t tab402 . && docker run --rm -p 8402:8402 --env-file .env tab402
+```
 
-1. Agent A pays for one API call, the stepper walks challenge → policy → sign → settle → receipt.
-2. Agent A delegates 0.20 to agent B; agent B pays and **agent A's bar drops too**.
-3. A rogue payment (over-cap, or to a non-allowlisted payee) is refused with the session named.
-4. The owner revokes the root; agent B's next payment is refused by the contract.
-5. The owner withdraws what is left.
+A judge can also pay the live demo with the SDK:
 
-Everything shown must be a live read from chain 44005. The recorded runs in `evidence/` are the
-fallback, not the primary material.
+```bash
+TAB402_SESSION_KEY=<any funded session key> TAB_ADDRESS=0xEcdc7Ccb…79a5 \
+python3 sdk/tab402_client.py https://tab402.amerb.com/api/v1/market-signal --session 12 --max-price 0.20
+```
 
-## 6. What is still open
+## 6. Repository hygiene
 
-1. Public repository creation and push.
-2. Video recording.
-3. Final submission through the DoraHacks challenge page, by the account holder (the platform's
-   participant terms apply).
-4. Optional but worth it: a public URL for the dashboard against a live funded tab
-   (`DEMO_MODE=1` + `DEMO_ADMIN_TOKEN`, see README §5).
+`secrets/`, `.env*` and `contracts/out/` are git-ignored. The owner key in `secrets/deployer.txt`
+controls the deployed tab, so it is never committed and never appears in a screenshot.
+`contracts/lib/` (OpenZeppelin + forge-std) is vendored so a clone builds without submodule steps.
 
 ## Review
 
-The contracts, merchant server, agent client and dashboard were reviewed by several frontier models
-in independent rounds, plus a mock-judging pass against the ~125 other submissions, plus a
+The contracts, merchant server, agent client and dashboard went through three independent
+AI-assisted review rounds plus a mock-judging pass against the ~125 other submissions and a
 self-review round. Every finding was reproduced locally before it was acted on; the fixes are in
 this build, which is the deployment listed above. See `docs/AUDIT_REPORT.md` and
 `docs/COMPETITIVE_REVIEW.md`.

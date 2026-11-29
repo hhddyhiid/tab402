@@ -129,13 +129,13 @@ lifetime budget and tab balance still allow, so an agent never signs a charge th
 | Action | Gas | Cost in tQDAY |
 |---|---|---|
 | Deploy factory | ~1.3 M | ~0.0013 |
-| Create tab (CREATE2) | ~2.5 M | ~0.0025 |
+| Create tab (CREATE2) | 2,468,998 | ~0.0025 |
 | Deposit | ~74 k | ~0.00007 |
 | Open session (with allowlist) | ~219 k | ~0.00022 |
 | Delegated session | ~229 k | ~0.00023 |
 | Charge (merchant pays) | ~124–164 k | ~0.00013–0.00016 |
 | Revoke (constant, any subtree) | ~31 k | ~0.00003 |
-| Withdraw | ~66 k | ~0.00007 |
+| Withdraw | 65,975 | ~0.00007 |
 
 The merchant pays the charge gas; the user pays the tab's administration. A thousand agent
 purchases cost the merchant about 0.14 tQDAY on this testnet.
@@ -160,3 +160,32 @@ purchases cost the merchant about 0.14 tQDAY on this testnet.
   not eat each other's budget; a delegated child's budget is additionally bounded by its parent.
 * **No admin pause.** The owner's only powers are over their own tab. A pause switch would be a
   centralisation risk with no benefit for a self-custodied product.
+
+## 7. Developer integration (the SDK)
+
+Everything in §2 is what the Python SDK does for the caller; an agent framework only writes this:
+
+```python
+from sdk.tab402_client import Tab402Client
+
+client = Tab402Client(private_key, tab_address, session_id=12, max_price=200_000)
+payment = client.pay("https://tab402.amerb.com/api/v1/market-signal")
+payment.receipt.tx_hash, payment.body["data"], payment.steps
+```
+
+`Tab402Client` maps to §2 step by step: `_request` does the unpaid `GET`, `_check_terms` refuses a
+challenge for another tab/chain/payee or above `max_price` **before** anything is signed, `_sign`
+builds the EIP-712 `Charge` with `memo = keccak256(resource path)`, and the paid `GET` returns the
+body plus the balance receipt from `X-PAYMENT-RESPONSE`.
+
+| SDK surface | What it does | Failure it prevents |
+|---|---|---|
+| `max_price` (default: the session's `perChargeCap`) | local ceiling checked before signing | a hostile merchant quoting above the mandate |
+| `_check_terms` | tab, chain, payee, 32-byte order id | a signature minted for someone else's tab |
+| `discover_session()` | finds the session keyed by this address, read-only | configuring a stale session id |
+| `remaining()` | window / lifetime / per-charge left | paying into a refusal, and explaining it first |
+| `try_fetch()` | returns `None` on a refusal instead of raising | an agent loop that has to catch exceptions |
+| `PaymentRequired.terms` | the refused terms and the server's reason | blind retries |
+
+The same three dependencies (`web3`, `eth-account`, `eth-abi`) are what the agent and the ops
+scripts use, so nothing extra is needed in an EVM-capable agent runtime.

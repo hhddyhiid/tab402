@@ -87,6 +87,23 @@ forge test                              # everything
 forge test --match-path 'test/fork/*'   # live-state integration only
 ```
 
+## Off-chain suites — `tests/test_server.py` and `sdk/test_client.py`
+
+Neither needs a chain or a network beyond localhost.
+
+| suite | tests | what it pins |
+|---|---|---|
+| `tests/test_server.py::QuotesTest` | 5 | an order id is bound to its resource and price; issuing a new quote never evicts a live pending or settled one; a settled answer is handed back only to the exact signature that paid |
+| `tests/test_server.py::Erc1271Test` | 6 | the pre-check accepts only the ABI-padded 32-byte magic and is gas-bounded (matches OpenZeppelin `SignatureChecker`) |
+| `tests/test_server.py::DeliverSettledTest` | 3 | a reverted pending transaction releases its quote; a mined one without the `Charged` event keeps it reserved; a mined one with the event delivers and replays |
+| `tests/test_server.py::PaymentRequestTest` | 6 | HTTP level: an invented order id and an out-of-`uint16` session id are refused **before any RPC call**; a settled retry inside the deadline margin still delivers; a mangled signature cannot read the paid body |
+| `sdk/test_client.py` | 13 | the client signs exactly what the merchant verifies (tab, chain, payee, amount, order id, memo); a missing tab, a foreign tab or another chain is refused before signing; the price ceiling refuses; `discover_session` picks the newest **live** session and refuses a dead one; header lookup is case-insensitive |
+
+```bash
+python3 tests/test_server.py     # 20 passed
+python3 sdk/test_client.py       # 13 passed
+```
+
 ## Adversarial run (not `forge test`, but part of the evidence)
 
 `ops/adversarial_run.py` sends charges that a rogue key signed and that the contract refuses, so the
