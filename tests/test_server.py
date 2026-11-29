@@ -567,6 +567,16 @@ class PaidDeliveryTest(unittest.TestCase):
         )
         self.assertEqual(merchant.QUOTES.entry(self.order)["resource"], RESOURCE)
 
+    def test_a_recovery_cannot_bind_a_receipt_to_another_session(self):
+        """A second session must not take over a sale and push the paying session's retries out."""
+        merchant.QUOTES._quotes.clear()
+        receipt = {"txHash": "0x" + "55" * 32}
+        self.assertTrue(merchant.QUOTES.adopt(self.order, receipt, RESOURCE, PRICE, SESSION_ID))
+        self.assertFalse(
+            merchant.QUOTES.adopt(self.order, receipt, RESOURCE, PRICE, SESSION_ID + 1)
+        )
+        self.assertEqual(merchant.QUOTES.entry(self.order)["sessionId"], SESSION_ID)
+
     def test_a_data_read_failure_with_no_message_is_still_a_failure(self):
         """An empty reason must not read as "the data is fine" to the client."""
         def silent_failure(*_args, **_kwargs):

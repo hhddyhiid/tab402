@@ -4,7 +4,7 @@ Generated 2026-11-29 from `forge test` (solc 0.8.24, `evm_version = shanghai`, o
 
 **79 tests passed, 0 failed** — 76 unit, boundary, permission, audit-regression, v2 (fee / registry /
 adapter) and fuzz tests, plus 3 integration tests that fork the live QDay Aevum testnet state (chain
-44005). Off-chain, `tests/test_server.py` adds 70 and `sdk/test_client.py` adds 23, for **172 tests**
+44005). Off-chain, `tests/test_server.py` adds 87 and `sdk/test_client.py` adds 28, for **194 tests**
 in total.
 
 ## Unit, boundary, audit-regression and fuzz suite — `contracts/test/SpendTab.t.sol`

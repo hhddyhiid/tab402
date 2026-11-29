@@ -474,7 +474,11 @@ class Quotes:
         with self._lock:
             existing = self._quotes.get(order_id)
             if existing is not None:
-                return existing.get("resource") == resource
+                # same resource *and* same paying session: a recovery may not take over another
+                # session's sale (nor let a retry of the first one fail later)
+                return (existing.get("resource") == resource
+                        and (existing.get("sessionId") is None
+                             or int(existing["sessionId"]) == int(session_id)))
             self._quotes[order_id] = {
                 "resource": resource,
                 "price": int(price),
