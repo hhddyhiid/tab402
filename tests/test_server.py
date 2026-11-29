@@ -278,6 +278,22 @@ class QuotesTest(unittest.TestCase):
             self.assertEqual(q.health()["notDurable"], 0)
             self.assertIs(q.entry(order)["durable"], True)
 
+    def test_a_successful_claim_clears_an_earlier_write_fault(self):
+        """Any successful save covers every entry it writes, so no stale fault survives it."""
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "quotes.json"
+            q = merchant.Quotes(path)
+            faulted = q.issue(RESOURCE, PRICE, ttl=240)
+            self.assertTrue(q.claim(faulted, RESOURCE, PRICE, session_id=SESSION_ID)[0])
+            q._path = self._blocked_path(d)
+            q.remember_settlement(faulted, {"txHash": "0x" + "12" * 32}, "0xsig", session_id=SESSION_ID)
+            self.assertEqual(q.health()["notDurable"], 1)
+            q._path = path
+            fresh = q.issue(RESOURCE, PRICE, ttl=240)
+            self.assertTrue(q.claim(fresh, RESOURCE, PRICE)[0])  # a plain `_save()`
+            self.assertTrue(q.health()["ok"])
+            self.assertEqual(q.health()["notDurable"], 0)
+
     def test_a_corrupt_store_is_kept_aside(self):
         """A damaged file may hold the only record of a settled charge: never overwrite it."""
         with tempfile.TemporaryDirectory() as d:
@@ -540,6 +556,16 @@ class PaidDeliveryTest(unittest.TestCase):
         finally:
             merchant.CHAIN = original
         self.assertFalse(hasattr(other, "sent"))
+
+    def test_a_second_recovery_cannot_bind_the_same_receipt_to_another_resource(self):
+        """Two recoveries of one receipt racing for two endpoints: only one may deliver."""
+        merchant.QUOTES._quotes.clear()
+        receipt = {"txHash": "0x" + "55" * 32}
+        self.assertTrue(merchant.QUOTES.adopt(self.order, receipt, RESOURCE, PRICE, SESSION_ID))
+        self.assertFalse(
+            merchant.QUOTES.adopt(self.order, receipt, "/api/v1/sentiment", PRICE, SESSION_ID)
+        )
+        self.assertEqual(merchant.QUOTES.entry(self.order)["resource"], RESOURCE)
 
     def test_a_data_read_failure_with_no_message_is_still_a_failure(self):
         """An empty reason must not read as "the data is fine" to the client."""

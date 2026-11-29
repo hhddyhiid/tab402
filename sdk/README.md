@@ -60,6 +60,13 @@ client.recover(url_or_path, order_id)  # re-download a body you paid for after a
 that order and asks the merchant for the same body again, so an agent never pays twice for the same
 purchase because a response timed out or its process restarted.
 
+If the charge settled but the merchant could not read the data it owes you, the answer carries the
+receipt and no data, and the client raises `DeliveryIncomplete` (with `.order_id`, `.resource` and
+`.receipt`) instead of returning an empty body. The money is spent, so the answer is `recover`, not
+a second payment: retry `recover(url, order_id)` until the merchant's data source is back.
+A merchant that could not even record the order answers 503 with `charged: false`; the client raises
+a plain `Tab402Error` there, because nothing was spent and retrying is safe.
+
 `max_price` is in tUSD8 base units (6 decimals); leave it unset and the client uses the session's
 own `perChargeCap`, so a hostile merchant cannot quote above the mandate. `PaymentRequired` carries
 the refused `terms`, and every step of the exchange is in `Payment.steps` for logging.

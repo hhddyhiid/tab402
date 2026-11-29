@@ -325,7 +325,9 @@ settlement time, checking and debiting **every** level. So:
 | Fee cannot be abused | capped at 500 bps in the contract, charged on the gross amount, and `facilitator` must be non-zero whenever the rate is |
 | Signature cannot be replayed | `orderUsed[sessionId][orderId]`; the merchant also issues and remembers each order id and answers an identical retry with the stored receipt instead of charging again |
 | A paid body cannot be read by a bystander | the `charge` signature is public calldata, so the merchant never unlocks a stored body on it alone: a retry must also carry `X-PAYMENT-REFETCH`, a short-lived `Refetch(sessionId, orderId, issuedAt)` signature from the session key (EOA or ERC-1271). The SDK and the agent add it automatically |
-| A payment survives a merchant restart | claimed and settled orders (with their receipts) are written to a small state file (`TAB402_STATE_DIR`, default `.tab402-state/`) so a restart after settlement can still deliver the paid data and answer a retry. If even that answer is lost, the merchant rebuilds it from `receiptOf` on chain — and only when that receipt names this merchant as the payee and covers the quoted price, because anyone may call `charge()` with an order id the merchant issued |
+| A payment survives a merchant restart | claimed and settled orders (with their receipts) are written to a small state file (`TAB402_STATE_DIR`, default `.tab402-state/`) **before** the paid data is read, so a restart — or an RPC failure — after settlement still delivers the data and answers a retry. If even that answer is lost, the merchant rebuilds it from `receiptOf` on chain — and only when that receipt names this merchant as the payee, covers the quoted price, and (when the local record is gone) matches the price exactly, because anyone may call `charge()` with an order id the merchant issued |
+| A settlement is never lost to a failing data source | the charge lands, then the data is read: a failing read answers `200` with the receipt, `dataUnavailable` and no cached body, and the same order can be re-downloaded with `X-PAYMENT-REFETCH` until the source recovers — instead of a dropped connection that hides a completed payment |
+| The merchant's own bookkeeping cannot silently lose money | a claim that cannot be written to disk is rolled back and refused (503, `charged: false`) **before** any chain call; records written after a charge keep serving from memory, are logged and flagged `durable: false`, reported by `/healthz`; a corrupt state file is kept aside, never overwritten |
 | A retry never turns into a second payment | a retry of an order whose transaction is still in flight is answered with `settlement pending` **and the same order id** (a new quote would invite a second payment), the quote stays claimed until the broadcast resolves, and the SDK/agent report `SettlementUnknown` with the URL and order id to recover instead of treating the pending answer as a refusal |
 | Signature cannot be re-targeted | payee, amount, session and deadline are all inside the EIP-712 struct |
 | Malleable signatures rejected | OpenZeppelin `ECDSA.recover` |
@@ -387,7 +389,8 @@ body = client.fetch("https://tab402.amerb.com/api/v1/market-signal")   # pays, r
 
 `client.pay(url)` also returns the receipt and every step of the exchange (including the fee split
 the contract will apply); `client.recover(url, order_id)` re-downloads a body after a lost response
-without paying again; `max_price` is a local ceiling checked before anything is signed, and
+without paying again; `DeliveryIncomplete` tells you a charge settled but its data did not arrive
+(recover it, do not pay again); `max_price` is a local ceiling checked before anything is signed, and
 `PaymentRequired` carries the refused terms. See [`sdk/README.md`](sdk/README.md).
 
 ### Docker
@@ -460,8 +463,8 @@ is the captured `forge test` output the test report is generated from (79 passed
 ```
 76 tests passed (unit, boundary, permission, failure-rollback, audit regressions, fuzz with 256 runs each)
  3 tests passed (fork of live Aevum: real tUSD8, real EntryPoint, real chain id)
-70 tests passed (merchant server: quote binding, replay + re-download proof, lost-response recovery, restart durability, pending-tx revert release, ERC-1271, HTTP, verifier, fee pairing, receipt/payee/amount checks on a rebuilt body, HEAD probes, the read-only tab inspector and its single-flight cache)
-23 tests passed (Python SDK: strict terms, live-session discovery, preflight, quote split, SettlementUnknown carries a recoverable URL)
+86 tests passed (merchant server: quote binding, replay + re-download proof, lost-response recovery, restart durability, settlement-before-delivery, store write failures, pending-tx revert release, ERC-1271, HTTP, verifier, fee pairing, receipt/payee/amount checks on a rebuilt body, HEAD probes, the read-only tab inspector and its single-flight cache)
+27 tests passed (Python SDK: strict terms, live-session discovery, preflight, quote split, SettlementUnknown and DeliveryIncomplete carrying a recoverable order)
 ```
 
 `tests/test_server.py` and `sdk/test_client.py` need no chain and no network beyond localhost:

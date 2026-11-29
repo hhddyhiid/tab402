@@ -304,13 +304,18 @@ class Quotes:
         except OSError:
             pass
         self.last_error = None
+        # the write covered every entry it serialized, so none of them is memory-only any more
+        for key in payload:
+            if key in self._quotes:
+                self._quotes[key]["durable"] = True
 
     def _save_after_payment(self, order_id: str, what: str) -> None:
         """Persist a fact about a charge that is already on chain.
 
         A write failure here must not fail the delivery — the money moved, so withholding the data
         would be worse than a lost cache — but it must not be silent either: it is logged, flagged
-        on the entry as `durable: False`, and surfaced by `health()`.
+        on the entry as `durable: False`, and surfaced by `health()` (a later successful save clears
+        the flag again, in `_save`).
         """
         try:
             self._save()
@@ -319,11 +324,6 @@ class Quotes:
                 self._quotes[order_id]["durable"] = False
             _warn("could not persist the %s of order %s (%s); serving it from memory and falling "
                   "back to the chain for recovery", what, order_id[:12], exc)
-            return
-        # that write covered every entry it serializes, so none of them is memory-only any more
-        for key, entry in self._quotes.items():
-            if entry.get("used") or entry.get("result") or entry.get("tx"):
-                entry["durable"] = True
 
     def issue(self, resource: str, price: int, ttl: int) -> str:
         now = int(time.time())
@@ -462,16 +462,19 @@ class Quotes:
             q["expiresAt"] = max(q["expiresAt"], int(time.time()) + RECONCILE_TTL)
             self._save_after_payment(order_id, "settlement")
 
-    def adopt(self, order_id: str, receipt: dict, resource: str, price: int, session_id: int) -> None:
+    def adopt(self, order_id: str, receipt: dict, resource: str, price: int, session_id: int) -> bool:
         """Write down a sale the chain proves but this store had no record of.
 
         Called only from `_rebuild_from_chain` after `receiptOf` showed this merchant was paid.
         The entry matters: it binds the order to the resource it was redeemed for, so one payment
         cannot then be used to read a second resource, and a later retry answers from the cache.
+        Returns False when the order is already bound to a *different* resource — two recoveries of
+        the same receipt racing for two endpoints must not both deliver.
         """
         with self._lock:
-            if order_id in self._quotes:
-                return
+            existing = self._quotes.get(order_id)
+            if existing is not None:
+                return existing.get("resource") == resource
             self._quotes[order_id] = {
                 "resource": resource,
                 "price": int(price),
@@ -482,6 +485,7 @@ class Quotes:
                 "adopted": True,  # the resource came from this recovery, not from a quote
             }
             self._save_after_payment(order_id, "recovered settlement")
+            return True
 
     def health(self) -> dict:
         """What `/healthz` says about the store: are money records actually reaching the disk?"""
@@ -1985,10 +1989,12 @@ class Handler(BaseHTTPRequestHandler):
             "settledAt": int(r[4]),
             "recovered": "rebuilt from receiptOf after a lost response",
         }
-        QUOTES.adopt(order_hex, receipt, path, amount, session_id)
+        # the entry bound this sale to one resource: if two recoveries raced, only the one that
+        # wrote the entry (or asked for the same resource) may deliver
+        if not QUOTES.adopt(order_hex, receipt, path, amount, session_id):
+            return None
         # `_deliver_paid` writes the response, so the caller must not fall through to a 402
         return self._deliver_paid(order_hex, path, receipt, None, "", session_id)
-
     def _receipt_or_none(self, tx_hash: str) -> dict | None:
         try:
             return CHAIN.w3.eth.get_transaction_receipt(tx_hash)
