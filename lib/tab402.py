@@ -20,6 +20,9 @@ from web3.contract.contract import ContractEvent
 
 ROOT = Path(__file__).resolve().parent.parent
 ARTIFACT_DIR = ROOT / "contracts" / "out"
+# A checked-in copy of the ABI (+ creation bytecode) so the server and the site can run without a
+# Foundry build - which is what makes `docker run` work on a fresh clone.
+ABI_DIR = Path(__file__).resolve().parent / "abi"
 
 # Official QDay Aevum testnet parameters (see qday.io/official-links).
 AEVUM_RPC = "https://rpc-test.qday.info"
@@ -64,13 +67,16 @@ class Artifact:
 
 
 def artifact(contract: str, file: str | None = None) -> Artifact:
-    """Load a compiled contract from contracts/out (run `forge build` first)."""
+    """Load a compiled contract from contracts/out, or the checked-in ABI copy."""
     name = file or contract
     path = ARTIFACT_DIR / f"{name}.sol" / f"{contract}.json"
     if not path.exists():
+        path = ABI_DIR / f"{contract}.json"
+    if not path.exists():
         raise FileNotFoundError(f"{path} missing - run `forge build` in contracts/ first")
     data = json.loads(path.read_text())
-    bytecode = data.get("bytecode", {}).get("object", "")
+    raw = data.get("bytecode", "")
+    bytecode = raw.get("object", "") if isinstance(raw, dict) else raw
     return Artifact(abi=data["abi"], bytecode=bytecode)
 
 

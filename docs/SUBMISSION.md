@@ -11,7 +11,7 @@ The engineering work is complete; three things remain and they belong to the acc
 | Requirement (from the official page) | Status | Where |
 |---|---|---|
 | Public GitHub repository with clean, readable code | ready to push | this folder |
-| Aevum blockchain integration evidence | **done on chain** | factory `0x5dD71BbaFeB36CF99D221303D8509C75735081aC`, tab `0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5`, 5 `Charged` settlements plus 3 mined refusals (see README §1 and §1b) |
+| Aevum blockchain integration evidence | **done on chain** | factory `0x5dD71BbaFeB36CF99D221303D8509C75735081aC`, tab `0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5`, six `Charged` settlements plus three mined refusals across the two runs (see README §1 and §1b) |
 | Live deployment / working demo | runs locally with `make serve`; a `Dockerfile` packages it | `Dockerfile`, `server/`, `web/` |
 | Project documentation | done | `README.md`, `docs/ARCHITECTURE.md`, `docs/AUDIT_REPORT.md`, `docs/COMPETITIVE_REVIEW.md`, `TEST_REPORT.md` |
 | Video pitch and demo | **script ready, recording pending** | `docs/DEMO_SCRIPT.md` |
@@ -103,9 +103,8 @@ fallback, not the primary material.
 
 1. Public repository creation and push.
 2. Video recording.
-3. Final submission through the DoraHacks challenge page (DoraHacks' terms require a participant
-   under 18 to have a parent or guardian's consent and supervision — that is the account holder's
-   step, not part of the repository).
+3. Final submission through the DoraHacks challenge page, by the account holder (the platform's
+   participant terms apply).
 4. Optional but worth it: a public URL for the dashboard against a live funded tab
    (`DEMO_MODE=1` + `DEMO_ADMIN_TOKEN`, see README §5).
 

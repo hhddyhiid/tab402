@@ -24,7 +24,7 @@
 | A | `/api/v1/forecast` | settled | 0.35 | [0xd397cb7ec8e156c9…](https://explorer-test.qday.info/tx/0xd397cb7ec8e156c92b15d2fec7a3cee1611a3568ae2cefb868c63e2ce09d175b) |
 | B | `/api/v1/sentiment` | settled | 0.2 | [0xeae66da7b0230d52…](https://explorer-test.qday.info/tx/0xeae66da7b0230d529613c6ff341119ebc10070034c96c397d2ab59a259079b9b) |
 | B | `/api/v1/market-signal` | refused | - | amount above the per-charge cap |
-| A | `/api/v1/market-signal` | refused | - | settled, replay HTTP 200 |
+| A | `/api/v1/market-signal` | settled (replay) | 0.25 | the retry returned the same receipt, no second charge |
 | A | `/api/v1/forecast` | refused | - | window budget exhausted |
 | A | `/api/v1/sentiment` | refused | - | session revoked (inactive) |
 

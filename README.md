@@ -20,7 +20,7 @@ Built for the **Aevum Builder Challenge #1** (QDay, stablecoin payments on Aevum
 ## 1. Live on QDay Aevum testnet (chain 44005)
 
 Everything below is real: real tUSD8, real transactions, real explorer pages. This deployment is
-the post-audit build described in [`docs/AUDIT_REPORT.md`](docs/AUDIT_REPORT.md).
+the reviewed build described in [`docs/AUDIT_REPORT.md`](docs/AUDIT_REPORT.md).
 
 | Item | Address |
 |---|---|
@@ -157,7 +157,7 @@ the resource the payment is for, so a charge cannot be moved to another endpoint
 | Field | Meaning |
 |---|---|
 | `perChargeCap` | largest amount a single charge may move |
-| `windowCap` + `epochLength` | budget inside one fixed window (e.g. 1.50 per hour); the window starts on the session's first charge and resets every `epochLength` |
+| `windowCap` + `epochLength` | budget inside one fixed window (e.g. 1.50 per hour); the window opens at `openSession` and resets every `epochLength` |
 | `totalCap` | budget over the whole life of the session |
 | `expiresAt` | after this timestamp the session is dead |
 | `allowDelegate` | may this session open sub-sessions? |

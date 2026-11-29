@@ -7,8 +7,14 @@
   // A token-protected instance is opened with ?token=...; the header is then sent on demo calls.
   const DEMO_TOKEN = (() => {
     try {
-      const t = new URLSearchParams(window.location.search).get("token");
-      if (t) sessionStorage.setItem("tab402-token", t);
+      const url = new URL(window.location.href);
+      const t = url.searchParams.get("token");
+      if (t) {
+        sessionStorage.setItem("tab402-token", t);
+        // drop the secret from the address bar and from history
+        url.searchParams.delete("token");
+        window.history.replaceState(null, "", url.toString());
+      }
       return sessionStorage.getItem("tab402-token") || "";
     } catch { return ""; }
   })();
@@ -384,7 +390,10 @@
     renderStepperStages(["idle", "idle", "idle", "idle", "idle"]);
     $("btn-revoke").addEventListener("click", () => {
       const sessions = lastState && Array.isArray(lastState.sessions) ? lastState.sessions : [];
-      const root = sessions.find((s) => num(s && s.depth) === 1) || sessions.find((s) => !s || !s.parent || /^0x0+$/.test(String(s.parent))) || sessions[0];
+      const roots = sessions.filter((s) => num(s && s.depth) === 1);
+      // prefer a root that is still live, so a fresh deployment revokes the session people can see
+      const root = roots.find((s) => s.active && (!s.status || s.status.live)) || roots[0]
+        || sessions.find((s) => !s || !s.parent || /^0x0+$/.test(String(s.parent))) || sessions[0];
       if (!root || !root.id) { $("owner-feedback").hidden = false; $("owner-feedback").textContent = "No root session available to revoke."; return; }
       handleOwnerPost($("btn-revoke"), "/demo/revoke", { sessionId: root.id }, "Revoking root session…");
     });

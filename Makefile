@@ -1,5 +1,5 @@
 # Tab402 - build, test, demo
-PATH := /workspace/bin:$(PATH)
+PATH := $(HOME)/.foundry/bin:$(PATH)
 export PATH
 
 .PHONY: build test test-fork demo testnet serve clean

@@ -69,7 +69,7 @@ Press **Withdraw** (it takes the whole remaining balance).
 **2:50 — close (20 s)**
 
 > "Tab402: 59 tests including fork tests against the real tUSD8, 24 real transactions across the two
-> Aevum runs, five `Charged` settlements and three mined refusals. The repo, the addresses and
+> Aevum runs, six `Charged` settlements and three mined refusals. The repo, the addresses and
 > every hash are in the README."
 
 ---

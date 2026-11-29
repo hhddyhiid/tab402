@@ -87,7 +87,7 @@ class Agent:
             req.add_header("X-PAYMENT", payment)
         opener = urllib.request.build_opener(_NoRedirect)
         try:
-            with opener.open(req, timeout=30) as resp:
+            with opener.open(req, timeout=45) as resp:
                 body = resp.read(MAX_RESPONSE).decode()
                 return resp.status, dict(resp.headers), json.loads(body) if body else {}
         except urllib.error.HTTPError as exc:
@@ -227,7 +227,7 @@ def _main() -> int:
     ap.add_argument("--agent", default="a", choices=["a", "b"])
     ap.add_argument("--resource", default="/api/v1/market-signal")
     ap.add_argument("--max-price", type=float, default=None,
-                    help="ceiling in tUSD8; defaults to the session's per-charge cap")
+                    help="ceiling in tUSD8 (e.g. 0.30); defaults to the session's per-charge cap")
     args = ap.parse_args()
 
     suffix = args.agent.upper()
@@ -235,10 +235,12 @@ def _main() -> int:
     session_id = int(os.environ[f"AGENT_{suffix}_SESSION"])
     agent = Agent(args.agent, key, session_id, os.environ["RPC_URL"], os.environ["TAB_ADDRESS"])
     # A hand-run agent still gets a ceiling: never sign above the session's own per-charge cap.
-    ceiling = args.max_price
-    if ceiling is None:
+    # `buy()` compares in base units (6 decimals), so both paths are converted here.
+    if args.max_price is not None:
+        ceiling = int(round(args.max_price * 1e6))
+    else:
         try:
-            ceiling = int(tab402.session(agent.tab, session_id)["perChargeCap"]) / 1e6
+            ceiling = int(tab402.session(agent.tab, session_id)["perChargeCap"])
         except Exception:
             ceiling = None
     result = agent.buy(args.server, args.resource, max_price=ceiling)

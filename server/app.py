@@ -54,7 +54,7 @@ PORT = int(os.environ.get("PORT", "8402"))
 HOST = os.environ.get("HOST", "127.0.0.1")
 DEMO_TOKEN = os.environ.get("DEMO_ADMIN_TOKEN", "")
 MAX_BODY = 8 * 1024
-MAX_PAYMENT_HEADER = 8 * 1024
+MAX_PAYMENT_HEADER = 16 * 1024  # a post-quantum signature is ~3.3 KB before base64
 MAX_DETAIL = 300
 MIN_DEADLINE = 30  # a quote that would settle with less than this left is not worth a tx
 NETWORK = os.environ.get("NETWORK_NAME", "qday-aevum-44005")
@@ -142,7 +142,8 @@ def _erc1271_ok(w3, tab, session_id: int, payee: str, amount: int, order_id: byt
         out = w3.eth.call({"to": w3.to_checksum_address(wallet), "data": data})
     except Exception:
         return False
-    return out[:4] == ERC1271_MAGIC
+    # IERC1271 returns a right-padded bytes4; anything shorter is not a compliant answer
+    return len(out) >= 32 and out[:4] == ERC1271_MAGIC
 
 
 def _short(exc: Exception | str) -> str:
@@ -231,6 +232,7 @@ class Quotes:
             q = self._quotes.get(order_id)
             if q is not None:
                 q["used"] = False
+                q.pop("tx", None)  # the old broadcast is not this attempt's
 
     # settled payments are kept so a retry after a lost response returns the original result
     def remember(self, order_id: str, body: dict, receipt: dict, signature: str = "") -> None:
@@ -574,10 +576,11 @@ class Handler(BaseHTTPRequestHandler):
         order_hex = "0x" + order_id.hex()
         quote_ok, quote_why = QUOTES.check(order_hex, path, price)
         now = int(time.time())
-        if deadline <= now + MIN_DEADLINE:
-            return self._challenge(path, "expired quote", "sign a fresh Charge with a later deadline")
-        if deadline > now + 600:
-            return self._challenge(path, "deadline too far", "deadline must be within 10 minutes")
+        if not quote_ok and quote_why == "order id was not issued by this merchant":
+            # an id we never handed out can never be a retry: refuse before any chain read
+            return self._challenge(path, "quote not usable", quote_why)
+        if not 1 <= session_id <= 65535:
+            return self._challenge(path, "bad session id", "sessionId must fit in uint16")
 
         # 3. The signature must come from the session key, and the policy must allow it.
         s = tab402.session(CHAIN.tab, session_id)
@@ -626,6 +629,12 @@ class Handler(BaseHTTPRequestHandler):
                     path, "settlement pending", "a transaction for this order id was broadcast; retry in a moment"
                 )
             return self._challenge(path, "quote not usable", quote_why)
+
+        # a retry of a settled payment was answered above; only a *new* payment needs time left
+        if deadline <= now + MIN_DEADLINE:
+            return self._challenge(path, "expired quote", "sign a fresh Charge with a later deadline")
+        if deadline > now + 600:
+            return self._challenge(path, "deadline too far", "deadline must be within 10 minutes")
 
         # 2. One payment per order id: the contract has the final word. Checked after the cached
         #    answer above, because a landed payment is exactly what makes the order id used.
@@ -733,7 +742,10 @@ class Handler(BaseHTTPRequestHandler):
         transaction is on chain, so the money is spent and the data must still be delivered.
         """
         rc = self._receipt_or_none(tx_hash)
-        if rc is None or int(rc.get("status", 0)) != 1:
+        if rc is None:
+            return False
+        if int(rc.get("status", 0)) != 1:
+            QUOTES.release(order_hex)  # a reverted broadcast is terminal, not pending
             return False
         if not _has_charged_event(rc, session_id, payee, amount, order_id):
             return False

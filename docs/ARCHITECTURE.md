@@ -129,13 +129,13 @@ lifetime budget and tab balance still allow, so an agent never signs a charge th
 | Action | Gas | Cost in tQDAY |
 |---|---|---|
 | Deploy factory | ~1.3 M | ~0.0013 |
-| Create tab (CREATE2) | ~2.0 M | ~0.0020 |
+| Create tab (CREATE2) | ~2.5 M | ~0.0025 |
 | Deposit | ~74 k | ~0.00007 |
 | Open session (with allowlist) | ~219 k | ~0.00022 |
 | Delegated session | ~229 k | ~0.00023 |
 | Charge (merchant pays) | ~124–164 k | ~0.00013–0.00016 |
 | Revoke (constant, any subtree) | ~31 k | ~0.00003 |
-| Withdraw | ~54 k | ~0.00005 |
+| Withdraw | ~66 k | ~0.00007 |
 
 The merchant pays the charge gas; the user pays the tab's administration. A thousand agent
 purchases cost the merchant about 0.14 tQDAY on this testnet.

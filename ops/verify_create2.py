@@ -36,12 +36,10 @@ def create2(factory: str, salt: bytes, init_code_hash: bytes) -> str:
 
 
 def main() -> int:
-    build = ROOT / "contracts" / "out" / "SpendTab.sol" / "SpendTab.json"
-    if not build.exists():
+    creation = bytes.fromhex(tab402.artifact("SpendTab").bytecode.removeprefix("0x"))
+    if not creation:
         print("build the contracts first: cd contracts && forge build")
         return 1
-    artifact = json.loads(build.read_text())
-    creation = bytes.fromhex(artifact["bytecode"]["object"].removeprefix("0x"))
     token = tab402.Web3.to_checksum_address(tab402.TUSD8)
     owner = tab402.Web3.to_checksum_address(OWNER)
     init_code = creation + abi_encode(["address", "address"], [token, owner])

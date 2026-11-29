@@ -10,8 +10,8 @@ Foundry test reproduced it. What a reader should take from it is the reproductio
 the reviewer's name.
 
 **Result in one line:** no way was found to move funds outside a session's policy, to replay a
-settlement, or to forge a charge. Eleven contract issues (three of them able to hurt an owner who
-trusted a session key) and ten off-chain issues were reproduced, fixed and re-verified; the
+settlement, or to forge a charge. Twelve contract issues (four of them able to hurt an owner who
+trusted a session key) and fifteen off-chain issues were reproduced, fixed and re-verified; the
 residual risks are listed in §5. The fixed build is what is deployed on QDay Aevum testnet and
 what every command in this repository points at.
 
@@ -19,18 +19,18 @@ what every command in this repository points at.
 
 ## 1. How the review was run
 
-| Round | Route | Model family | Covered | Outcome |
-|---|---|---|---|---|
-| 1 | GPT-class assistant API | `gpt-6.1-sol` | `SpendTab` + factory, adversarial: session keys, relayer, ordering, timing | 11 findings, no over-spend path |
-| 2 | Antigravity CLI | Gemini 4 Hydrogen (xhigh) | independent second opinion on the same contracts | 11 findings, 3 ranked High, converged with round 1 on the same three |
-| 3 | GPT-class assistant API | `gpt-6.1-sol` | merchant server, agent client, EIP-712 helper | 10 findings (T01–T10) |
-| 4 | Second assistant API | `gpt-6.2-astra` | same off-chain review, independent route | 10 findings, same core list |
-| 5 | Antigravity CLI | Claude Opus 4.6 (thinking) | front-end design pass (XSS surface, layout, a11y) | design plan, implemented in round 6 |
-| 6 | Antigravity CLI | Gemini 4 Hydrogen (xhigh) | front-end rebuild of `web/` | new dashboard, reviewed and patched by hand |
-| 7 | GPT-class assistant API | `gpt-6.1-sol` | verification of the rewritten contract | F2/F10 flagged incomplete → fixed |
-| 8 | GPT-class assistant API | `gpt-6.1-sol` | final verification pass on the deployed source | verdict recorded; two gaps closed afterwards |
-| 9 | Antigravity CLI + Grok CLI | Gemini 4 Neon (xhigh), Claude Opus 5.5, Grok | mock judging pass against ~125 submitted builds (see `docs/COMPETITIVE_REVIEW.md`) | ranking estimate, gap list; fixes below |
-| — | Self-review | — | every claim below reproduced locally before being acted on | see §2–§4 |
+| Round | Reviewer | What it covered | Outcome |
+|---|---|---|---|
+| 1 | Assistant API, GPT-class model | `SpendTab` + factory, adversarial: session keys, relayer, ordering, timing | 11 findings, no over-spend path |
+| 2 | Coding CLI, Gemini 4 (xhigh) | independent second opinion on the same contracts | 11 findings, 3 ranked High, converged with round 1 on the same three |
+| 3 | Assistant API, GPT-class model | merchant server, agent client, EIP-712 helper | 10 findings (T01–T10) |
+| 4 | Second assistant API | same off-chain review, independent route | 10 findings, same core list |
+| 5 | Coding CLI, Claude (thinking) | front-end design pass (XSS surface, layout, a11y) | design plan, implemented in round 6 |
+| 6 | Coding CLI, Gemini 4 (xhigh) | front-end rebuild of `web/` | new dashboard, reviewed and patched by hand |
+| 7 | Assistant API, GPT-class model | verification of the rewritten contract | two fixes flagged incomplete → fixed |
+| 8 | Assistant API, GPT-class model | final verification pass on the deployed source | verdict recorded; two gaps closed afterwards |
+| 9 | Mock judging: coding CLIs (Gemini 4 Neon xhigh, Gemini 4 Carbon high, Grok) + self-review | ranking pass against ~125 submitted builds (`docs/COMPETITIVE_REVIEW.md`) | ranking estimate, gap list, and the fixes below |
+| — | Self-review | every claim below reproduced locally before being acted on | see §2–§4 |
 
 Every external report was treated as a hypothesis, and where a reviewer was wrong §4 says so.
 The mock-judging round is what produced the two server fixes in §3 (T11, T12), the ERC-1271 test,
@@ -136,7 +136,7 @@ Kept for honesty; none of these changed code.
 | Check | Result |
 |---|---|
 | `forge test` (unit, boundary, permission, fuzz, live fork) | **59 passed, 0 failed** (`TEST_REPORT.md`, `evidence/forge-test.log`) |
-| Local fork demo (`ops/demo.py`) | 22 steps, **0 unexpected**: 4 settlements, per-charge refusal, idempotent replay, forged-replay refusal, window refusal, revocation, withdrawal |
+| Local fork demo (`ops/demo.py`) | 22 steps, **0 unexpected**: 5 settlements, per-charge refusal, idempotent replay, forged-replay refusal, window refusal, revocation, withdrawal |
 | Adversarial run (`ops/adversarial_run.py`) | 13 steps, 3 mined refusals: `PerChargeCapExceeded(4, 250000, 100000)`, `PayeeNotAllowed(3, 0x…dEaD)`, `SessionInactive(3)` after the parent was revoked (`evidence/ADVERSARIAL_RUN.md`) |
 | Live testnet deployment and flow (`ops/testnet_run.py --fresh`) | 23 steps, **0 unexpected**: 5 `Charged` receipts, 1.25 tUSD8 to the merchant, 0.50 withdrawn, nothing stranded (`evidence/ONCHAIN_RUN.md`) |
 | Source ↔ deployment | the repository compiles to exactly the CREATE2 address deployed by the factory (checked for the deployed build: `keccak(0xff ++ factory ++ salt ++ keccak(initcode))` = the tab address) |
@@ -152,7 +152,7 @@ new build cannot be dropped into an older tab. Three builds exist on chain 44005
 |---|---|---|---|
 | v1 (pre-audit) | `0x02ab78640b6203Bcd9d1b22974c13c38EbBe452e` | `0x238b9Ec92292D89d4b3C9AC7768c24BeC87A4572` | the original submission run; superseded |
 | v1.1 | `0x09D84edd87A8b528EA7A2016B8eE7AeB0a86277f` | `0xC1Fa4BE4aA3ca323B5A804E556b3098E187363C7` | first fixed build; superseded by round-7 fixes |
-| **v1.2 (this build)** | **`0x5dD71BbaFeB36CF99D221303D8509C75735081aC`** | **`0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5`** | deployed 2026-11-29 03:5x UTC; README, SUBMISSION and evidence point here |
+| **v1.2 (this build)** | **`0x5dD71BbaFeB36CF99D221303D8509C75735081aC`** | **`0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5`** | deployed 2026-11-29 03:34 UTC; README, SUBMISSION and evidence point here |
 
 Nothing was migrated or destroyed: each older tab is still owned by the same owner key and its
 balance was withdrawn in full, so no test tUSD8 is stranded.
@@ -161,5 +161,5 @@ balance was withdrawn in full, so no test tUSD8 is stranded.
 
 Every finding below names the test or probe that shows it, so a reader can re-run the review
 without any model: `forge test` for the contract claims, `ops/demo.py` for the off-chain flow,
-`ops/adversarial_run.py` for the on-chain refusals, and the annotated curl exchange in
-`docs/ARCHITECTURE.md` for the 402 path.
+`ops/adversarial_run.py` for the on-chain refusals, and `evidence/http-402-challenge.json` plus
+`server/app.py` for the 402 exchange.
