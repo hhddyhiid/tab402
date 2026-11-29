@@ -51,7 +51,9 @@ the reviewed build described in [`docs/AUDIT_REPORT.md`](docs/AUDIT_REPORT.md).
 | Agent B (session #11, delegated by A, 28 days) | `0xE2C04086a2688bae81f9f528CD273632362130e9` |
 | Merchant (relayer + payee) | `0x9fc008E16F826Db6dA94671925C4412231277720` |
 
-The tab holds **3.10 tUSD8** after the final top-up, with a **3% (300 bps)**
+The tab was topped up to **3.10 tUSD8** for the judging window and the public Buy button spends it
+back down, so the balance on chain is the authority on how much budget is left (**2.50 tUSD8** when
+this was written, and `/api/state` plus the dashboard show the current figure). The fee is a **3% (300 bps)**
 facilitator fee set on chain and the registry gating payees. Sessions are re-issued by
 `ops/top_up.py` so the ids in the dashboard and in the video differ: the video was recorded on
 29 Nov against root #8 / child #9, and the ids above are the live pair for the 12–14 Dec judging
@@ -419,7 +421,8 @@ receipts table with the per-charge split.
 `make demo` writes `evidence/demo-run.json` and `evidence/DEMO_RUN.md`;
 `make testnet` writes `evidence/testnet-run.json` and `evidence/ONCHAIN_RUN.md`;
 `ops/adversarial_run.py` writes `evidence/adversarial-run.json` and `evidence/ADVERSARIAL_RUN.md`;
-`ops/capture_ui.py` refreshes the screenshots in `evidence/`.
+`ops/capture_ui.py` refreshes the screenshots in `evidence/`. [`evidence/forge-test.log`](evidence/forge-test.log)
+is the captured `forge test` output the test report is generated from (78 passed, 0 failed).
 
 ## 6. Tests
 

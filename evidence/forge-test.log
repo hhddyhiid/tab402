@@ -1,0 +1,9 @@
+# forge test — captured 2026-11-29T10:51:54Z at commit b589f3f
+# forge Version: 1.5.1-stable
+Ran 19 tests for test/Tab402V2.t.sol:Tab402V2Test
+Suite result: ok. 19 passed; 0 failed; 0 skipped; finished in 12.39ms (11.32ms CPU time)
+Ran 56 tests for test/SpendTab.t.sol:SpendTabTest
+Suite result: ok. 56 passed; 0 failed; 0 skipped; finished in 2.70s (2.71s CPU time)
+Ran 3 tests for test/fork/AevumFork.t.sol:AevumForkTest
+Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 4.22s (3.87s CPU time)
+Ran 3 test suites in 4.24s (6.92s CPU time): 78 tests passed, 0 failed, 0 skipped (78 total tests)

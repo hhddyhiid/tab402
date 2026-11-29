@@ -150,11 +150,11 @@ Neither needs a chain or a network beyond localhost.
 | `tests/test_server.py::VerifyReceiptTest` | 2 | a malformed hash is refused before any RPC; a full hash reaches the chain read |
 | `tests/test_server.py::VerifyLogFilterTest` | 3 | only `Charged` events emitted by this tab are reported; two charges in one transaction each get their own `FeePaid` |
 | `tests/test_server.py::ReceiptSplitTest` | 3 | the receipt header states the split the chain applied (fee, merchant net), a tab without a fee reports none, and the stored on-chain receipt is read back |
-| `sdk/test_client.py` | 20 | the client signs exactly what the merchant verifies (tab, chain, payee, amount, order id, memo); a missing tab, a foreign tab or another chain is refused before signing; the price ceiling refuses; `discover_session` picks the newest **live** session and refuses a dead one; header lookup is case-insensitive; `quote()` reports the split |
+| `sdk/test_client.py` | 21 | the client signs exactly what the merchant verifies (tab, chain, payee, amount, order id, memo); a missing tab, a foreign tab or another chain is refused before signing; the price ceiling refuses; `discover_session` picks the newest **live** session and refuses a dead one; header lookup is case-insensitive; `quote()` reports the split |
 
 ```bash
 python3 tests/test_server.py     # 47 passed
-python3 sdk/test_client.py       # 20 passed
+python3 sdk/test_client.py       # 21 passed
 ```
 
 ## Adversarial run (not `forge test`, but part of the evidence)
