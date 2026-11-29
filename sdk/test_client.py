@@ -287,6 +287,56 @@ class PreflightTest(unittest.TestCase):
         self.assertTrue(header)
 
 
+class FailClosedTest(unittest.TestCase):
+    """A client that cannot prove the policy must not sign."""
+
+    def test_preview_error_refuses_to_sign(self):
+        import types
+
+        client = Tab402Client(SESSION_KEY, TAB, session_id=SESSION_ID, network="http://127.0.0.1:1",
+                              max_price=PRICE, chain_id=CHAIN_ID)
+        client._tab = types.SimpleNamespace()
+        orig = tab402.preview
+        tab402.preview = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("rpc down"))
+        self.addCleanup(setattr, tab402, "preview", orig)
+        with self.assertRaises(Tab402Error) as ctx:
+            client._sign({"tab": TAB, "chainId": CHAIN_ID, "payTo": PAYEE,
+                          "maxAmountRequired": str(PRICE), "orderId": "0x" + "12" * 32, "expiresIn": 240},
+                         "/api/v1/market-signal")
+        self.assertIn("refusing to sign", str(ctx.exception))
+
+    def test_ceiling_read_error_refuses(self):
+        import types
+
+        client = Tab402Client(SESSION_KEY, TAB, session_id=SESSION_ID, chain_id=CHAIN_ID, preflight=False)
+        client._tab = types.SimpleNamespace()
+        orig = tab402.session
+        tab402.session = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("rpc down"))
+        self.addCleanup(setattr, tab402, "session", orig)
+        with self.assertRaises(Tab402Error):
+            client._ceiling()
+
+    def test_deadline_far_in_the_future_is_refused(self):
+        import types
+
+        client = Tab402Client(SESSION_KEY, TAB, session_id=SESSION_ID, chain_id=CHAIN_ID,
+                              max_price=PRICE, preflight=False)
+        client._tab = types.SimpleNamespace()
+        with self.assertRaises(PaymentRequired) as ctx:
+            client._sign({"tab": TAB, "chainId": CHAIN_ID, "payTo": PAYEE, "maxAmountRequired": str(PRICE),
+                          "orderId": "0x" + "12" * 32, "deadline": int(time.time()) + 7200},
+                         "/api/v1/market-signal")
+        self.assertIn("deadline", str(ctx.exception))
+
+    def test_expired_deadline_is_refused(self):
+        client = Tab402Client(SESSION_KEY, TAB, session_id=SESSION_ID, chain_id=CHAIN_ID,
+                              max_price=PRICE, preflight=False)
+        with self.assertRaises(PaymentRequired):
+            client._sign({"tab": TAB, "chainId": CHAIN_ID, "payTo": PAYEE, "maxAmountRequired": str(PRICE),
+                          "orderId": "0x" + "12" * 32, "deadline": int(time.time()) - 1},
+                         "/api/v1/market-signal")
+
+
 class DiscoveryTest(unittest.TestCase):
     """`discover_session` must never hand back a revoked session for a key that has a live one."""
 

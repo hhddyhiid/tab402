@@ -2,6 +2,10 @@
 
 **A stablecoin account you can hand to an AI agent without handing it your money.**
 
+> A boss funds one tab → a director agent gets a capped budget → the director hands a smaller budget
+> to a helper agent. Nobody can overspend what they were given, nobody can pay outside the allowlist,
+> and one switch cuts the whole tree — enforced by the contract, not by the agents' good behaviour.
+
 Tab402 lets a user deposit tUSD8 once into a `SpendTab` contract and give an agent a *scoped
 session key* instead of the balance. Every payment the agent makes is an EIP-712 signed
 "charge" that the contract checks against the session's policy — per-charge cap, per-window
@@ -213,7 +217,7 @@ settlement time, checking and debiting **every** level. So:
 | Reentrancy | `ReentrancyGuard` on `charge`, `deposit` and `withdraw`, checks-effects-interactions ordering, `SafeERC20` |
 | Fee-on-transfer tokens | `deposit` credits the measured balance delta, not the requested amount |
 | No approvals from the tab | the tab holds its own balance and pays with `transfer`, so there is no allowance for a malicious payee to abuse |
-| Least privilege off chain | the merchant server holds only the relayer key; the owner key is never on it (`/demo/revoke` is disabled unless `OWNER_KEY` is set locally) |
+| Least privilege off chain | a production merchant server holds only the relayer key. The **hosted demo** also holds the owner key so the revoke/withdraw buttons work, and those routes refuse anything without `DEMO_ADMIN_TOKEN`; the server will not start in demo mode with an owner key and no token. Set `DEMO_MODE=0` and drop `OWNER_KEY` to run it the way a merchant would |
 | Audit trail | `Charged(sessionId, payee, amount, orderId, signer, windowSpent, totalSpent, memo)` plus `SessionOpened`, `SessionRevoked`, `PayeeAllowlisted` |
 
 **Known limits.** The payee list is per session and optional; a session with no allowlist can pay
@@ -325,8 +329,8 @@ receipts table.
 ```
 56 tests passed (unit, boundary, permission, failure-rollback, audit regressions, fuzz with 256 runs each)
  3 tests passed (fork of live Aevum: real tUSD8, real EntryPoint, real chain id)
-22 tests passed (merchant server: quote binding, replay, pending-tx revert release, ERC-1271, HTTP, verifier)
-13 tests passed (Python SDK: signing, strict terms, live-session discovery)
+33 tests passed (merchant server: quote binding, replay, pending-tx revert release, ERC-1271, HTTP, verifier)
+19 tests passed (Python SDK: strict terms, live-session discovery, preflight)
 ```
 
 `tests/test_server.py` and `sdk/test_client.py` need no chain and no network beyond localhost:
@@ -352,7 +356,7 @@ See [`TEST_REPORT.md`](TEST_REPORT.md).
 | 2. Demo and verifiable on-chain activity | 14 real transactions in the main run, 5 `Charged` receipts, plus 3 **mined refusals** in the adversarial run (§1b), all with explorer links; `evidence/` holds the machine-readable runs |
 | 3. Documentation | this README, `docs/ARCHITECTURE.md` (sequence + state machine + failure table), `docs/AUDIT_REPORT.md`, `docs/COMPETITIVE_REVIEW.md`, `docs/DEMO_SCRIPT.md`, `docs/SUBMISSION.md`, the env-var table in §5 and `ops/verify_create2.py` (source ↔ deployment check) |
 | 4. Innovation | spending *mandates* with hierarchical delegation (agent sub-contracts part of its budget) instead of a plain checkout template |
-| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, agentic payment primitive, 59 contract tests plus 35 off-chain tests (merchant server + Python SDK), merchant relayer so the agent needs no gas |
+| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, agentic payment primitive, 59 contract tests plus 52 off-chain tests (merchant server + Python SDK), merchant relayer so the agent needs no gas |
 | 6. Real-world utility | metered API billing for agents: the buyer is a program, the seller is an API, the risk is a leaked key — exactly the product shape QDay is building for. Economics: the merchant keeps 97% and a facilitator earns 3% for relaying, so a $0.25 call costs ~$0.0077 instead of a card's $0.30 fixed fee; a Python SDK turns any HTTP endpoint into a paid one in three lines (§8) |
 | 7. Safety and controls | caps, expiry, allowlist, instant revocation, least privilege, audit events, no lock-up, documented limits |
 

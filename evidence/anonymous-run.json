@@ -1,0 +1,26 @@
+{
+  "url": "http://127.0.0.1:8402",
+  "at": "2026-11-29T08:12:06Z",
+  "ownerNote": "Public demo: the owner switches (revoke / withdraw) need the demo token. Buying works for everyone.",
+  "ownerButtonsDisabled": {
+    "revoke": true,
+    "withdraw": true
+  },
+  "buyButtonsEnabled": true,
+  "purchase": {
+    "ok": true,
+    "resource": "/api/v1/sentiment",
+    "receipt": "Amount0.20 tUSD8\nOrder0xd43f8c42912e41864a4b97a0c0eb7882dc45c09681b8f80c2008de26e0b6e960\nTx0xa581…ac87\nPayload{\"resource\":\"/api/v1/sentiment\",\"data\":{\"score\":-0.29,\"confidence\":0.86,\"items\":131},\"paid\":{\"amount\":\"200000\",\"asset\":\"",
+    "error": ""
+  },
+  "overCapAttempt": {
+    "refused": true,
+    "resource": "/api/v1/forecast",
+    "reason": "amount above the per-charge cap"
+  },
+  "dashboard": {
+    "tabBalance": "3.85 tUSD8",
+    "paidByTab": "4.55 tUSD8",
+    "charges": "22"
+  }
+}

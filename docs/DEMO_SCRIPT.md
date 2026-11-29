@@ -62,7 +62,7 @@ per-charge cap (0.20) is deliberately below the 0.35 forecast price so the refus
 > 100%."
 
 **1:57 — close (15 s).** The SDK card.
-> "Three lines in Python and any agent can pay for an API call. 59 contract tests, 33 off-chain
+> "Three lines in Python and any agent can pay for an API call. 59 contract tests, 52 off-chain
 > tests, six `Charged` settlements and three mined refusals on chain 44005."
 
 ## Backup evidence if the live dashboard misbehaves

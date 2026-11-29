@@ -53,6 +53,8 @@ def main() -> int:
     ap.add_argument("--total", type=float, default=2.00)
     ap.add_argument("--child-per-charge", type=float, default=0.20)
     ap.add_argument("--child-total", type=float, default=0.40)
+    ap.add_argument("--days", type=int, default=30, help="root session lifetime (judging runs into December)")
+    ap.add_argument("--child-days", type=int, default=30)
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
@@ -131,7 +133,7 @@ def main() -> int:
         int(round(args.window * 1e6)),
         int(round(args.total * 1e6)),
         3600,
-        now + 7 * 86400,
+        now + args.days * 86400,
         True,
         _label("research-agent"),
     )
@@ -146,7 +148,7 @@ def main() -> int:
         int(round(args.child_total * 1e6)),
         int(round(args.child_total * 1e6)),
         3600,
-        now + 86400,
+        now + args.child_days * 86400,
         False,
         _label("subcontractor-agent"),
     )

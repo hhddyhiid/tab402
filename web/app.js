@@ -129,7 +129,7 @@
       return s.id != null ? "Session " + s.id : "Session";
     }
     const found = byId.get(String(s).toLowerCase());
-    if (found) return sessionName(found, byId) + " (#" + s + ")";
+    if (found) return sessionName(found, byId);  // the card title already carries "(#id)"
     return "Session " + s;
   };
 
@@ -202,7 +202,11 @@
 
       const badges = el("div", { className: "session-badges" });
       if (delegated) badges.append(el("span", { className: "badge badge-accent", text: "Sub-session · depth " + num(s.depth) }));
-      badges.append(el("span", { className: "badge " + (live ? "badge-ok" : "badge-err"), text: live ? "Live" : (revoked ? "Revoked" : "Blocked") }));
+      const windowLeft = num(s.remaining && s.remaining.window != null ? s.remaining.window
+        : Math.max(0, num(s.windowCap) - num(s.windowSpent)));
+      const exhausted = live && windowLeft <= 0;
+      badges.append(el("span", { className: "badge " + (live ? (exhausted ? "badge-warn" : "badge-ok") : "badge-err"),
+        text: live ? (exhausted ? "Window exhausted" : "Live") : (revoked ? "Revoked" : "Blocked") }));
 
       const sub = el("div", { className: "session-sub" }, "Key ", explorerNode(state.explorer, "address", s.key));
       if (delegated && s.parent) sub.append(" · Parent: ", el("span", { text: sessionName(s.parent, byId) }));
@@ -387,7 +391,7 @@
     if (pollBusy) return;
     pollBusy = true;
     try {
-      const res = await fetchJson("/api/state");
+      const res = await fetchJson("/api/state", { timeoutMs: 20000 });
       if (res.ok && res.data && typeof res.data === "object" && !Array.isArray(res.data)) {
         $("reconnect-badge").hidden = true; $("global-error").hidden = true;
         renderState(res.data);
@@ -406,6 +410,9 @@
     if (inFlightCards.has(path)) return;
     const seq = ++buySeq;
     inFlightCards.set(path, agent); syncCardButtons(card, path); renderStepperPending(agent, path);
+    // on a phone the stepper is far below the card that was tapped: bring it into view
+    const stepper = $("stepper-heading");
+    if (stepper) stepper.scrollIntoView({ behavior: "smooth", block: "start" });
     try {
       const res = await fetchJson("/demo/buy?agent=" + encodeURIComponent(agent) + "&resource=" + encodeURIComponent(path), { timeoutMs: 60000 });
       if (seq === buySeq) renderStepperResult(agent, path, res, lastState ? lastState.explorer : "");

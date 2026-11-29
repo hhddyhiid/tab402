@@ -180,7 +180,7 @@ class Tab402Client:
             try:
                 live = bool(tab402.status(self.tab, sid)["live"])
             except Exception:
-                live = bool(s.get("active"))
+                live = False  # cannot prove the chain is live: do not offer the session
             if live:
                 self.session_id = sid
                 return sid
@@ -233,8 +233,12 @@ class Tab402Client:
             self.steps.append("preflight: preview(%d, %s, %d)" % (int(self.session_id), payee[:10], amount))
             try:
                 code, failing = tab402.preview(self.tab, int(self.session_id), payee, amount)
-            except Exception:
-                code, failing = 0, 0  # no readable chain: the merchant still enforces the policy
+            except Exception as exc:
+                # fail closed: if the policy cannot be read, the client does not know whether the
+                # charge is inside the mandate, so it does not sign (pass preflight=False to opt out)
+                raise Tab402Error(
+                    f"preflight could not read the tab's policy ({str(exc)[:120]}); refusing to sign"
+                ) from exc
             if code != 0:
                 reason = tab402.REASON.get(code, "refused")
                 raise PaymentRequired(
@@ -242,6 +246,11 @@ class Tab402Client:
                 )
         order_id = bytes.fromhex(str(terms["orderId"]).removeprefix("0x"))
         deadline = int(terms["deadline"]) if terms.get("deadline") else int(time.time()) + int(terms.get("expiresIn", 240))
+        now = int(time.time())
+        if deadline <= now + 5:
+            raise PaymentRequired("the challenge's deadline has already passed", terms)
+        if deadline > now + 600:
+            raise PaymentRequired("the challenge asks for a deadline more than 10 minutes out", terms)
         memo = tab402.resource_memo(resource_path)
         chain_id = int(terms.get("chainId") or (self.chain_id if self.chain_id is not None else self.w3.eth.chain_id))
         data = tab402.typed_data(

@@ -242,8 +242,10 @@ def _main() -> int:
     else:
         try:
             ceiling = int(tab402.session(agent.tab, session_id)["perChargeCap"])
-        except Exception:
-            ceiling = None
+        except Exception as exc:
+            print(f"refusing to buy: cannot read the session's per-charge cap ({exc}); "
+                  "pass --max-price to set a ceiling explicitly", file=sys.stderr)
+            return 2
     result = agent.buy(args.server, args.resource, max_price=ceiling)
     print(json.dumps(result.as_dict(), indent=2, ensure_ascii=False))
     return 0 if result.ok else 1

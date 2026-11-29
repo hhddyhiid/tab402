@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -293,12 +294,22 @@ def _client_ip(handler) -> str:
     """
     if handler.client_address and handler.client_address[0] not in ("127.0.0.1", "::1"):
         return handler.client_address[0]
-    cf = handler.headers.get("CF-Connecting-IP")
-    if cf:
-        return cf.strip()
-    xff = handler.headers.get("X-Forwarded-For")
-    if xff:
-        return xff.split(",")[0].strip()
+    def valid(value: str) -> bool:
+        try:
+            ipaddress.ip_address(value)
+            return True
+        except ValueError:
+            return False
+
+    cf = (handler.headers.get("CF-Connecting-IP") or "").strip()
+    if cf and valid(cf):
+        return cf
+    xff = handler.headers.get("X-Forwarded-For") or ""
+    parts = [p.strip() for p in xff.split(",") if p.strip()]
+    # the rightmost entry is the one our own proxy appended; the leftmost is client-controlled
+    for candidate in reversed(parts):
+        if valid(candidate):
+            return candidate
     return handler.client_address[0] if handler.client_address else "?"
 
 
@@ -368,6 +379,8 @@ class Chain:
         self._snapshot: dict | None = None
         self._snapshot_at = 0.0
         self._snapshot_lock = threading.Lock()
+        self._rows: dict[int, tuple[float, dict]] = {}
+        self._rows_lock = threading.Lock()
 
     def invalidate(self) -> None:
         """Drop the cached snapshot and receipt log: a settlement just changed both."""
@@ -376,6 +389,29 @@ class Chain:
         with self._snapshot_lock:
             self._snapshot = None
             self._snapshot_at = 0.0
+        self.invalidate_rows()
+
+    def session_row(self, sid: int, ttl: float = 30.0) -> dict:
+        """One session's state, cached briefly: a page poll must not re-read every session."""
+        now = time.time()
+        with self._rows_lock:
+            hit = self._rows.get(sid)
+            if hit and now - hit[0] < ttl:
+                return hit[1]
+        s = tab402.session(self.tab, sid)
+        window_left, total_left, per_charge_left = tab402.remaining(self.tab, sid)
+        s["remaining"] = {"window": window_left, "total": total_left, "perCharge": per_charge_left}
+        s["status"] = tab402.status(self.tab, sid)
+        with self._rows_lock:
+            self._rows[sid] = (now, s)
+        return s
+
+    def invalidate_rows(self, sid: int | None = None) -> None:
+        with self._rows_lock:
+            if sid is None:
+                self._rows.clear()
+            else:
+                self._rows.pop(sid, None)
 
     def session_count(self) -> int:
         return int(self.tab.functions.sessionCount().call())
@@ -417,6 +453,20 @@ class Chain:
 CHAIN: Chain | None = None
 
 
+def refresh_state_async() -> None:
+    """Rebuild the snapshot in the background right after a mutation.
+
+    A rebuild reads every session from the chain (~6-9 s with a dozen sessions); doing it here means
+    the next page poll gets the new numbers instead of waiting for a cold build of its own.
+    """
+    def work() -> None:
+        try:
+            state()
+        except Exception:
+            pass
+    threading.Thread(target=work, daemon=True).start()
+
+
 def state() -> dict:
     """Whole-page snapshot, cached: the dashboard polls it every few seconds per viewer and each
     build costs a handful of RPC calls per session."""
@@ -424,7 +474,7 @@ def state() -> dict:
         raise RuntimeError("chain not ready")
     now = time.time()
     with CHAIN._snapshot_lock:
-        if CHAIN._snapshot is not None and now - CHAIN._snapshot_at < 3.0:
+        if CHAIN._snapshot is not None and now - CHAIN._snapshot_at < 12.0:
             return CHAIN._snapshot
     snap = _build_state()
     with CHAIN._snapshot_lock:
@@ -436,11 +486,7 @@ def state() -> dict:
 def _build_state() -> dict:
     sessions = []
     for sid in range(1, CHAIN.session_count() + 1):
-        s = tab402.session(CHAIN.tab, sid)
-        window_left, total_left, per_charge_left = tab402.remaining(CHAIN.tab, sid)
-        s["remaining"] = {"window": window_left, "total": total_left, "perCharge": per_charge_left}
-        s["status"] = tab402.status(CHAIN.tab, sid)
-        sessions.append(s)
+        sessions.append(CHAIN.session_row(sid))
     return {
         "network": NETWORK,
         "chainId": CHAIN.w3.eth.chain_id,
@@ -494,6 +540,9 @@ def verify_receipt(tx_hash: str) -> dict:
     rc = CHAIN.w3.eth.get_transaction_receipt(tx_hash)
     charges = []
     for ev in CHAIN.tab.events.Charged().process_receipt(rc):
+        # a same-signature event from another contract must not be read as this tab's payment
+        if str(ev.get("address", "")).lower() != TAB_ADDRESS.lower():
+            continue
         a = dict(ev["args"])
         charges.append({
             "sessionId": int(a["sessionId"]),
@@ -506,6 +555,7 @@ def verify_receipt(tx_hash: str) -> dict:
             "memo": "0x" + a["memo"].hex(),
             "windowSpent": str(a["windowSpent"]),
             "totalSpent": str(a["totalSpent"]),
+            "emittedBy": str(ev.get("address", "")),
         })
     return {
         "chainId": CHAIN.w3.eth.chain_id,
@@ -562,6 +612,46 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _media(self, path: Path, content_type: str) -> None:
+        """Serve a media file, honouring a Range request so a player can seek."""
+        if not path.is_file():
+            return self._json(404, {"error": "not found"})
+        size = path.stat().st_size
+        start, end = 0, size - 1
+        rng = self.headers.get("Range")
+        status = 200
+        if rng and rng.startswith("bytes="):
+            try:
+                first, _, last = rng[6:].partition("-")
+                if first:
+                    start = max(0, int(first))
+                    end = min(size - 1, int(last)) if last else size - 1
+                else:  # suffix range: the last N bytes
+                    start = max(0, size - int(last or 0))
+                status = 206
+            except ValueError:
+                start, end = 0, size - 1
+                status = 200
+        length = max(0, end - start + 1)
+        self.send_response(status)
+        self.send_header("content-type", content_type)
+        self.send_header("content-length", str(length))
+        self.send_header("accept-ranges", "bytes")
+        if status == 206:
+            self.send_header("content-range", f"bytes {start}-{end}/{size}")
+        self.send_header("cache-control", "public, max-age=3600")
+        self.send_header("x-content-type-options", "nosniff")
+        self.end_headers()
+        with path.open("rb") as fh:
+            fh.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = fh.read(min(65536, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
+
     def log_message(self, fmt: str, *args) -> None:  # keep the demo output readable
         sys.stderr.write("[tab402] " + (fmt % args) + "\n")
 
@@ -578,6 +668,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._file(WEB / "app.js", "text/javascript; charset=utf-8")
         if path == "/static/style.css":
             return self._file(WEB / "style.css", "text/css; charset=utf-8")
+        if path in ("/demo.mp4", "/static/demo.mp4"):
+            return self._media(WEB / "demo.mp4", "video/mp4")
         if path == "/healthz":
             return self._json(200, {"ok": True, "chainId": CHAIN.w3.eth.chain_id if CHAIN else None})
         if path == "/api/state":
@@ -588,6 +680,8 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:  # a broken read should not look like a payment problem
                 return self._json(503, {"error": "state unavailable", "detail": str(exc)})
         if path == "/api/verify":
+            if not _challenge_rate_ok(_client_ip(self), limit=120, window=60):
+                return self._json(429, {"error": "too many verification requests from this address"})
             tx = (parse_qs(parsed.query).get("tx") or [""])[0]
             try:
                 return self._json(200, verify_receipt(tx))
@@ -867,6 +961,7 @@ class Handler(BaseHTTPRequestHandler):
         }
         QUOTES.remember(order_hex, body, receipt, signature)
         CHAIN.invalidate()  # the bars and the receipt table just changed
+        refresh_state_async()
         self._json(
             200,
             body,
@@ -988,6 +1083,7 @@ class Handler(BaseHTTPRequestHandler):
         ok = rc["status"] == 1
         if ok:
             CHAIN.invalidate()
+            refresh_state_async()
         self._json(
             200 if ok else 502,
             {
@@ -1021,6 +1117,7 @@ class Handler(BaseHTTPRequestHandler):
         ok = rc["status"] == 1
         if ok:
             CHAIN.invalidate()
+            refresh_state_async()
         self._json(
             200 if ok else 502,
             {
@@ -1080,6 +1177,8 @@ def main() -> int:
     _preflight(CHAIN)
     if not DEMO_MODE:
         print("demo endpoints disabled (DEMO_MODE=0)")
+    # build the first snapshot in the background: the first visitor should not wait for 16 sessions
+    threading.Thread(target=lambda: state() if True else None, daemon=True).start()
     server = Server((HOST, PORT), Handler)
     print(f"tab402 merchant on http://{HOST}:{PORT}  chain={CHAIN.w3.eth.chain_id}  tab={TAB_ADDRESS}")
     print(f"merchant={MERCHANT_ADDRESS}  demo_mode={DEMO_MODE}")

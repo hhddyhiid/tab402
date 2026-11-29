@@ -35,6 +35,12 @@
         </div>
       </div>
 
+      <p class="story-strip">
+        A <strong>boss</strong> funds one tab · a <strong>director agent</strong> gets a capped budget ·
+        it hands a <strong>smaller budget to a helper agent</strong> · no one can overspend what they were
+        given, no one can pay outside the allowlist, and <strong>one switch cuts the whole tree</strong>.
+      </p>
+
       <div class="stats-grid" aria-label="Account summary">
         <div class="stat-tile">
           <span class="stat-label">Tab balance</span>
@@ -57,7 +63,7 @@
   </header>
 
   <main id="main-content" class="container">
-    <section class="section" aria-labelledby="how-heading">
+<section class="section" aria-labelledby="how-heading">
       <h2 id="how-heading" class="section-title">How it works</h2>
       <ol class="how-strip">
         <li class="how-beat"><span class="beat-num mono">01</span><div><strong>Agent holds a key, not money</strong><p>Session keys carry spending rules while funds stay in the Tab contract — withdrawable by the owner at any time.</p></div></li>
@@ -66,7 +72,31 @@
       </ol>
     </section>
 
-    <section id="economics-section" class="section" aria-labelledby="economics-heading">
+<section class="section" aria-labelledby="sessions-heading">
+      <h2 id="sessions-heading" class="section-title">Spending Sessions</h2>
+      <div id="sessions-grid" class="sessions-grid"></div>
+    </section>
+
+<section class="section" aria-labelledby="api-heading">
+      <h2 id="api-heading" class="section-title">Paid API</h2>
+      <div id="resources-grid" class="resources-grid"></div>
+    </section>
+
+<section class="section" aria-labelledby="stepper-heading">
+      <h2 id="stepper-heading" class="section-title">Payment Flow</h2>
+      <div class="panel stepper-panel">
+        <div class="stepper-head">
+          <p id="stepper-summary" class="stepper-summary" aria-live="polite">Select a resource and agent above to run an HTTP 402 payment flow.</p>
+          <span id="stepper-outcome" class="badge" hidden></span>
+        </div>
+        <ol id="stepper-stages" class="stepper-stages" aria-label="Payment stages"></ol>
+        <div id="stepper-error" class="alert alert-error" role="status" aria-live="polite" hidden></div>
+        <div id="stepper-receipt" class="receipt-callout" hidden></div>
+        <ul id="stepper-trace" class="stepper-trace" aria-live="polite" hidden></ul>
+      </div>
+    </section>
+
+<section id="economics-section" class="section" aria-labelledby="economics-heading">
       <div class="section-head">
         <h2 id="economics-heading" class="section-title">Economics <span class="badge badge-accent">97 / 3 split</span></h2>
       </div>
@@ -93,31 +123,7 @@
       </div>
     </section>
 
-    <section class="section" aria-labelledby="sessions-heading">
-      <h2 id="sessions-heading" class="section-title">Spending Sessions</h2>
-      <div id="sessions-grid" class="sessions-grid"></div>
-    </section>
-
-    <section class="section" aria-labelledby="api-heading">
-      <h2 id="api-heading" class="section-title">Paid API</h2>
-      <div id="resources-grid" class="resources-grid"></div>
-    </section>
-
-    <section class="section" aria-labelledby="stepper-heading">
-      <h2 id="stepper-heading" class="section-title">Payment Flow</h2>
-      <div class="panel stepper-panel">
-        <div class="stepper-head">
-          <p id="stepper-summary" class="stepper-summary" aria-live="polite">Select a resource and agent above to run an HTTP 402 payment flow.</p>
-          <span id="stepper-outcome" class="badge" hidden></span>
-        </div>
-        <ol id="stepper-stages" class="stepper-stages" aria-label="Payment stages"></ol>
-        <div id="stepper-error" class="alert alert-error" role="status" aria-live="polite" hidden></div>
-        <div id="stepper-receipt" class="receipt-callout" hidden></div>
-        <ul id="stepper-trace" class="stepper-trace" aria-live="polite" hidden></ul>
-      </div>
-    </section>
-
-    <section class="section" aria-labelledby="receipts-heading">
+<section class="section" aria-labelledby="receipts-heading">
       <h2 id="receipts-heading" class="section-title">Receipts</h2>
       <div class="panel verify-panel">
         <div class="verify-head">
@@ -143,7 +149,7 @@
       </div>
     </section>
 
-    <section id="owner-section" class="section" aria-labelledby="owner-heading" hidden>
+<section id="owner-section" class="section" aria-labelledby="owner-heading" hidden>
       <div class="section-head">
         <h2 id="owner-heading" class="section-title">Owner Controls <span class="badge badge-muted">Demo</span></h2>
       </div>

@@ -370,5 +370,125 @@ class VerifyReceiptTest(unittest.TestCase):
             )
 
 
+class ClientIpTest(unittest.TestCase):
+    """Behind nginx every socket peer is 127.0.0.1, so the forwarded address decides the limit."""
+
+    def _handler(self, headers: dict, peer=("127.0.0.1", 1234)):
+        return SimpleNamespace(headers=headers, client_address=peer)
+
+    def test_cloudflare_header_wins(self):
+        h = self._handler({"CF-Connecting-IP": "203.0.113.9"})
+        self.assertEqual(merchant._client_ip(h), "203.0.113.9")
+
+    def test_invalid_cloudflare_header_falls_back(self):
+        h = self._handler({"CF-Connecting-IP": "not-an-ip", "X-Forwarded-For": "203.0.113.10"})
+        self.assertEqual(merchant._client_ip(h), "203.0.113.10")
+
+    def test_rightmost_forwarded_entry_is_the_proxies(self):
+        # the leftmost value is whatever the client sent; our proxy appends the real peer
+        h = self._handler({"X-Forwarded-For": "1.2.3.4, 203.0.113.11"})
+        self.assertEqual(merchant._client_ip(h), "203.0.113.11")
+
+    def test_direct_connection_uses_the_socket_address(self):
+        h = self._handler({}, peer=("198.51.100.7", 999))
+        self.assertEqual(merchant._client_ip(h), "198.51.100.7")
+
+    def test_loopback_without_headers(self):
+        self.assertEqual(merchant._client_ip(self._handler({})), "127.0.0.1")
+
+
+class RateLimitTest(unittest.TestCase):
+    def setUp(self):
+        merchant._RL.clear()
+
+    def test_limit_and_reset(self):
+        self.assertTrue(merchant._challenge_rate_ok("rl-a", limit=2, window=60))
+        self.assertTrue(merchant._challenge_rate_ok("rl-a", limit=2, window=60))
+        self.assertFalse(merchant._challenge_rate_ok("rl-a", limit=2, window=60))
+        self.assertTrue(merchant._challenge_rate_ok("rl-b", limit=2, window=60))
+        # a zero-length window resets on the next call
+        self.assertTrue(merchant._challenge_rate_ok("rl-a", limit=2, window=0))
+
+    def test_demo_buy_budget_is_separate_from_challenges(self):
+        self.assertTrue(merchant._challenge_rate_ok("rl-c", limit=1, window=60))
+        self.assertFalse(merchant._challenge_rate_ok("rl-c", limit=1, window=60))
+        self.assertTrue(merchant._demo_buy_rate_ok("rl-c"))
+
+
+class DemoGuardTest(unittest.TestCase):
+    def _handler(self, token: str | None):
+        h = object.__new__(merchant.Handler)
+        h.headers = {"X-Demo-Token": token} if token else {}
+        h._json = lambda code, body, headers=None: setattr(h, "sent", (code, body))
+        return h
+
+    def test_owner_action_needs_the_token(self):
+        original_mode, original_token = merchant.DEMO_MODE, merchant.DEMO_TOKEN
+        merchant.DEMO_MODE, merchant.DEMO_TOKEN = True, "secret"
+        try:
+            h = self._handler(None)
+            self.assertFalse(h._demo_guard(owner_action=True))
+            self.assertEqual(h.sent[0], 401)
+            self.assertTrue(self._handler("secret")._demo_guard(owner_action=True))
+            self.assertTrue(self._handler(None)._demo_guard(owner_action=False))
+        finally:
+            merchant.DEMO_MODE, merchant.DEMO_TOKEN = original_mode, original_token
+
+    def test_disabled_demo_refuses_everything(self):
+        original = merchant.DEMO_MODE
+        merchant.DEMO_MODE = False
+        try:
+            h = self._handler("secret")
+            self.assertFalse(h._demo_guard(owner_action=False))
+            self.assertEqual(h.sent[0], 403)
+        finally:
+            merchant.DEMO_MODE = original
+
+
+class VerifyLogFilterTest(unittest.TestCase):
+    """`/api/verify` must only report `Charged` events this tab actually emitted."""
+
+    class _Events:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def Charged(self):
+            return SimpleNamespace(process_receipt=lambda rc: self.rows)
+
+    def _chain(self, rows):
+        return SimpleNamespace(
+            w3=SimpleNamespace(eth=SimpleNamespace(chain_id=44005, get_transaction_receipt=lambda h: {
+                "blockNumber": 11, "status": 1, "from": "0x" + "11" * 20, "to": merchant.TAB_ADDRESS,
+                "gasUsed": 130000, "logs": [],
+            })),
+            tab=SimpleNamespace(events=self._Events(rows)),
+            invalidate=lambda: None,
+        )
+
+    def _row(self, address, amount=250000):
+        return {"address": address, "args": {
+            "sessionId": 7, "payee": PAYEE, "amount": amount, "orderId": b"\x22" * 32,
+            "signer": "0x" + "33" * 20, "windowSpent": amount, "totalSpent": amount, "memo": b"\x44" * 32,
+        }}
+
+    def test_foreign_contract_events_are_ignored(self):
+        original = merchant.CHAIN
+        merchant.CHAIN = self._chain([self._row("0x" + "de" * 20), self._row(merchant.TAB_ADDRESS)])
+        try:
+            out = merchant.verify_receipt("0x" + "ab" * 32)
+            self.assertEqual(len(out["charges"]), 1)
+            self.assertEqual(out["charges"][0]["emittedBy"].lower(), merchant.TAB_ADDRESS.lower())
+        finally:
+            merchant.CHAIN = original
+
+    def test_no_events_means_no_charges(self):
+        original = merchant.CHAIN
+        merchant.CHAIN = self._chain([self._row("0x" + "de" * 20)])
+        try:
+            self.assertEqual(merchant.verify_receipt("0x" + "ab" * 32)["charges"], [])
+        finally:
+            merchant.CHAIN = original
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

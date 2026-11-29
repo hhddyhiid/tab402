@@ -141,11 +141,11 @@ def main() -> int:
         extra=(
             "<pre><span class=c># pip install web3 eth-account eth-abi</span>\n"
             "<span class=k>from</span> sdk.tab402_client <span class=k>import</span> Tab402Client\n\n"
-            "client = Tab402Client(private_key, tab_address, session_id=<span class=s>5</span>)\n"
+            "client = Tab402Client(private_key, tab_address)   <span class=c># finds the live session</span>\n"
             "body  = client.fetch(<span class=s>\"https://tab402.amerb.com/api/v1/market-signal\"</span>)</pre>"
         ),
         row="<div><b>97%</b> merchant</div><div><b>3%</b> facilitator</div>"
-            "<div>github.com/hhddyhiid/tab402</div><div>59 contract tests · 27 off-chain tests</div>",
+            "<div>github.com/hhddyhiid/tab402</div><div>59 contract tests · 52 off-chain tests</div>",
     ))
 
     with sync_playwright() as p:
@@ -169,7 +169,21 @@ def main() -> int:
         def goto_dash() -> None:
             page.goto(f"{args.base}/?token={token}", wait_until="networkidle")
             page.evaluate(CAPTION_JS)
-            page.wait_for_selector(".session-card")
+            # never record the "Connecting…" placeholder: wait for the chain snapshot to land
+            for attempt in range(3):
+                try:
+                    page.wait_for_selector(".session-card", timeout=45000)
+                    page.wait_for_function(
+                        "() => { const el = document.getElementById('stat-tab-balance');"
+                        " return el && el.textContent.trim() !== '—'; }",
+                        timeout=45000,
+                    )
+                    break
+                except Exception:
+                    if attempt == 2:
+                        raise
+                    page.reload(wait_until="networkidle")
+            page.wait_for_timeout(800)
 
         def scroll(selector: str, offset: int = -90) -> None:
             page.evaluate(
@@ -189,8 +203,8 @@ def main() -> int:
 
         # 0:13 — the delegation tree
         scroll("#sessions-heading")
-        cap(f"Session {sid_a} is agent A's root budget: 0.50 per charge, 1.50 per window, 2.00 lifetime.", 8.0)
-        cap(f"Session {sid_b} is a narrower budget that agent A delegated to agent B — same merchant only.", 8.0)
+        cap(f"Session {sid_a} is agent A's root budget: a per-charge cap, an hourly window and a lifetime limit.", 8.0)
+        cap(f"Session {sid_b} is a narrower budget agent A delegated to agent B — a lower per-charge cap, same merchant only.", 8.0)
         cap("A child can never outspend its parent: settlement walks the whole chain and debits every level.", 8.0)
 
         # 0:33 — agent B pays
