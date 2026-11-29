@@ -217,7 +217,14 @@ def main() -> int:
         page.wait_for_timeout(1200)
         cap("Settled on chain. The receipt carries the tx hash, and the data comes back with it.", 8.5)
 
-        # 0:52 — both bars moved
+        # both bars must *show* the change before we claim it
+        try:
+            page.wait_for_function(
+                "() => { const b = document.querySelectorAll('.session-card .budget-nums');"
+                " return b.length >= 2; }", timeout=5000)
+        except Exception:
+            pass
+        page.wait_for_timeout(4000)  # the poll refreshes the bars right after the receipt
         scroll("#sessions-heading")
         cap("Both bars moved: agent B spent its own budget, and agent A's window was debited too.", 8.0)
 
@@ -237,13 +244,13 @@ def main() -> int:
         scroll("#owner-feedback", -320)
         cap("One transaction, constant gas. Agent B and every future sub-agent under it are dead.", 8.0)
 
-        # 1:28 — the contract, not the client, says no
+        # 1:28 — the child is dead because its parent was revoked
         scroll("#api-heading")
-        cap("Agent A tries to buy again after the revoke...", 2.6)
-        page.locator(".resource-card").first.locator('button[data-agent="a"]').click()
+        cap("Agent B tries to buy again after the root was revoked...", 2.6)
+        page.locator(".resource-card").nth(1).locator('button[data-agent="b"]').click()
         scroll("#stepper-heading")
         page.wait_for_timeout(2200)
-        cap("...the tab itself refuses: the session is revoked. That is the whole guarantee.", 7.5)
+        cap("...refused: its parent session is revoked. One switch, the whole subtree, on chain.", 7.5)
 
         # 1:28 — nothing is locked
         page.evaluate("window.scrollTo({top:0})")

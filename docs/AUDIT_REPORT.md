@@ -107,6 +107,10 @@ Also added: a start-up preflight (chain id, deployed code at the tab address, to
 8 KiB request-body and `X-PAYMENT` caps, JSON parse guards, `nosniff`/`no-referrer`/self-only CSP,
 and `DEMO_MODE=0` now really disables the demo routes.
 
+| T25 | **High** (round 13) | a cold `/api/state` read every session from the chain (16 sessions ≈ 8.8 s) while the dashboard abandoned the request at 7 s, so a freshly started merchant served an empty page | the snapshot is kept 12 s, each session row 30 s, and a mutation rebuilds the snapshot in a background thread; the page also allows 20 s for the first read |
+| T26 | Medium (round 13) | `/api/verify` decoded any contract's `Charged`-shaped log and stamped it as this tab's payment | only logs emitted by the tab address are reported, and the route is rate-limited per client |
+| T27 | Medium (round 13) | the public demo answered every owner-button click with a bare 401, and an attacker could pick their own rate-limit key with a forged `X-Forwarded-For` | `/api/state` reports `demoAuthorized`/`publicBuy` and the page disables and explains the owner switches; the limiter uses a validated `CF-Connecting-IP`, else the rightmost forwarded entry (the one our proxy appended) |
+
 ## 4. Where a reviewer was wrong
 
 Kept for honesty; none of these changed code.
@@ -145,7 +149,7 @@ Kept for honesty; none of these changed code.
 | Check | Result |
 |---|---|
 | `forge test` (unit, boundary, permission, fuzz, live fork) | **59 passed, 0 failed** (`TEST_REPORT.md`, `evidence/forge-test.log`) |
-| Off-chain suites (`tests/test_server.py`, `sdk/test_client.py`) | **20 + 13 passed, 0 failed**, no chain and no network beyond localhost |
+| Off-chain suites (`tests/test_server.py`, `sdk/test_client.py`) | **33 + 19 passed, 0 failed**, no chain and no network beyond localhost |
 | Local fork demo (`ops/demo.py`) | 22 steps, **0 unexpected**: 5 settlements, per-charge refusal, idempotent replay, forged-replay refusal, window refusal, revocation, withdrawal |
 | Adversarial run (`ops/adversarial_run.py`) | 13 steps, 3 mined refusals: `PerChargeCapExceeded(4, 250000, 100000)`, `PayeeNotAllowed(3, 0x…dEaD)`, `SessionInactive(3)` after the parent was revoked (`evidence/ADVERSARIAL_RUN.md`) |
 | Live testnet deployment and flow (`ops/testnet_run.py --fresh`) | 23 steps, **0 unexpected**: 5 `Charged` receipts, 1.25 tUSD8 to the merchant, 0.50 withdrawn, nothing stranded (`evidence/ONCHAIN_RUN.md`) |

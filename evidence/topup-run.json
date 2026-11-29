@@ -1,16 +1,16 @@
 {
-  "at": "2026-11-29T08:10:47Z",
+  "at": "2026-11-29T08:30:31Z",
   "tab": "0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5",
-  "deposit": 200000,
-  "tabBalance": 4050000,
-  "rootSession": 25,
-  "childSession": 26,
+  "deposit": 100000,
+  "tabBalance": 3550000,
+  "rootSession": 29,
+  "childSession": 30,
   "policy": [
     500000,
     3000000,
     5000000,
     3600,
-    1798531840,
+    1798533025,
     true
   ],
   "childPolicy": [
@@ -18,7 +18,7 @@
     1000000,
     1000000,
     3600,
-    1798531840,
+    1798533025,
     false
   ]
 }

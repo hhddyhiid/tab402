@@ -97,6 +97,11 @@ Neither needs a chain or a network beyond localhost.
 | `tests/test_server.py::Erc1271Test` | 6 | the pre-check accepts only the ABI-padded 32-byte magic and is gas-bounded (matches OpenZeppelin `SignatureChecker`) |
 | `tests/test_server.py::DeliverSettledTest` | 3 | a reverted pending transaction releases its quote; a mined one without the `Charged` event keeps it reserved; a mined one with the event delivers and replays |
 | `tests/test_server.py::PaymentRequestTest` | 6 | HTTP level: an invented order id and an out-of-`uint16` session id are refused **before any RPC call**; a settled retry inside the deadline margin still delivers; a mangled signature cannot read the paid body |
+| `tests/test_server.py::ClientIpTest` | 5 | behind nginx the limit key comes from `CF-Connecting-IP`, or the rightmost `X-Forwarded-For` entry, and a forged or malformed value falls back safely |
+| `tests/test_server.py::RateLimitTest` | 2 | the challenge window refills, and the public-buy budget is separate from it |
+| `tests/test_server.py::DemoGuardTest` | 2 | owner actions need the demo token, buying does not, and demo mode off refuses everything |
+| `tests/test_server.py::VerifyReceiptTest` | 2 | a malformed hash is refused before any RPC; a full hash reaches the chain read |
+| `tests/test_server.py::VerifyLogFilterTest` | 2 | only `Charged` events emitted by this tab are reported |
 | `sdk/test_client.py` | 19 | the client signs exactly what the merchant verifies (tab, chain, payee, amount, order id, memo); a missing tab, a foreign tab or another chain is refused before signing; the price ceiling refuses; `discover_session` picks the newest **live** session and refuses a dead one; header lookup is case-insensitive |
 
 ```bash

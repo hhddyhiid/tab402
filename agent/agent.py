@@ -165,13 +165,15 @@ class Agent:
                 f"window {tab402.fmt(window_left)}, lifetime {tab402.fmt(total_left)} left",
             )
         )
-        code, _failing = tab402.preview(self.tab, self.session_id, payee, price)
+        code, failing = tab402.preview(self.tab, self.session_id, payee, price)
         if code != 0 or price > cap:
             reason = tab402.REASON.get(code) or "amount above the remaining budget"
             if tab402.REASON.get(code) == "ok" and price > cap:
                 reason = "amount above the remaining budget"
-            steps.append(Step(4, "refuse", f"local guard: {reason} - not signing", ok=False))
-            return BuyResult(False, 402, steps, reason=reason)
+            # name the session in the delegation chain that refused, not just our own
+            who = f"session {failing}" if failing else f"session {self.session_id}"
+            steps.append(Step(4, "refuse", f"local guard: {who} — {reason} (not signing)", ok=False))
+            return BuyResult(False, 402, steps, reason=f"{reason} ({who})")
 
         # 3. Sign the charge (the key never leaves the agent). The memo commits to the resource
         #    path and is part of the signature, so the merchant can prove what this paid for.

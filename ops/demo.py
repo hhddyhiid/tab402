@@ -535,7 +535,10 @@ class Demo:
         ]
         for p in e["purchases"]:
             amount = (p.get("payment") or {}).get("amount")
-            outcome = "settled" if p.get("ok") else "refused"
+            if p.get("replay"):
+                outcome = "settled + replayed"  # the replay row is the *passing* idempotency check
+            else:
+                outcome = "settled" if p.get("ok") else "refused"
             detail = (p.get("payment") or {}).get("txHash") or p.get("reason") or (
                 f"first {p.get('first')} / replay {p.get('second')}" if p.get("replay") else ""
             )

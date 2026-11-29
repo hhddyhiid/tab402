@@ -21,8 +21,8 @@ Built for the **Aevum Builder Challenge #1** (QDay, stablecoin payments on Aevum
 
 | | |
 |---|---|
-| **Live demo** | <https://tab402.amerb.com> — dashboard + 402 merchant API on chain 44005, funded and live |
-| **Demo video** (2:37, 1080p, captioned) | [`docs/tab402-demo.mp4`](docs/tab402-demo.mp4) |
+| **Live demo** | <https://tab402.amerb.com> — dashboard + 402 merchant API on chain 44005, funded and live; anyone can press "Agent A / Agent B", the owner switches need the demo token |
+| **Demo video** (2:34, 1080p, captioned) | <https://tab402.amerb.com/demo.mp4> · [`docs/tab402-demo.mp4`](docs/tab402-demo.mp4) |
 | **Python SDK** | `Tab402Client(private_key, tab_address, session_id=None).fetch(url)` — it finds the key's live session — [§5](#python-sdk) |
 | **Repository** | <https://github.com/hhddyhiid/tab402> |
 
@@ -357,7 +357,7 @@ See [`TEST_REPORT.md`](TEST_REPORT.md).
 | 3. Documentation | this README, `docs/ARCHITECTURE.md` (sequence + state machine + failure table), `docs/AUDIT_REPORT.md`, `docs/COMPETITIVE_REVIEW.md`, `docs/DEMO_SCRIPT.md`, `docs/SUBMISSION.md`, the env-var table in §5 and `ops/verify_create2.py` (source ↔ deployment check) |
 | 4. Innovation | spending *mandates* with hierarchical delegation (agent sub-contracts part of its budget) instead of a plain checkout template |
 | 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, agentic payment primitive, 59 contract tests plus 52 off-chain tests (merchant server + Python SDK), merchant relayer so the agent needs no gas |
-| 6. Real-world utility | metered API billing for agents: the buyer is a program, the seller is an API, the risk is a leaked key — exactly the product shape QDay is building for. Economics: the merchant keeps 97% and a facilitator earns 3% for relaying, so a $0.25 call costs ~$0.0077 instead of a card's $0.30 fixed fee; a Python SDK turns any HTTP endpoint into a paid one in three lines (§8) |
+| 6. Real-world utility | metered API billing for agents: the buyer is a program, the seller is an API, the risk is a leaked key — exactly the product shape QDay is building for. Economics: the merchant keeps 97% and a facilitator earns 3% for relaying, so a $0.25 call costs ~$0.0077 instead of a card's $0.30 fixed fee; a three-line Python **buyer** SDK lets any agent pay for a resource; a merchant-side SDK that turns an endpoint into a paid one is roadmap item 4 (§9) |
 | 7. Safety and controls | caps, expiry, allowlist, instant revocation, least privilege, audit events, no lock-up, documented limits |
 
 ## 8. Economics: who pays whom

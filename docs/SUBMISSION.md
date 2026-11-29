@@ -9,11 +9,11 @@ Everything the challenge asks for is in this repository and live on chain 44005.
 
 | Requirement (from the official page) | Status | Where |
 |---|---|---|
-| Public GitHub repository with clean, readable code | ready to push | this folder |
+| Public GitHub repository with clean, readable code | **pushed** | <https://github.com/hhddyhiid/tab402> |
 | Aevum blockchain integration evidence | **done on chain** | factory `0x5dD71BbaFeB36CF99D221303D8509C75735081aC`, tab `0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5`, six `Charged` settlements plus three mined refusals across the two recorded runs (README §1 and §1b) |
 | Live deployment / working demo | **live** | <https://tab402.amerb.com> — dashboard and the 402 merchant API against the funded tab; `Dockerfile` packages the same server |
 | Project documentation | done | `README.md`, `docs/ARCHITECTURE.md`, `docs/AUDIT_REPORT.md`, `docs/COMPETITIVE_REVIEW.md`, `TEST_REPORT.md`, `sdk/README.md` |
-| Video pitch and demo (required field) | **recorded** (2:37, 1080p, captioned) | [`docs/tab402-demo.mp4`](tab402-demo.mp4), script in `docs/DEMO_SCRIPT.md` |
+| Video pitch and demo (required field) | **recorded** (2:34, 1080p, captioned) | <https://tab402.amerb.com/demo.mp4> (also [`docs/tab402-demo.mp4`](tab402-demo.mp4)), script in `docs/DEMO_SCRIPT.md` |
 | No malicious code | n/a | — |
 
 ## 2. Fields to paste into DoraHacks
@@ -36,8 +36,8 @@ QDay, Aevum, developer SDK
 **Track / category:** Payments & agentic commerce (as offered by the host)
 
 **Links to fill in:** repository `https://github.com/hhddyhiid/tab402` · live demo
-`https://tab402.amerb.com` · video `docs/tab402-demo.mp4` (upload the file; the DoraHacks form takes
-either a link or an upload).
+`https://tab402.amerb.com` · video `https://tab402.amerb.com/demo.mp4` (or upload
+`docs/tab402-demo.mp4` itself).
 
 ## 3. The demo video (2:37)
 
@@ -61,7 +61,8 @@ Every payment and refusal in the video is a real chain-44005 interaction. The sc
 
 | What to check | How |
 |---|---|
-| A payment really happened | `GET /api/verify?tx=<hash>` (or the box above the receipt table) — the server re-reads the receipt from chain 44005 and decodes the `Charged` event |
+| A payment really happened | `GET /api/verify?tx=<hash>` (or the box above the receipt table) — the server re-reads the receipt from chain 44005 and decodes the `Charged` event, ignoring events from any other contract |
+| A stranger can pay | `curl 'https://tab402.amerb.com/demo/buy?agent=b&resource=/api/v1/sentiment'` — no token; the run in `evidence/anonymous-run.json` shows a settled purchase and the over-cap refusal next to it |
 | The tab matches this source | `python3 ops/verify_create2.py` → `MATCH` (`evidence/verify-create2.txt`) |
 | The code passes its tests | `make test-all` — 59 contract tests, 33 server tests, 19 SDK tests |
 | The live state | `GET /api/state` — untouched by the dashboard |

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import os
 import json
 import secrets
 import sys
@@ -24,7 +25,7 @@ from pathlib import Path
 import paramiko
 
 ROOT = Path(__file__).resolve().parent.parent
-HOST = "206.187.213.242"
+HOST = os.environ.get("TAB402_HOST", "206.187.213.242")  # the host you deploy to, overridable
 USER = "root"
 KEY = "/workspace/.ssh/vps_206_ed25519"
 SECRETS = ROOT / "secrets"
@@ -140,7 +141,8 @@ EnvironmentFile={REMOTE_DIR}/.env
 ExecStart={REMOTE_DIR}/venv/bin/python3 server/app.py
 Restart=always
 RestartSec=3
-User=root
+User=tab402
+Group=tab402
 
 [Install]
 WantedBy=multi-user.target
@@ -165,6 +167,9 @@ WantedBy=multi-user.target
 
         print("unpacking…")
         run(c, f"tar -xzf /tmp/tab402-dist.tar.gz -C {REMOTE_DIR} && chmod 600 {REMOTE_DIR}/.env")
+        # the key-holding service runs as its own user, never as root
+        run(c, "id -u tab402 >/dev/null 2>&1 || useradd --system --home /opt/tab402 --shell /usr/sbin/nologin tab402")
+        run(c, f"chown -R tab402:tab402 {REMOTE_DIR}")
         print("python env…")
         run(c, f"test -d {REMOTE_DIR}/venv || python3 -m venv {REMOTE_DIR}/venv", timeout=180)
         run(c, f"{REMOTE_DIR}/venv/bin/pip install -q --upgrade pip", timeout=300)

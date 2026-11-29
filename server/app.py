@@ -402,8 +402,11 @@ class Chain:
         window_left, total_left, per_charge_left = tab402.remaining(self.tab, sid)
         s["remaining"] = {"window": window_left, "total": total_left, "perCharge": per_charge_left}
         s["status"] = tab402.status(self.tab, sid)
+        # a revoked, blocked or expired session can never change again: keep it until a mutation
+        st = s["status"]
+        terminal = (not st.get("live") and (s.get("active") is False or int(st.get("code", 0)) in (1, 2)))
         with self._rows_lock:
-            self._rows[sid] = (now, s)
+            self._rows[sid] = (now if not terminal else now + 86400 * 365, s)
         return s
 
     def invalidate_rows(self, sid: int | None = None) -> None:
