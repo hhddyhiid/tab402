@@ -33,7 +33,8 @@ client imports `lib.tab402` for the EIP-712 helpers and the checked-in ABI.
 |---|---|---|
 | 1 | `GET /resource` → `402` + `X-PAYMENT-REQUIRED` (tab, chain, payee, amount, orderId, deadline) | the merchant sets the price |
 | 2 | client checks tab / chain / payee / `max_price` **before** signing | the client's own ceiling |
-| 3 | client signs the EIP-712 `Charge`, memo = `keccak256(resource path)` | the merchant verifies, then the **contract** checks the policy |
+| 3 | client calls the contract's `preview()` and signs only if it says yes | the **contract** — before a signature is spent |
+| 3b | client signs the EIP-712 `Charge`, memo = `keccak256(resource path)` | the merchant verifies, then the contract checks again |
 | 4 | `GET /resource` + `X-PAYMENT` → `200` + `X-PAYMENT-RESPONSE` | the merchant relays, pays gas, returns the data |
 | 5 | receipt: tx hash, amount, order id — replayable and auditable | `Charged` event on chain |
 
@@ -46,6 +47,7 @@ Tab402Client(private_key, tab_address, session_id=None, *,
 client.address                  # the session key's address
 client.discover_session()       # session id from the key (read-only RPC), if you did not pass one
 client.remaining()              # (window left, lifetime left, per-charge left) in base units
+client.preflight = True         # default: ask preview() on chain before signing (refuse there)
 client.pay(url_or_path)         # -> Payment(body, receipt, amount, resource, steps)
 client.fetch(url_or_path)       # -> body dict, or raises
 client.try_fetch(url_or_path)   # -> Payment or None (refusal), for an agent loop

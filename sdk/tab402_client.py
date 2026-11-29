@@ -131,6 +131,7 @@ class Tab402Client:
         rpc_url: str | None = None,
         chain_id: int | None = None,
         timeout: int = 60,
+        preflight: bool = True,
     ) -> None:
         self.account = Account.from_key(private_key)
         self.address: str = self.account.address
@@ -141,6 +142,9 @@ class Tab402Client:
         self.rpc_url = rpc_url or os.environ.get("RPC_URL") or tab402.AEVUM_RPC
         self.chain_id = chain_id
         self.timeout = timeout
+        # ask the contract's own `preview()` before signing: a charge the chain would refuse never
+        # costs a signature (the merchant and the contract still check it afterwards)
+        self.preflight = preflight
         self.steps: list[str] = []
         self._w3 = None
         self._tab = None
@@ -225,6 +229,17 @@ class Tab402Client:
                 terms,
             )
         payee = tab402.Web3.to_checksum_address(terms["payTo"])
+        if self.preflight and self.session_id is not None:
+            self.steps.append("preflight: preview(%d, %s, %d)" % (int(self.session_id), payee[:10], amount))
+            try:
+                code, failing = tab402.preview(self.tab, int(self.session_id), payee, amount)
+            except Exception:
+                code, failing = 0, 0  # no readable chain: the merchant still enforces the policy
+            if code != 0:
+                reason = tab402.REASON.get(code, "refused")
+                raise PaymentRequired(
+                    f"the tab's policy would refuse this charge: session {failing} — {reason}", terms
+                )
         order_id = bytes.fromhex(str(terms["orderId"]).removeprefix("0x"))
         deadline = int(terms["deadline"]) if terms.get("deadline") else int(time.time()) + int(terms.get("expiresIn", 240))
         memo = tab402.resource_memo(resource_path)

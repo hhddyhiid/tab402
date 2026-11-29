@@ -28,7 +28,7 @@ Everything the challenge asks for is in this repository and live on chain 44005.
 > lifetime caps, expiry and a payee allowlist before any token moves. Agents can delegate a narrower
 > sub-budget to other agents — a child can never outspend its parent, and one constant-cost
 > revocation cuts off the whole subtree. The merchant relays settlement so the agent needs no gas.
-> Live on QDay Aevum with a three-line Python SDK and 59 contract tests plus 33 off-chain tests.
+> Live on QDay Aevum with a three-line Python SDK and 59 contract tests plus 35 off-chain tests.
 
 **Tags:** stablecoin payments, AI agents, account abstraction (ERC-1271), x402-style 402, Solidity,
 QDay, Aevum, developer SDK
@@ -56,6 +56,15 @@ either a link or an upload).
 
 Every payment and refusal in the video is a real chain-44005 interaction. The screenshots in
 `evidence/` come from the same live deployment.
+
+## 3b. Verifying it independently
+
+| What to check | How |
+|---|---|
+| A payment really happened | `GET /api/verify?tx=<hash>` (or the box above the receipt table) — the server re-reads the receipt from chain 44005 and decodes the `Charged` event |
+| The tab matches this source | `python3 ops/verify_create2.py` → `MATCH` (`evidence/verify-create2.txt`) |
+| The code passes its tests | `make test-all` — 59 contract tests, 20 server tests, 13 SDK tests |
+| The live state | `GET /api/state` — untouched by the dashboard |
 
 ## 4. Contract verification
 
@@ -88,7 +97,7 @@ forge verify-contract 0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5 src/SpendTab.so
 ```bash
 make build test          # 56 unit tests
 make test-fork           # 3 fork tests against live Aevum state
-make test-py             # 20 merchant-server tests + 13 SDK tests, no chain needed
+make test-py             # 22 merchant-server tests + 15 SDK tests, no chain needed
 make demo                # end-to-end run on a local Aevum fork
 make serve               # API + dashboard on http://127.0.0.1:8402
 docker build -t tab402 . && docker run --rm -p 8402:8402 --env-file .env tab402

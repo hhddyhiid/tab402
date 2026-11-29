@@ -440,6 +440,49 @@
       if (!root || !root.id) { $("owner-feedback").hidden = false; $("owner-feedback").textContent = "No active root session to revoke."; return; }
       handleOwnerPost($("btn-revoke"), "/demo/revoke", { sessionId: root.id }, "Revoking root session…");
     });
+    $("verify-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const box = $("verify-result"), btn = $("verify-btn");
+      const tx = $("verify-tx").value.trim();
+      if (!/^0x[0-9a-fA-F]{64}$/.test(tx)) {
+        box.hidden = false; box.replaceChildren(el("p", { className: "bad", text: "A transaction hash is 0x followed by 64 hex characters." }));
+        return;
+      }
+      btn.disabled = true; box.hidden = false; box.replaceChildren(el("p", { className: "muted", text: "Reading the transaction from chain…" }));
+      try {
+        const res = await fetchJson("/api/verify?tx=" + encodeURIComponent(tx));
+        const d = res.data && typeof res.data === "object" ? res.data : null;
+        if (!res.ok || !d) {
+          box.replaceChildren(el("p", { className: "bad", text: extractError(res, "Could not verify that hash.") }));
+          return;
+        }
+        const rows = [];
+        rows.push(el("p", { className: d.status === 1 ? "ok" : "bad",
+          text: d.status === 1 ? "Mined successfully on chain " + d.chainId + " · block " + d.blockNumber : "Mined but reverted (status 0) · block " + d.blockNumber }));
+        const kv = el("div", { className: "verify-kv" });
+        const add = (k, v) => { kv.append(el("span", { text: k }), el("div", null, v)); };
+        add("Transaction", explorerNode(lastState ? lastState.explorer : "", "tx", d.txHash));
+        add("From", el("span", { className: "mono", text: d.from }));
+        add("To (tab)", el("span", { className: "mono", text: d.to }) );
+        add("Gas used", el("span", { className: "mono", text: String(d.gasUsed) }));
+        add("This tab", el("span", { className: d.isThisTab ? "ok" : "bad", text: d.isThisTab ? "yes — the transaction targets " + d.tab : "no" }));
+        rows.push(kv);
+        if (d.charges && d.charges.length) {
+          for (const c of d.charges) {
+            rows.push(el("div", { className: "verify-kv" },
+              el("span", { text: "Charged" }), el("div", { text: "session " + c.sessionId + " paid " + formatUsd(Number(c.amount)) + " to " + c.payee }),
+              el("span", { text: "Order" }), el("div", { className: "mono", text: c.orderId }),
+              el("span", { text: "Signer key" }), el("div", { className: "mono", text: c.signer }),
+              el("span", { text: "Memo" }), el("div", { className: "mono", text: c.memo })
+            ));
+          }
+        } else {
+          rows.push(el("p", { className: "muted", text: "No Charged event in this transaction (a create, deposit, session or revoke transaction)." }));
+        }
+        box.replaceChildren(...rows);
+      } finally { btn.disabled = false; }
+    });
+
     $("btn-withdraw").addEventListener("click", () => {
       const available = lastState ? num(lastState.balance) : 0;
       if (available <= 0) {

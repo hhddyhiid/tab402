@@ -167,7 +167,7 @@ class SDKTest(unittest.TestCase):
 
 def _client(**kwargs) -> Tab402Client:
     return Tab402Client(SESSION_KEY, TAB, session_id=SESSION_ID, network=kwargs.pop("network", None),
-                        max_price=kwargs.pop("max_price", PRICE), chain_id=CHAIN_ID, **kwargs)
+                        max_price=kwargs.pop("max_price", PRICE), chain_id=CHAIN_ID, preflight=False, **kwargs)
 
 
 class PaymentFlowTest(SDKTest):
@@ -198,7 +198,7 @@ class PaymentFlowTest(SDKTest):
 
     def test_local_ceiling_refuses_before_signing(self):
         client = Tab402Client(SESSION_KEY, TAB, session_id=SESSION_ID, network=self.base,
-                              max_price=100_000, chain_id=CHAIN_ID)
+                              max_price=100_000, chain_id=CHAIN_ID, preflight=False)
         with self.assertRaises(PaymentRequired):
             client.pay("/api/v1/market-signal")
         self.assertEqual(self.merchant.attempts, [])
@@ -252,13 +252,48 @@ class PaymentFlowTest(SDKTest):
         self.assertIsNone(client.try_fetch("/api/v1/market-signal"))
 
 
+class PreflightTest(unittest.TestCase):
+    """A charge the contract would refuse must never be signed."""
+
+    def test_preview_refusal_stops_before_signing(self):
+        import types
+
+        client = Tab402Client(SESSION_KEY, TAB, session_id=SESSION_ID, network="http://127.0.0.1:1",
+                              max_price=PRICE, chain_id=CHAIN_ID)
+        client._tab = types.SimpleNamespace()
+        orig = tab402.preview
+        tab402.preview = lambda _tab, sid, payee, amount: (4, 7)
+        self.addCleanup(setattr, tab402, "preview", orig)
+        with self.assertRaises(PaymentRequired) as ctx:
+            client._sign({
+                "tab": TAB, "chainId": CHAIN_ID, "payTo": PAYEE, "maxAmountRequired": str(PRICE),
+                "orderId": "0x" + "12" * 32, "expiresIn": 240,
+            }, "/api/v1/market-signal")
+        self.assertIn("session 7", str(ctx.exception))
+
+    def test_a_clean_preview_signs(self):
+        import types
+
+        client = Tab402Client(SESSION_KEY, TAB, session_id=SESSION_ID, network="http://127.0.0.1:1",
+                              max_price=PRICE, chain_id=CHAIN_ID)
+        client._tab = types.SimpleNamespace()
+        orig = tab402.preview
+        tab402.preview = lambda _tab, sid, payee, amount: (0, 0)
+        self.addCleanup(setattr, tab402, "preview", orig)
+        header = client._sign({
+            "tab": TAB, "chainId": CHAIN_ID, "payTo": PAYEE, "maxAmountRequired": str(PRICE),
+            "orderId": "0x" + "12" * 32, "expiresIn": 240,
+        }, "/api/v1/market-signal")
+        self.assertTrue(header)
+
+
 class DiscoveryTest(unittest.TestCase):
     """`discover_session` must never hand back a revoked session for a key that has a live one."""
 
     def _client(self, sessions: dict[int, dict], live: dict[int, bool]):
         import types
 
-        client = Tab402Client(SESSION_KEY, TAB, chain_id=CHAIN_ID, max_price=PRICE)
+        client = Tab402Client(SESSION_KEY, TAB, chain_id=CHAIN_ID, max_price=PRICE, preflight=False)
         tab = types.SimpleNamespace()
         client._tab = tab
         client._w3 = types.SimpleNamespace(eth=types.SimpleNamespace(chain_id=CHAIN_ID))

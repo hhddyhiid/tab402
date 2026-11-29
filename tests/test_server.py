@@ -349,5 +349,26 @@ class PaymentRequestTest(unittest.TestCase):
         self.assertEqual(body["error"], "expired quote")
 
 
+class VerifyReceiptTest(unittest.TestCase):
+    """`/api/verify` is what a judge uses to check a hash without trusting the merchant."""
+
+    def test_rejects_a_malformed_hash_before_any_rpc(self):
+        with self.assertRaises(ValueError):
+            merchant.verify_receipt("0xnothex")
+        with self.assertRaises(ValueError):
+            merchant.verify_receipt("0x" + "ab" * 31)
+
+    def test_the_hash_must_be_a_full_transaction_hash(self):
+        good = "0x" + "cd" * 32
+        merchant.CHAIN = None  # the shape check runs before anything touches the chain
+        try:
+            with self.assertRaises(AssertionError):
+                merchant.verify_receipt(good)
+        finally:
+            merchant.CHAIN = SimpleNamespace(
+                w3=SimpleNamespace(eth=SimpleNamespace(chain_id=44005)), invalidate=lambda: None
+            )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

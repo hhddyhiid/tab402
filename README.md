@@ -102,6 +102,14 @@ refused it, and every purchase animates through the five stages of the payment:
 
 ![Payment flow](evidence/ui-payment-flow.png)
 
+### Verify it without trusting the merchant
+
+<https://tab402.amerb.com/api/verify?tx=0x742d99dc749a25695225da855054f97068fdc68dced8aefa6be63ea2085e7085>
+re-reads that transaction from chain 44005 and decodes its `Charged` event — chain, block, status,
+`from`/`to`, gas, the paying session, the amount, the order id and the signer key. The dashboard has
+the same box above the receipt table, so a judge can paste any hash they saw in this README, in the
+video, or on the explorer and get the raw chain answer instead of our word for it.
+
 ## 2. Why this exists
 
 An agent that can call an API also needs to pay for it. Today that means either (a) giving the
@@ -317,7 +325,7 @@ receipts table.
 ```
 56 tests passed (unit, boundary, permission, failure-rollback, audit regressions, fuzz with 256 runs each)
  3 tests passed (fork of live Aevum: real tUSD8, real EntryPoint, real chain id)
-20 tests passed (merchant server: quote binding, replay, pending-tx revert release, ERC-1271, HTTP)
+22 tests passed (merchant server: quote binding, replay, pending-tx revert release, ERC-1271, HTTP, verifier)
 13 tests passed (Python SDK: signing, strict terms, live-session discovery)
 ```
 
@@ -344,7 +352,7 @@ See [`TEST_REPORT.md`](TEST_REPORT.md).
 | 2. Demo and verifiable on-chain activity | 14 real transactions in the main run, 5 `Charged` receipts, plus 3 **mined refusals** in the adversarial run (§1b), all with explorer links; `evidence/` holds the machine-readable runs |
 | 3. Documentation | this README, `docs/ARCHITECTURE.md` (sequence + state machine + failure table), `docs/AUDIT_REPORT.md`, `docs/COMPETITIVE_REVIEW.md`, `docs/DEMO_SCRIPT.md`, `docs/SUBMISSION.md`, the env-var table in §5 and `ops/verify_create2.py` (source ↔ deployment check) |
 | 4. Innovation | spending *mandates* with hierarchical delegation (agent sub-contracts part of its budget) instead of a plain checkout template |
-| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, agentic payment primitive, 59 contract tests plus 33 off-chain tests (merchant server + Python SDK), merchant relayer so the agent needs no gas |
+| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, agentic payment primitive, 59 contract tests plus 35 off-chain tests (merchant server + Python SDK), merchant relayer so the agent needs no gas |
 | 6. Real-world utility | metered API billing for agents: the buyer is a program, the seller is an API, the risk is a leaked key — exactly the product shape QDay is building for. Economics: the merchant keeps 97% and a facilitator earns 3% for relaying, so a $0.25 call costs ~$0.0077 instead of a card's $0.30 fixed fee; a Python SDK turns any HTTP endpoint into a paid one in three lines (§8) |
 | 7. Safety and controls | caps, expiry, allowlist, instant revocation, least privilege, audit events, no lock-up, documented limits |
 

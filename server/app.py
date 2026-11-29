@@ -23,6 +23,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import sys
 import threading
@@ -477,6 +478,52 @@ def _build_state() -> dict:
     }
 
 
+TX_RE = re.compile(r"^0x[0-9a-fA-F]{64}$")
+
+
+def verify_receipt(tx_hash: str) -> dict:
+    """Re-read one transaction from the chain — the check a judge can run without trusting us.
+
+    Returns the receipt as the node reports it plus every `Charged` event it carries, decoded from
+    the tab's own ABI. Nothing here comes from the merchant's cache or database.
+    """
+    if not TX_RE.match(tx_hash.strip()):
+        raise ValueError("a transaction hash is 0x followed by 64 hex characters")
+    assert CHAIN is not None
+    tx_hash = tx_hash.strip().lower()
+    rc = CHAIN.w3.eth.get_transaction_receipt(tx_hash)
+    charges = []
+    for ev in CHAIN.tab.events.Charged().process_receipt(rc):
+        a = dict(ev["args"])
+        charges.append({
+            "sessionId": int(a["sessionId"]),
+            "payee": a["payee"],
+            "amount": str(a["amount"]),
+            "asset": "tUSD8",
+            "assetAddress": tab402.TUSD8,
+            "signer": a["signer"],
+            "orderId": "0x" + a["orderId"].hex(),
+            "memo": "0x" + a["memo"].hex(),
+            "windowSpent": str(a["windowSpent"]),
+            "totalSpent": str(a["totalSpent"]),
+        })
+    return {
+        "chainId": CHAIN.w3.eth.chain_id,
+        "network": NETWORK,
+        "txHash": tx_hash,
+        "explorer": tab402.explorer_tx(tx_hash) if CHAIN.w3.eth.chain_id == tab402.AEVUM_CHAIN_ID else "",
+        "blockNumber": int(rc["blockNumber"]),
+        "status": int(rc["status"]),
+        "from": rc["from"],
+        "to": rc["to"],
+        "gasUsed": int(rc["gasUsed"]),
+        "tab": TAB_ADDRESS,
+        "isThisTab": str(rc["to"]).lower() == TAB_ADDRESS.lower(),
+        "charges": charges,
+        "verifiedAt": int(time.time()),
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "Tab402/1.0"
     # a client that opens a connection and sends nothing, or half a request, is dropped
@@ -540,6 +587,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, snap)
             except Exception as exc:  # a broken read should not look like a payment problem
                 return self._json(503, {"error": "state unavailable", "detail": str(exc)})
+        if path == "/api/verify":
+            tx = (parse_qs(parsed.query).get("tx") or [""])[0]
+            try:
+                return self._json(200, verify_receipt(tx))
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)})
+            except Exception as exc:
+                return self._json(404, {"error": "no receipt for that hash on this chain", "detail": _short(exc)})
         if path == "/demo/buy":
             return self._demo_buy(parse_qs(parsed.query))
         if path in RESOURCES:
