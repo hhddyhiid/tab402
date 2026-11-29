@@ -65,6 +65,15 @@ reached the chain:
 14 transactions in total, 5 of them `Charged` receipts. Full machine-readable evidence: [`evidence/testnet-run.json`](evidence/testnet-run.json) ·
 readable log: [`evidence/ONCHAIN_RUN.md`](evidence/ONCHAIN_RUN.md).
 
+### The dashboard
+
+![Tab402 dashboard](evidence/ui-dashboard.png)
+
+Sessions show what is *left*, a revoked session names the session in its chain that refused it, and
+every purchase animates through the five stages of the payment:
+
+![Payment flow](evidence/ui-payment-flow.png)
+
 ## 2. Why this exists
 
 An agent that can call an API also needs to pay for it. Today that means either (a) giving the
