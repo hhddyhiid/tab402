@@ -4,7 +4,7 @@ Generated 2026-11-29 from `forge test` (solc 0.8.24, `evm_version = shanghai`, o
 
 **78 tests passed, 0 failed** — 75 unit, boundary, permission, audit-regression, v2 (fee / registry /
 adapter) and fuzz tests, plus 3 integration tests that fork the live QDay Aevum testnet state (chain
-44005). Off-chain, `tests/test_server.py` adds 46 and `sdk/test_client.py` adds 21, for **145 tests**
+44005). Off-chain, `tests/test_server.py` adds 47 and `sdk/test_client.py` adds 21, for **146 tests**
 in total.
 
 ## Unit, boundary, audit-regression and fuzz suite — `contracts/test/SpendTab.t.sol`
@@ -153,7 +153,7 @@ Neither needs a chain or a network beyond localhost.
 | `sdk/test_client.py` | 20 | the client signs exactly what the merchant verifies (tab, chain, payee, amount, order id, memo); a missing tab, a foreign tab or another chain is refused before signing; the price ceiling refuses; `discover_session` picks the newest **live** session and refuses a dead one; header lookup is case-insensitive; `quote()` reports the split |
 
 ```bash
-python3 tests/test_server.py     # 46 passed
+python3 tests/test_server.py     # 47 passed
 python3 sdk/test_client.py       # 20 passed
 ```
 

@@ -458,6 +458,26 @@ class PaymentRequestTest(unittest.TestCase):
         code, _, body = self._get(refetch=self._proof(order, key="0x" + "77" * 32))
         self.assertEqual(code, 403)
 
+    def test_recovery_rebuilds_a_body_whose_answer_was_lost(self):
+        """The charge landed but the merchant cached nothing: the chain itself says it was paid."""
+        order = merchant.QUOTES.issue(RESOURCE, PRICE, ttl=240)
+        self.assertTrue(merchant.QUOTES.claim(order, RESOURCE, PRICE, session_id=SESSION_ID)[0])
+        original = merchant.CHAIN
+        merchant.CHAIN = SimpleNamespace(
+            w3=original.w3, lock=threading.Lock(), balance=lambda: 1_000_000,
+            invalidate=lambda: None,
+            tab=SimpleNamespace(functions=SimpleNamespace(receiptOf=lambda sid, oid: SimpleNamespace(
+                call=lambda: (PAYEE, SESSION_ADDRESS, PRICE, 7_500, 1_795_944_000)))),
+        )
+        try:
+            code, headers, body = self._get(refetch=self._proof(order))
+        finally:
+            merchant.CHAIN = original
+        self.assertEqual(code, 200)
+        self.assertEqual(body["receipt"]["recovered"], "rebuilt from receiptOf after a lost response")
+        self.assertEqual(body["receipt"]["merchantAmount"], str(PRICE - 7_500))
+        self.assertIn("X-PAYMENT-RESPONSE", headers)
+
     def test_recovery_of_an_unsettled_order_is_refused(self):
         order = merchant.QUOTES.issue(RESOURCE, PRICE, ttl=240)
         code, _, body = self._get(refetch=self._proof(order))

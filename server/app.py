@@ -297,7 +297,7 @@ class Quotes:
                 return False, "quote expired, ask for a fresh 402"
             return True, ""
 
-    def claim(self, order_id: str, resource: str, price: int) -> tuple[bool, str]:
+    def claim(self, order_id: str, resource: str, price: int, session_id: int | None = None) -> tuple[bool, str]:
         """Reserve a quote for settlement. Returns (ok, reason)."""
         now = int(time.time())
         with self._lock:
@@ -314,6 +314,8 @@ class Quotes:
                 self._quotes.pop(order_id, None)
                 return False, "quote expired, ask for a fresh 402"
             q["used"] = True
+            if session_id is not None:
+                q["sessionId"] = int(session_id)  # who is paying: the only key that may read the body
             self._save()
             return True, ""
 
@@ -351,6 +353,12 @@ class Quotes:
                 # a settled payment must still be answerable after the quote TTL
                 q["expiresAt"] = max(q["expiresAt"], int(time.time()) + RECONCILE_TTL)
                 self._save()
+
+    def entry(self, order_id: str) -> dict | None:
+        """The stored record for an order (resource, price, who paid, whether it was claimed)."""
+        with self._lock:
+            q = self._quotes.get(order_id)
+            return dict(q) if q else None
 
     def recall_any(self, order_id: str, resource: str) -> dict | None:
         """A settled result for this order and resource, with no signature check.
@@ -1305,7 +1313,7 @@ class Handler(BaseHTTPRequestHandler):
 
         # 3b. Reserve the quote before touching the chain; release it again if settlement fails
         #     for a reason that is not the payment's fault.
-        claimed, why = QUOTES.claim(order_hex, path, price)
+        claimed, why = QUOTES.claim(order_hex, path, price, session_id=session_id)
         if not claimed:
             return refuse("quote not usable", why)
 
@@ -1399,43 +1407,90 @@ class Handler(BaseHTTPRequestHandler):
 
         This is the "my response was lost" path: the buyer's agent knows the order id it paid for,
         signs a fresh `Refetch` proof, and gets the same body back without paying again. The public
-        `charge` signature is never enough on its own.
+        `charge` signature is never enough on its own, and only the session that paid may read it.
         """
         try:
             payload = json.loads(base64.b64decode(header))
             order_hex = str(payload["orderId"]).lower()
             session_id = int(payload["sessionId"])
+            order_id = bytes.fromhex(order_hex.removeprefix("0x"))
         except Exception:
             return self._json(400, {"error": "X-PAYMENT-REFETCH must be base64 JSON with sessionId, orderId, issuedAt, signature"})
-        result = QUOTES.recall_any(order_hex, path)
-        if result is None:
-            return self._challenge(
-                path, "no settled payment for that order id",
-                "the order must have been settled under this resource; ask for a fresh 402 to pay",
-                order_id=order_hex,
-            )
-        # The session that paid is the only one whose key may unlock this body. Taking it from the
-        # settlement record (never from the request) stops a holder of *any* session on the tab from
-        # reading someone else's purchase by quoting a public order id.
-        paid_by = result.get("sessionId")
-        if paid_by is None or int(paid_by) != session_id:
-            return self._json(403, {
-                "error": "this order was settled by another session",
-                "detail": "recover with the session that paid for it",
-            })
+        if len(order_id) != 32:
+            return self._json(400, {"error": "orderId must be 32 bytes"})
+        # 1. the caller must hold the key of the session it names
         try:
-            key = tab402.session(CHAIN.tab, int(paid_by))["key"]
+            key = tab402.session(CHAIN.tab, session_id)["key"]
         except Exception as exc:
             return self._json(503, {"error": "cannot read the session", "detail": _short(exc)})
-        if not _refetch_ok(CHAIN.w3, CHAIN.tab, header, int(paid_by), bytes.fromhex(order_hex.removeprefix("0x")), key):
+        if not _refetch_ok(CHAIN.w3, CHAIN.tab, header, session_id, order_id, key):
             return self._json(403, {
                 "error": "that proof does not convince the merchant you hold the session key",
                 "detail": "sign Refetch(sessionId, orderId, issuedAt) with the session key, within 5 minutes",
             })
-        return self._json(
-            200, result["body"],
-            {"X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(result["receipt"]).encode()).decode()},
+        # 2. …and it must be the session that paid, not merely any session on this tab
+        result = QUOTES.recall_any(order_hex, path)
+        if result is not None:
+            paid_by = result.get("sessionId")
+            if paid_by is None or int(paid_by) != session_id:
+                return self._json(403, {
+                    "error": "this order was settled by another session",
+                    "detail": "recover with the session that paid for it",
+                })
+            return self._json(
+                200, result["body"],
+                {"X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(result["receipt"]).encode()).decode()},
+            )
+        # 3. the answer may have been lost after the charge landed: the chain knows
+        rebuilt = self._rebuild_from_chain(path, order_hex, session_id)
+        if rebuilt is not None:
+            return rebuilt
+        return self._challenge(
+            path, "no settled payment for that order id",
+            "the order must have been settled under this resource; ask for a fresh 402 to pay",
+            order_id=order_hex,
         )
+
+    def _rebuild_from_chain(self, path: str, order_hex: str, session_id: int):
+        """Deliver a body the chain says was paid, even if the cached answer was lost.
+
+        Only for an order this merchant issued and claimed, by the session that claimed it, and only
+        when `receiptOf` holds a settlement for it. The body is then rebuilt from the same source the
+        first delivery used, so nothing is invented.
+        """
+        entry = QUOTES.entry(order_hex)
+        if not entry or entry.get("resource") != path or not entry.get("used"):
+            return None
+        if entry.get("sessionId") is None or int(entry["sessionId"]) != int(session_id):
+            return None
+        order_id = bytes.fromhex(order_hex.removeprefix("0x"))
+        try:
+            r = CHAIN.tab.functions.receiptOf(int(session_id), order_id).call()
+            amount, fee = int(r[2]), int(r[3])
+        except Exception:
+            return None
+        if amount <= 0:
+            return None  # no stored receipt: nothing was settled under this order
+        receipt = {
+            "scheme": "tab402-exact",
+            "network": NETWORK,
+            "sessionId": int(session_id),
+            "payee": r[0],
+            "amount": str(amount),
+            "fee": str(fee),
+            "merchantAmount": str(amount - fee),
+            "orderId": order_hex,
+            "settledAt": int(r[4]),
+            "recovered": "rebuilt from receiptOf after a lost response",
+        }
+        body = {
+            "resource": path,
+            "data": dataset(path, session_id),
+            "paid": {"amount": str(amount), "asset": "tUSD8", "txHash": None},
+            "receipt": receipt,
+        }
+        QUOTES.remember(order_hex, body, receipt, "", session_id=session_id)
+        self._json(200, body, {"X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(receipt).encode()).decode()})
 
     def _receipt_or_none(self, tx_hash: str) -> dict | None:
         try:
