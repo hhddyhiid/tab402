@@ -1,0 +1,18 @@
+{
+  "tx": "0x30e8c533cb6d017e3b8a17b549d6607c903f42b936238b9a62107d6fd27c05cb",
+  "orderId": "0x89fdebeb5f879eb0c347ba983019590ff77b96be832fd32cadc64ac94cba1dff",
+  "amount": "250000",
+  "sessionId": 10,
+  "window": [
+    "1.75",
+    "1.5",
+    "1.5"
+  ],
+  "lifetime": [
+    "3.1",
+    "2.85",
+    "2.85"
+  ],
+  "recovered_twice_without_charge": true,
+  "explorer": "https://explorer-test.qday.info/tx/0x30e8c533cb6d017e3b8a17b549d6607c903f42b936238b9a62107d6fd27c05cb"
+}
