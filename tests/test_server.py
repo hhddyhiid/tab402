@@ -20,6 +20,7 @@ import base64
 import json
 import os
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -32,6 +33,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 os.environ.setdefault("TAB_ADDRESS", "0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5")
+# the quote store writes to disk by design: keep test runs out of the repository
+os.environ.setdefault("TAB402_STATE_DIR", tempfile.mkdtemp(prefix="tab402-test-state-"))
 os.environ.setdefault("MERCHANT_KEY", "0x" + "22" * 32)
 os.environ.setdefault("DEMO_MODE", "0")
 
@@ -45,6 +48,8 @@ RESOURCE = "/api/v1/market-signal"
 PRICE = merchant.RESOURCES[RESOURCE]["price"]
 SESSION_ID = 7
 SESSION_KEY = "0x" + "33" * 32
+TAB = merchant.TAB_ADDRESS
+CHAIN_ID = 44005
 SESSION_ADDRESS = Account.from_key(SESSION_KEY).address
 PAYEE = merchant.MERCHANT_ADDRESS
 
@@ -105,7 +110,9 @@ def _fake_tab(fee: int = 0, amount: int = PRICE, payee: str = PAYEE) -> SimpleNa
 
 class QuotesTest(unittest.TestCase):
     def setUp(self):
-        self.q = merchant.Quotes()
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.q = merchant.Quotes(Path(self._tmp.name) / "quotes.json")
 
     def test_unknown_order_id(self):
         ok, why = self.q.check("0x" + "ab" * 32, RESOURCE, PRICE)
@@ -128,6 +135,25 @@ class QuotesTest(unittest.TestCase):
         # a released quote is claimable again and must not look like a broadcast any more
         self.assertIsNone(self.q.pending_tx(oid))
         self.assertTrue(self.q.claim(oid, RESOURCE, PRICE)[0])
+
+    def test_a_settled_order_survives_a_restart(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "quotes.json"
+            first = merchant.Quotes(path)
+            order = first.issue(RESOURCE, PRICE, ttl=240)
+            self.assertTrue(first.claim(order, RESOURCE, PRICE)[0])
+            first.remember(order, {"data": {"mid": 1}}, {"txHash": "0x" + "12" * 32}, "0xsig")
+            again = merchant.Quotes(path)
+            self.assertEqual(again.check(order, RESOURCE, PRICE)[1], "order id already settled")
+            self.assertEqual(again.recall(order, RESOURCE, "0xsig")["body"], {"data": {"mid": 1}})
+
+    def test_an_unused_quote_is_not_persisted(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "quotes.json"
+            first = merchant.Quotes(path)
+            order = first.issue(RESOURCE, PRICE, ttl=240)
+            again = merchant.Quotes(path)
+            self.assertEqual(again.check(order, RESOURCE, PRICE)[1], "order id was not issued by this merchant")
 
     def test_settled_answer_requires_the_paying_signature(self):
         oid = self.q.issue(RESOURCE, PRICE, ttl=240)
@@ -325,10 +351,12 @@ class PaymentRequestTest(unittest.TestCase):
         cls.httpd.shutdown()
         cls.httpd.server_close()
 
-    def _get(self, payment: str | None = None) -> tuple[int, dict, dict]:
+    def _get(self, payment: str | None = None, refetch: str | None = None) -> tuple[int, dict, dict]:
         req = urllib.request.Request(self.base + RESOURCE)
         if payment:
             req.add_header("X-PAYMENT", payment)
+        if refetch:
+            req.add_header("X-PAYMENT-REFETCH", refetch)
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
                 return resp.status, dict(resp.headers), json.loads(resp.read() or b"{}")
@@ -366,15 +394,53 @@ class PaymentRequestTest(unittest.TestCase):
         self.assertEqual(body["error"], "bad session id")
         self.assertEqual(self.reads, [])
 
+    def _proof(self, order: str, issued_at: int | None = None, key: str = SESSION_KEY) -> str:
+        proof = tab402.sign_refetch(
+            key, TAB, CHAIN_ID, SESSION_ID, bytes.fromhex(order.removeprefix("0x")),
+            issued_at if issued_at is not None else int(time.time()),
+        )
+        return base64.b64encode(json.dumps(proof).encode()).decode()
+
+    def _settle(self, order: str, signature: str) -> None:
+        merchant.QUOTES.claim(order, RESOURCE, PRICE)
+        merchant.QUOTES.remember(order, {"data": {"mid": 9}}, {"txHash": "0x" + "12" * 32}, signature)
+
     def test_settled_retry_inside_the_deadline_margin_still_delivers(self):
         order = merchant.QUOTES.issue(RESOURCE, PRICE, ttl=240)
         deadline = int(time.time()) + 5  # below MIN_DEADLINE: only a *new* payment would be refused
         signature = _sign(order, deadline)
-        merchant.QUOTES.claim(order, RESOURCE, PRICE)
-        merchant.QUOTES.remember(order, {"data": {"mid": 9}}, {"txHash": "0x" + "12" * 32}, signature)
-        code, _, body = self._get(_payment(signature, order, deadline=deadline))
+        self._settle(order, signature)
+        code, _, body = self._get(_payment(signature, order, deadline=deadline), refetch=self._proof(order))
         self.assertEqual(code, 200)
         self.assertEqual(body["data"], {"mid": 9})
+
+    def test_paid_body_needs_a_fresh_signature_to_be_downloaded_again(self):
+        """The `charge` signature is public chain data: it alone must not unlock the paid body."""
+        order = merchant.QUOTES.issue(RESOURCE, PRICE, ttl=240)
+        deadline = int(time.time()) + 120
+        signature = _sign(order, deadline)
+        self._settle(order, signature)
+        code, _, body = self._get(_payment(signature, order, deadline=deadline))
+        self.assertEqual(code, 402)
+        self.assertIn("X-PAYMENT-REFETCH", body["detail"])
+
+    def test_a_stale_refetch_signature_is_refused(self):
+        order = merchant.QUOTES.issue(RESOURCE, PRICE, ttl=240)
+        deadline = int(time.time()) + 120
+        signature = _sign(order, deadline)
+        self._settle(order, signature)
+        proof = self._proof(order, issued_at=int(time.time()) - 1200)
+        code, _, body = self._get(_payment(signature, order, deadline=deadline), refetch=proof)
+        self.assertEqual(code, 402)
+
+    def test_someone_elses_refetch_signature_is_refused(self):
+        order = merchant.QUOTES.issue(RESOURCE, PRICE, ttl=240)
+        deadline = int(time.time()) + 120
+        signature = _sign(order, deadline)
+        self._settle(order, signature)
+        proof = self._proof(order, key="0x" + "77" * 32)
+        code, _, body = self._get(_payment(signature, order, deadline=deadline), refetch=proof)
+        self.assertEqual(code, 402)
 
     def test_mangled_signature_cannot_read_the_paid_body(self):
         order = merchant.QUOTES.issue(RESOURCE, PRICE, ttl=240)
@@ -496,22 +562,23 @@ class VerifyLogFilterTest(unittest.TestCase):
     """`/api/verify` must only report `Charged` events this tab actually emitted."""
 
     class _Events:
-        def __init__(self, rows):
+        def __init__(self, rows, fees=None):
             self.rows = rows
+            self.fees = fees or []
 
         def Charged(self):
             return SimpleNamespace(process_receipt=lambda rc: self.rows)
 
         def FeePaid(self):
-            return SimpleNamespace(process_receipt=lambda rc: [])
+            return SimpleNamespace(process_receipt=lambda rc: self.fees)
 
-    def _chain(self, rows):
+    def _chain(self, rows, fees=None):
         return SimpleNamespace(
             w3=SimpleNamespace(eth=SimpleNamespace(chain_id=44005, get_transaction_receipt=lambda h: {
                 "blockNumber": 11, "status": 1, "from": "0x" + "11" * 20, "to": merchant.TAB_ADDRESS,
                 "gasUsed": 130000, "logs": [],
             })),
-            tab=SimpleNamespace(events=self._Events(rows), functions=_fake_tab().functions),
+            tab=SimpleNamespace(events=self._Events(rows, fees), functions=_fake_tab().functions),
             invalidate=lambda: None,
         )
 
@@ -528,6 +595,29 @@ class VerifyLogFilterTest(unittest.TestCase):
             out = merchant.verify_receipt("0x" + "ab" * 32)
             self.assertEqual(len(out["charges"]), 1)
             self.assertEqual(out["charges"][0]["emittedBy"].lower(), merchant.TAB_ADDRESS.lower())
+        finally:
+            merchant.CHAIN = original
+
+    def _fee_row(self, session_id, payee, fee, merchant_amount):
+        return {"address": merchant.TAB_ADDRESS, "args": {
+            "sessionId": session_id, "payee": payee, "merchantAmount": merchant_amount,
+            "facilitator": "0x" + "55" * 20, "fee": fee,
+        }}
+
+    def test_two_charges_in_one_transaction_each_get_their_own_fee(self):
+        original = merchant.CHAIN
+        charge_a = self._row(merchant.TAB_ADDRESS, amount=250_000)
+        charge_b = self._row(merchant.TAB_ADDRESS, amount=100_000)
+        charge_b["args"] = {**charge_b["args"], "orderId": b"\x33" * 32, "payee": "0x" + "66" * 20}
+        fees = [
+            self._fee_row(7, PAYEE, 7_500, 242_500),
+            self._fee_row(7, "0x" + "66" * 20, 3_000, 97_000),
+        ]
+        merchant.CHAIN = self._chain([charge_a, charge_b], fees)
+        try:
+            out = merchant.verify_receipt("0x" + "ab" * 32)
+            self.assertEqual(len(out["charges"]), 2)
+            self.assertEqual([c["fee"] for c in out["charges"]], ["7500", "3000"])
         finally:
             merchant.CHAIN = original
 

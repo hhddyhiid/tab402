@@ -120,6 +120,7 @@ tests assert agrees with `charge` for every failure mode), the second pass only 
 | Lifetime budget exhausted | `TotalCapExceeded(id, amount, cap)` | 402 | "session 1: lifetime budget exhausted" |
 | Session expired / revoked | `SessionExpired` / `SessionInactive` | 402 | "session 1: session revoked (inactive)" |
 | Payee not in the payee registry | `PayeeNotRegistered(payee)` | 402 | "session 1: payee is not a registered agent in the payee registry" |
+| A settled order is re-requested without a fresh signature | — | 402 | "payment already settled — re-download needs a fresh signature (X-PAYMENT-REFETCH)" |
 | Tab balance below the amount | `InsufficientBalance` | 402 | "settlement failed" + the revert reason |
 | Transaction reverted during settlement | — | 402 | the tx hash for inspection |
 

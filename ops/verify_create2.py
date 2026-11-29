@@ -27,10 +27,17 @@ from eth_utils import keccak  # noqa: E402
 from lib import tab402  # noqa: E402
 
 STATE = ROOT / "secrets" / "testnet-state.json"
+# Without the local state file the script checks the *published* v2 deployment from the README,
+# and says so, instead of silently falling back to an older build.
 _state = json.loads(STATE.read_text()) if STATE.exists() else {}
-FACTORY = _state.get("factory", "0x5dD71BbaFeB36CF99D221303D8509C75735081aC")
-OWNER = _state.get("owner", "0xA903d243889f868D39b8C57dE309355F95ee9F11")
-EXPECTED_TAB = _state.get("tab", "0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5")
+PUBLISHED = {
+    "factory": "0xecC6c2Bfcc589F8F8Dc2dcF1BDE90e796845f446",
+    "owner": "0xA903d243889f868D39b8C57dE309355F95ee9F11",
+    "tab": "0x64b6549d64De6B51CC75948932135f9C4203E4AD",
+}
+FACTORY = _state.get("factory", PUBLISHED["factory"])
+OWNER = _state.get("owner", PUBLISHED["owner"])
+EXPECTED_TAB = _state.get("tab", PUBLISHED["tab"])
 
 
 def create2(factory: str, salt: bytes, init_code_hash: bytes) -> str:
@@ -48,6 +55,7 @@ def main() -> int:
     init_code = creation + abi_encode(["address", "address"], [token, owner])
     salt = keccak(b"tab402.spendtab.v1" + bytes.fromhex(OWNER[2:]))
     computed = create2(FACTORY, salt, keccak(init_code))
+    print("source:", str(STATE.relative_to(ROOT)) if STATE.exists() else "the published README deployment")
     print("creation code hash:", "0x" + keccak(init_code).hex())
     print("computed tab:      ", computed)
     print("deployed tab:      ", EXPECTED_TAB)

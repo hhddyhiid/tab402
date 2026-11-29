@@ -37,6 +37,7 @@ client imports `lib.tab402` for the EIP-712 helpers and the checked-in ABI.
 | 3b | client signs the EIP-712 `Charge`, memo = `keccak256(resource path)` | the merchant verifies, then the contract checks again |
 | 4 | `GET /resource` + `X-PAYMENT` → `200` + `X-PAYMENT-RESPONSE` | the merchant relays, pays gas, returns the data |
 | 5 | receipt: tx hash, gross amount, the tab's fee, the merchant net, order id | `Charged` + `FeePaid` events, and `receiptOf(sessionId, orderId)` on chain |
+| 5b | every paid request also carries `X-PAYMENT-REFETCH`: `Refetch(sessionId, orderId, issuedAt)` signed by the session key, so a retry after a lost response can re-download the body while the public charge signature alone cannot | the merchant, which refuses the body without it |
 
 ## API
 

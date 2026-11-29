@@ -62,6 +62,8 @@ MAX_BODY = 8 * 1024
 MAX_PAYMENT_HEADER = 16 * 1024  # a post-quantum signature is ~3.3 KB before base64
 MAX_DETAIL = 300
 MIN_DEADLINE = 30  # a quote that would settle with less than this left is not worth a tx
+# A re-download of a paid body needs a fresh signature from the session key; it lives this long.
+REFETCH_TTL = 300
 RECONCILE_TTL = 3600  # how long a settled/pending quote is kept for a retry
 NETWORK = os.environ.get("NETWORK_NAME", "qday-aevum-44005")
 
@@ -158,10 +160,57 @@ def _erc1271_ok(w3, tab, session_id: int, payee: str, amount: int, order_id: byt
     return len(out) >= 32 and bytes(out[:32]) == ERC1271_WORD
 
 
+def _refetch_ok(w3, tab, header: str | None, session_id: int, order_id: bytes, session_key: str) -> bool:
+    """True when the caller proves it still holds the session key for this settled order.
+
+    The `charge` signature is public chain data, so a stored body is never released on the strength
+    of it. The caller signs a short-lived `Refetch(sessionId, orderId, issuedAt)` message instead;
+    an EOA key is recovered, a contract wallet is asked through ERC-1271, exactly like a charge.
+    """
+    if not header:
+        return False
+    try:
+        payload = json.loads(base64.b64decode(header))
+        issued_at = int(payload["issuedAt"])
+        signature = str(payload["signature"])
+    except Exception:
+        return False
+    if abs(int(time.time()) - issued_at) > REFETCH_TTL:
+        return False
+    try:
+        data = tab402.refetch_typed_data(
+            TAB_ADDRESS, int(w3.eth.chain_id), int(session_id), order_id, issued_at
+        )
+    except Exception:
+        return False
+    try:
+        signer = Account.recover_message(encode_typed_data(full_message=data), signature=signature)
+        if signer and signer.lower() == session_key.lower():
+            return True
+    except Exception:
+        pass
+    # a contract session key has no EOA to recover: ask it the ERC-1271 way
+    try:
+        digest = w3.keccak(encode_typed_data(full_message=data).body)
+        raw = bytes.fromhex(signature.removeprefix("0x"))
+        selector = w3.keccak(text="isValidSignature(bytes32,bytes)")[:4]
+        data_bytes = selector + abi_encode(["bytes32", "bytes"], [digest, raw])
+        out = w3.eth.call({"to": w3.to_checksum_address(session_key), "data": data_bytes, "gas": ERC1271_GAS})
+    except Exception:
+        return False
+    return len(out) >= 32 and bytes(out[:32]) == ERC1271_WORD
+
+
 def _short(exc: Exception | str) -> str:
     """Keep RPC error text useful but bounded and single-line."""
     text = " ".join(str(exc).split())
     return text[:MAX_DETAIL]
+
+
+def _quote_store_path() -> Path:
+    """Where settled/claimed orders live across restarts (override with TAB402_STATE_DIR)."""
+    base = Path(os.environ.get("TAB402_STATE_DIR") or (Path(__file__).resolve().parent.parent / ".tab402-state"))
+    return base / "quotes.json"
 
 
 class Quotes:
@@ -174,9 +223,43 @@ class Quotes:
 
     MAX_ENTRIES = 4096
 
-    def __init__(self) -> None:
+    def __init__(self, path: Path | None = None) -> None:
         self._lock = threading.Lock()
         self._quotes: dict[str, dict] = {}
+        self._path = path if path is not None else _quote_store_path()
+        self._load()
+
+    # -- durability -----------------------------------------------------
+    # Only orders that were actually used are persisted: a quote that was merely issued is worth
+    # nothing to a restarted server (the buyer can ask for another 402), but a *claimed* or
+    # *settled* order must survive a restart, or money moved and the data would be lost.
+    def _load(self) -> None:
+        try:
+            if not self._path.exists():
+                return
+            raw = json.loads(self._path.read_text())
+            now = int(time.time())
+            for order_id, q in raw.items():
+                if not isinstance(q, dict) or q.get("expiresAt", 0) <= now:
+                    continue
+                self._quotes[order_id] = q
+        except Exception:
+            self._quotes = {}
+
+    def _save(self) -> None:
+        """Write the used/settled entries atomically. Called with `self._lock` held."""
+        try:
+            payload = {k: v for k, v in self._quotes.items() if v.get("used") or v.get("result") or v.get("tx")}
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload))
+            tmp.replace(self._path)
+            try:
+                self._path.chmod(0o600)
+            except OSError:
+                pass
+        except Exception:
+            pass  # a persistence failure must never block a payment
 
     def issue(self, resource: str, price: int, ttl: int) -> str:
         now = int(time.time())
@@ -226,6 +309,7 @@ class Quotes:
                 self._quotes.pop(order_id, None)
                 return False, "quote expired, ask for a fresh 402"
             q["used"] = True
+            self._save()
             return True, ""
 
     def note_tx(self, order_id: str, tx_hash: str) -> None:
@@ -234,6 +318,7 @@ class Quotes:
             if q is not None:
                 q["tx"] = tx_hash
                 q["expiresAt"] = max(q["expiresAt"], int(time.time()) + RECONCILE_TTL)
+                self._save()
 
     def pending_tx(self, order_id: str) -> str | None:
         with self._lock:
@@ -246,6 +331,7 @@ class Quotes:
             if q is not None:
                 q["used"] = False
                 q.pop("tx", None)  # the old broadcast is not this attempt's
+                self._save()
 
     # settled payments are kept so a retry after a lost response returns the original result
     def remember(self, order_id: str, body: dict, receipt: dict, signature: str = "") -> None:
@@ -256,6 +342,7 @@ class Quotes:
                 q.pop("tx", None)
                 # a settled payment must still be answerable after the quote TTL
                 q["expiresAt"] = max(q["expiresAt"], int(time.time()) + RECONCILE_TTL)
+                self._save()
 
     def recall(self, order_id: str, resource: str, signature: str | None = None) -> dict | None:
         """The stored answer for a retry of the *same* signed payment, or None.
@@ -771,10 +858,21 @@ def verify_receipt(tx_hash: str) -> dict:
             "merchantAmount": str(a["merchantAmount"]),
             "fee": str(a["fee"]),
             "facilitator": a["facilitator"],
+            "paired": False,
         })
-    # The tab stores a receipt per settled order: re-read it from the contract, not from a log.
+    # Pair each settled charge with *its own* FeePaid event, in log order, not with the first fee
+    # of the same session: one transaction may legitimately settle several charges.
     for c in charges:
-        c["fee"] = next((f["fee"] for f in fees if f["sessionId"] == c["sessionId"]), "0")
+        match = next(
+            (f for f in fees if not f["paired"] and f["sessionId"] == c["sessionId"] and f["payee"] == c["payee"]),
+            None,
+        )
+        if match is None:
+            match = next((f for f in fees if not f["paired"] and f["sessionId"] == c["sessionId"]), None)
+        if match is not None:
+            match["paired"] = True
+        c["fee"] = (match or {}).get("fee", "0")
+        # The tab stores a receipt per settled order: re-read it from the contract, not from a log.
         try:
             r = CHAIN.tab.functions.receiptOf(
                 c["sessionId"], bytes.fromhex(str(c["orderId"]).removeprefix("0x"))
@@ -788,6 +886,7 @@ def verify_receipt(tx_hash: str) -> dict:
             }
         except Exception as exc:
             c["receiptOnChain"] = {"error": _short(exc)}
+
     return {
         "chainId": CHAIN.w3.eth.chain_id,
         "network": NETWORK,
@@ -801,7 +900,7 @@ def verify_receipt(tx_hash: str) -> dict:
         "tab": TAB_ADDRESS,
         "isThisTab": str(rc["to"]).lower() == TAB_ADDRESS.lower(),
         "charges": charges,
-        "fees": fees,
+        "fees": [{k: v for k, v in f.items() if k != "paired"} for f in fees],
         "verifiedAt": int(time.time()),
     }
 
@@ -1102,7 +1201,20 @@ class Handler(BaseHTTPRequestHandler):
         # released (see Quotes.recall).
         settled = QUOTES.recall(order_hex, path, signature)
         if settled is not None:
-            # the same payment arriving again (lost response, client retry): same answer, no charge
+            # The same payment arriving again (lost response, client retry): same answer, no second
+            # charge. The `charge` signature is public chain data, so the body is only released
+            # together with a *fresh* signature from the session key over this order.
+            if not _refetch_ok(
+                CHAIN.w3, CHAIN.tab, self.headers.get("X-PAYMENT-REFETCH"),
+                session_id, order_id, s["key"],
+            ):
+                return self._challenge(
+                    path,
+                    "payment already settled — re-download needs a fresh signature",
+                    "add X-PAYMENT-REFETCH: base64({issuedAt, signature}) signed by the session key "
+                    "over Refetch(sessionId, orderId, issuedAt)",
+                    order_id=order_hex,
+                )
             return self._json(
                 200,
                 settled["body"],

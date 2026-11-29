@@ -70,7 +70,7 @@ window. Older ids stay on chain (revoked, exhausted or blocked) and appear under
 | **Point the tab at the payee registry** | [`0x23b81ce5…4dcb6`](https://explorer-test.qday.info/tx/0x23b81ce5053b1ebdd63b7b727a62cdbe4979c49d697c569131f5ec5316a4dcb6) |
 | Approve 3.00 tUSD8 | [`0xf47068e8…513be`](https://explorer-test.qday.info/tx/0xf47068e809e2f90bfee1b884cabd5199ad7f54c626191190059f25217a4513be) |
 | **Deposit 3.00 tUSD8 into the tab** | [`0x5f6b5aed…25144`](https://explorer-test.qday.info/tx/0x5f6b5aedcd0ce533b3b4888184d9f3ad53a08d734b51eb3fd769b48168325144) |
-| Open root session #1 for agent A (0.50 / 1.50 / 2.00, allowlisted to the merchant) | [`0x6af33759…d61a8`](https://explorer-test.qday.info/tx/0x6af337597c34b8ccee0c37622a7f735e7a3b0d3b3a06841ae8b0e1fc496d61a8) |
+| Open root session #1 for agent A (0.50 per charge / 1.50 per hour / 5.00 lifetime, allowlisted to the merchant) | [`0x6af33759…d61a8`](https://explorer-test.qday.info/tx/0x6af337597c34b8ccee0c37622a7f735e7a3b0d3b3a06841ae8b0e1fc496d61a8) |
 | Agent A delegates sub-session #2 to agent B | [`0x15731e82…3d6211`](https://explorer-test.qday.info/tx/0x15731e82c310995a8ca779c52269fc25aa3127ab780abcf2826c4124773d6211) |
 
 ### The end-to-end run
@@ -292,6 +292,8 @@ settlement time, checking and debiting **every** level. So:
 | Agent cannot pay an arbitrary address | with a registry set, `PayeeNotRegistered` is a contract-level refusal; the allowlist still applies on top of it |
 | Fee cannot be abused | capped at 500 bps in the contract, charged on the gross amount, and `facilitator` must be non-zero whenever the rate is |
 | Signature cannot be replayed | `orderUsed[sessionId][orderId]`; the merchant also issues and remembers each order id and answers an identical retry with the stored receipt instead of charging again |
+| A paid body cannot be read by a bystander | the `charge` signature is public calldata, so the merchant never unlocks a stored body on it alone: a retry must also carry `X-PAYMENT-REFETCH`, a short-lived `Refetch(sessionId, orderId, issuedAt)` signature from the session key (EOA or ERC-1271). The SDK and the agent add it automatically |
+| A payment survives a merchant restart | claimed and settled orders (with their receipts) are written to a small state file (`TAB402_STATE_DIR`, default `.tab402-state/`) so a restart after settlement can still deliver the paid data and answer a retry |
 | Signature cannot be re-targeted | payee, amount, session and deadline are all inside the EIP-712 struct |
 | Malleable signatures rejected | OpenZeppelin `ECDSA.recover` |
 | Stale quotes rejected | `deadline` (contract) and a 10-minute ceiling (merchant) |
@@ -423,14 +425,14 @@ receipts table with the per-charge split.
 ```
 75 tests passed (unit, boundary, permission, failure-rollback, audit regressions, fuzz with 256 runs each)
  3 tests passed (fork of live Aevum: real tUSD8, real EntryPoint, real chain id)
-36 tests passed (merchant server: quote binding, replay, pending-tx revert release, ERC-1271, HTTP, verifier, fee split)
+42 tests passed (merchant server: quote binding, replay + re-download proof, restart durability, pending-tx revert release, ERC-1271, HTTP, verifier, fee pairing)
 20 tests passed (Python SDK: strict terms, live-session discovery, preflight, quote split)
 ```
 
 `tests/test_server.py` and `sdk/test_client.py` need no chain and no network beyond localhost:
 
 ```bash
-python3 tests/test_server.py        # merchant: why a retry is answered, when a quote is released
+python3 tests/test_server.py        # merchant: retries, the re-download proof, restarts
 python3 sdk/test_client.py          # SDK: strict terms, discovery, what the merchant verifies
 ```
 
@@ -452,7 +454,7 @@ path. See [`TEST_REPORT.md`](TEST_REPORT.md).
 | Criterion | Where it shows |
 |---|---|
 | 1. UX and presentation | dashboard with budget bars and plain-language refusals; a receipt that states gross, fee and merchant net; a payee-registry lookup a visitor can run; the agent log shows every step of a payment |
-| 2. Demo and verifiable on-chain activity | 5 settled charges (1.25 tUSD8 gross, 0.0375 fee) plus deployment, revoke and withdraw in the main run; 4 **mined refusals** in the adversarial run; every hash links to the explorer; `/api/verify` re-reads the receipt, the `Charged` and the `FeePaid` events from chain |
+| 2. Demo and verifiable on-chain activity | 5 settled charges (1.25 tUSD8 gross, 0.0375 fee) plus deployment, revoke and withdraw in the main run; 4 **mined refusals** in the adversarial run; every hash links to the explorer; `/api/verify` re-reads the receipt, the `Charged` and the `FeePaid` events (paired per charge) from chain |
 | 3. Documentation | this README, `docs/ARCHITECTURE.md` (sequence + state machine + failure table), `docs/AUDIT_REPORT.md`, `docs/COMPETITIVE_REVIEW.md`, `docs/DEMO_SCRIPT.md`, `docs/SUBMISSION.md`, the env-var table in §5 and `ops/verify_create2.py` (source ↔ deployment check) |
 | 4. Innovation | spending *mandates* with hierarchical delegation (agent sub-contracts part of its budget), an identity-verified payee set, and a facilitator fee split inside the settlement — not a plain checkout template |
 | 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, ERC-1271, an ERC-8004 identity adapter, on-chain receipts, merchant relayer so the agent needs no gas, 78 contract tests plus 56 off-chain tests |
@@ -468,15 +470,16 @@ percentage plus a fixed fee.
 | Party | Gets | Pays |
 |---|---|---|
 | Merchant | **97%** of the charge, straight to its address in the settlement transaction | the settlement gas when it relays its own calls |
-| Facilitator | **3%** for relaying and verifying the settlement, which is what makes the agent gasless | the gas it pays to relay |
+| Facilitator | **3%** for relaying and verifying the settlement, which is what makes the agent gasless | the gas it pays to relay (on this deployment the merchant is the facilitator, so it pays that gas itself) |
 | Owner | everything unspent, withdrawable at any time | tab administration (deposit, open session) |
 
 With that split a $0.25 API call costs about $0.0077 in fees — against a card processor's
 $0.30 fixed fee, which is larger than the payment itself. This is not a plan: the live tab has
 `feeBps = 300`, the facilitator exists as its own address, `FeePaid` is emitted for every charge,
 and the collector's balance equals the sum of those events (see
-`evidence/testnet-run.json → flows.v2.fee`). A merchant can still be its own facilitator and keep
-100% net of gas, or set the fee to 0.
+`evidence/testnet-run.json → flows.v2.fee`). If the merchant is also the facilitator (as on this
+deployment) the fee is still taken but lands in its own address, so its net cost is the gas; the
+owner can also set `feeBps = 0` and settle with no fee at all.
 
 ## 9. Roadmap
 
@@ -518,6 +521,12 @@ The first submitted build was a working v1. Two gaps decided the v2 work:
    (`PayeeNotRegistered`, preview code 11), the `PayeeRegistry` deployed here, and the
    `ERC8004IdentityAdapter` that reads an ERC-8004 identity registry (`ownerOf` +
    `getAgentWallet`) without changing the tab.
+
+Then two review rounds (a clean judge pass with two models) found three more things, all fixed here:
+the paid body could be re-downloaded by anyone holding the public `charge` signature (now needs a
+fresh `X-PAYMENT-REFETCH` proof from the session key), claimed and settled orders lived only in
+memory (now persisted), and `/api/verify` paired a `FeePaid` event with the first charge of the same
+session rather than its own (now paired per charge and payee).
 
 Also in v2: `receiptOf(sessionId, orderId)` — a settled charge leaves a receipt on chain, so
 `/api/verify` can compare the event, the split and the stored receipt; `previewCharge` for a

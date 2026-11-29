@@ -25,12 +25,15 @@
   const $ = (id) => document.getElementById(id);
   const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
-  // tUSD8 has 6 decimals: show cents when there are cents, and four decimals for a 3% fee slice
+  // tUSD8 has 6 decimals. Show the value exactly as the chain holds it (trimmed), so a 3% fee and
+  // the merchant's net are never rounded into each other: 0.194 stays 0.194, 0.0075 stays 0.0075.
   const formatUsd = (v) => {
     if (!Number.isFinite(Number(v))) return "—";
     const n = Number(v) / 1e6;
-    const digits = Math.abs(n) >= 0.01 || n === 0 ? 2 : 4;
-    return n.toFixed(digits) + " tUSD8";
+    if (n === 0) return "0.00 tUSD8";
+    const fixed = n.toFixed(6).replace(/0+$/, "").replace(/\.$/, "");
+    const padded = /^\d+\.\d$/.test(fixed) ? fixed + "0" : fixed;
+    return padded + " tUSD8";
   };
   const shortHex = (v, h = 6, t = 4) => (typeof v !== "string" || !v ? "—" : (/^0x[0-9a-fA-F]{12,}$/.test(v) ? v.slice(0, h) + "…" + v.slice(-t) : v));
   const toMs = (ts) => (Number.isFinite(Number(ts)) && Number(ts) > 0 ? (Number(ts) < 1e12 ? Number(ts) * 1000 : Number(ts)) : 0);
@@ -179,7 +182,8 @@
     $("econ-collected").textContent = formatUsd(num(fee.collected));
     $("econ-collected-note").replaceChildren(
       "read from the tab's FeePaid events (", String(num(fee.charges)), " charge" + (num(fee.charges) === 1 ? "" : "s"),
-      "); it goes to the facilitator ", explorerNode(state.explorer, "address", fee.facilitator || ""), " that relays and pays the gas."
+      "); it goes to the facilitator ", explorerNode(state.explorer, "address", fee.facilitator || ""),
+      " — here the merchant itself relays the settlement and pays the gas."
     );
   }
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -224,6 +225,47 @@ def sign_charge(
     data = typed_data(tab_address, chain_id, session_id, payee, amount, order_id, deadline, memo)
     signed = Account.sign_typed_data(agent_key, full_message=data)
     return signed.signature.to_0x_hex()
+
+
+def refetch_typed_data(tab_address: str, chain_id: int, session_id: int, order_id: bytes, issued_at: int) -> dict:
+    """EIP-712 message a session key signs to prove it still holds the key for a settled order.
+
+    The signature inside a `charge` transaction is public (it is calldata), so the merchant must
+    not hand the paid body back on the strength of that signature alone: it asks for a fresh one
+    over this message instead, with a short lifetime.
+    """
+    return {
+        "types": {
+            "EIP712Domain": [
+                {"name": "name", "type": "string"},
+                {"name": "version", "type": "string"},
+                {"name": "chainId", "type": "uint256"},
+                {"name": "verifyingContract", "type": "address"},
+            ],
+            "Refetch": [
+                {"name": "sessionId", "type": "uint256"},
+                {"name": "orderId", "type": "bytes32"},
+                {"name": "issuedAt", "type": "uint256"},
+            ],
+        },
+        "primaryType": "Refetch",
+        "domain": {
+            "name": "Tab402 SpendTab",
+            "version": "1",
+            "chainId": int(chain_id),
+            "verifyingContract": Web3.to_checksum_address(tab_address),
+        },
+        "message": {"sessionId": int(session_id), "orderId": order_id, "issuedAt": int(issued_at)},
+    }
+
+
+def sign_refetch(agent_key: str, tab_address: str, chain_id: int, session_id: int, order_id: bytes,
+                 issued_at: int | None = None) -> dict:
+    """{"issuedAt": unix, "signature": 0x…} for the `X-PAYMENT-REFETCH` header."""
+    issued = int(issued_at if issued_at is not None else time.time())
+    data = refetch_typed_data(tab_address, chain_id, session_id, order_id, issued)
+    signed = Account.sign_typed_data(agent_key, full_message=data)
+    return {"issuedAt": issued, "signature": signed.signature.to_0x_hex()}
 
 
 def preview(tab: Contract, session_id: int, payee: str, amount: int) -> tuple[int, int]:

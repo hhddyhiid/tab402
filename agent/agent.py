@@ -76,16 +76,19 @@ class Agent:
         self.key = private_key
         self.session_id = int(session_id)
         self.w3 = tab402.connect(rpc)
+        self.tab_address = tab402.Web3.to_checksum_address(tab_address)
         self.tab = self.w3.eth.contract(
             address=tab402.Web3.to_checksum_address(tab_address), abi=tab402.artifact("SpendTab").abi
         )
         self.address = tab402.Account.from_key(private_key).address
 
     # ------------------------------------------------------------------
-    def _http(self, url: str, payment: str | None = None) -> tuple[int, dict, dict]:
+    def _http(self, url: str, payment: str | None = None, refetch: str | None = None) -> tuple[int, dict, dict]:
         req = urllib.request.Request(url, headers={"accept": "application/json", "user-agent": USER_AGENT})
         if payment:
             req.add_header("X-PAYMENT", payment)
+        if refetch:
+            req.add_header("X-PAYMENT-REFETCH", refetch)
         opener = urllib.request.build_opener(_NoRedirect)
         try:
             with opener.open(req, timeout=45) as resp:
@@ -201,7 +204,12 @@ class Agent:
             "signature": signature,
         }
         header = base64.b64encode(json.dumps(payload).encode()).decode()
-        status, headers, body = self._http(url, payment=header)
+        # proves this agent still holds the key, so a retry can re-download a paid body
+        proof = tab402.sign_refetch(
+            self.key, self.tab_address, int(self.w3.eth.chain_id), int(self.session_id), order_id
+        )
+        refetch = base64.b64encode(json.dumps(proof).encode()).decode()
+        status, headers, body = self._http(url, payment=header, refetch=refetch)
         steps.append(Step(5, "settle", f"GET with X-PAYMENT -> HTTP {status}"))
 
         if status != 200:

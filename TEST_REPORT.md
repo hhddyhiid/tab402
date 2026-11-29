@@ -4,7 +4,7 @@ Generated 2026-11-29 from `forge test` (solc 0.8.24, `evm_version = shanghai`, o
 
 **78 tests passed, 0 failed** — 75 unit, boundary, permission, audit-regression, v2 (fee / registry /
 adapter) and fuzz tests, plus 3 integration tests that fork the live QDay Aevum testnet state (chain
-44005). Off-chain, `tests/test_server.py` adds 36 and `sdk/test_client.py` adds 20, for **134 tests**
+44005). Off-chain, `tests/test_server.py` adds 42 and `sdk/test_client.py` adds 20, for **140 tests**
 in total.
 
 ## Unit, boundary, audit-regression and fuzz suite — `contracts/test/SpendTab.t.sol`
@@ -140,20 +140,20 @@ Neither needs a chain or a network beyond localhost.
 
 | suite | tests | what it pins |
 |---|---|---|
-| `tests/test_server.py::QuotesTest` | 5 | an order id is bound to its resource and price; issuing a new quote never evicts a live pending or settled one; a settled answer is handed back only to the exact signature that paid |
+| `tests/test_server.py::QuotesTest` | 7 | an order id is bound to its resource and price; issuing a new quote never evicts a live pending or settled one; a settled answer is handed back only to the exact signature that paid; a settled order and its body survive a merchant restart, an unused quote does not |
 | `tests/test_server.py::Erc1271Test` | 6 | the pre-check accepts only the ABI-padded 32-byte magic and is gas-bounded (matches OpenZeppelin `SignatureChecker`) |
 | `tests/test_server.py::DeliverSettledTest` | 3 | a reverted pending transaction releases its quote; a mined one without the `Charged` event keeps it reserved; a mined one with the event delivers and replays |
-| `tests/test_server.py::PaymentRequestTest` | 6 | HTTP level: an invented order id and an out-of-`uint16` session id are refused **before any RPC call**; a settled retry inside the deadline margin still delivers; a mangled signature cannot read the paid body |
+| `tests/test_server.py::PaymentRequestTest` | 9 | HTTP level: an invented order id and an out-of-`uint16` session id are refused **before any RPC call**; a settled retry inside the deadline margin still delivers **with** a fresh `X-PAYMENT-REFETCH` proof and is refused **without** one; a stale proof and another key's proof are refused; a mangled signature cannot read the paid body |
 | `tests/test_server.py::ClientIpTest` | 5 | behind nginx the limit key comes from `CF-Connecting-IP`, or the rightmost `X-Forwarded-For` entry, and a forged or malformed value falls back safely |
 | `tests/test_server.py::RateLimitTest` | 2 | the challenge window refills, and the public-buy budget is separate from it |
 | `tests/test_server.py::DemoGuardTest` | 2 | owner actions need the demo token, buying does not, and demo mode off refuses everything |
 | `tests/test_server.py::VerifyReceiptTest` | 2 | a malformed hash is refused before any RPC; a full hash reaches the chain read |
-| `tests/test_server.py::VerifyLogFilterTest` | 2 | only `Charged` events emitted by this tab are reported |
+| `tests/test_server.py::VerifyLogFilterTest` | 3 | only `Charged` events emitted by this tab are reported; two charges in one transaction each get their own `FeePaid` |
 | `tests/test_server.py::ReceiptSplitTest` | 3 | the receipt header states the split the chain applied (fee, merchant net), a tab without a fee reports none, and the stored on-chain receipt is read back |
 | `sdk/test_client.py` | 20 | the client signs exactly what the merchant verifies (tab, chain, payee, amount, order id, memo); a missing tab, a foreign tab or another chain is refused before signing; the price ceiling refuses; `discover_session` picks the newest **live** session and refuses a dead one; header lookup is case-insensitive; `quote()` reports the split |
 
 ```bash
-python3 tests/test_server.py     # 36 passed
+python3 tests/test_server.py     # 42 passed
 python3 sdk/test_client.py       # 20 passed
 ```
 

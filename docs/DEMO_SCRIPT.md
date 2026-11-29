@@ -99,8 +99,9 @@ list (agent A's own address works as the example).
   and cannot withdraw the balance; revoking the root kills the subtree in one transaction.
 * **Who is the customer, and what do you charge?** The merchant that sells API calls to agents: it
   already charges a spread per call and pays the gas. The tab takes 3% of every settlement for the
-  facilitator that relays and verifies — live on chain (`feeBps = 300`), capped at 5%, and zero when
-  the operator is its own facilitator.
+  facilitator that relays and verifies — live on chain (`feeBps = 300`), capped at 5%. It is the
+  owner's setting: `feeBps = 0` switches it off, and if the merchant is its own facilitator the fee
+  simply lands in the merchant's own address (so its net cost is the gas).
 * **What about ERC-8004?** The tab verifies payees against a registry; the adapter that reads an
   ERC-8004 identity registry (`ownerOf`, `getAgentWallet`) ships in this repo and is unit-tested
   against a spec-shaped mock. Aevum testnet has no ERC-8004 registry deployed, so the live tab points

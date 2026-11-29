@@ -294,6 +294,20 @@ class Tab402Client:
         }
         return base64.b64encode(json.dumps(payload).encode()).decode()
 
+    def _refetch(self, terms: dict) -> str | None:
+        """The X-PAYMENT-REFETCH proof for this order, signed with the session key."""
+        try:
+            order_id = bytes.fromhex(str(terms.get("orderId", "")).removeprefix("0x"))
+            if len(order_id) != 32:
+                return None
+            chain_id = int(terms.get("chainId") or (self.chain_id if self.chain_id is not None else self.w3.eth.chain_id))
+            proof = tab402.sign_refetch(
+                self.account.key.to_0x_hex(), self.tab_address, chain_id, int(self.session_id or 0), order_id
+            )
+            return base64.b64encode(json.dumps(proof).encode()).decode()
+        except Exception:
+            return None
+
     def _expected_chain(self) -> int:
         if self.chain_id is None:
             self.chain_id = int(self.w3.eth.chain_id)
@@ -321,12 +335,16 @@ class Tab402Client:
             raise PaymentRequired("merchant did not return a payee", terms)
 
     # ---------------------------------------------------------------- http
-    def _request(self, url: str, payment: str | None = None) -> tuple[int, dict, dict]:
+    def _request(self, url: str, payment: str | None = None, refetch: str | None = None) -> tuple[int, dict, dict]:
         req = urllib.request.Request(
             url, headers={"accept": "application/json", "user-agent": USER_AGENT}
         )
         if payment:
             req.add_header("X-PAYMENT", payment)
+        if refetch:
+            # proves this client still holds the session key, so a retry of a settled payment can
+            # re-download the body that its (public) charge signature alone must not unlock
+            req.add_header("X-PAYMENT-REFETCH", refetch)
         opener = urllib.request.build_opener(_NoRedirect)
         try:
             with opener.open(req, timeout=self.timeout) as resp:
@@ -360,8 +378,9 @@ class Tab402Client:
         self._check_terms(terms)
         header = self._sign(terms, path)
         self.steps.append(f"signed charge for {tab402.fmt(int(terms['maxAmountRequired']))} tUSD8")
+        refetch = self._refetch(terms)
 
-        status, headers, body = self._request(url, payment=header)
+        status, headers, body = self._request(url, payment=header, refetch=refetch)
         if status != 200:
             reason = body.get("error") or body.get("detail") or f"merchant answered {status}"
             if status == 402:

@@ -369,9 +369,24 @@ class Demo:
                     }
                 )
 
-        # 3. replay: the same signed payment is answered from the receipt store, never charged twice
+        # 3. replay: the same order id is never charged twice. Because the charge signature is
+        #    public chain data, a bare replay does NOT unlock the paid body any more; the buyer (or
+        #    its agent) proves it still holds the session key with a fresh X-PAYMENT-REFETCH.
         replay = self._manual_purchase(base, "/api/v1/market-signal", KEYS["agentA"], 1, tab_addr, rpc)
-        second, _h2, body2 = self._http(f"{base}/api/v1/market-signal", payment=replay["header"]) if replay else (None, None, {})
+        if replay:
+            bare, _h1, bare_body = self._http(f"{base}/api/v1/market-signal", payment=replay["header"])
+            proof = tab402.sign_refetch(
+                KEYS["agentA"], tab_addr, FORK_CHAIN_ID, 1,
+                bytes.fromhex(str(json.loads(base64.b64decode(replay["header"]))["orderId"]).removeprefix("0x")),
+            )
+            again, _h2, body2 = self._http(
+                f"{base}/api/v1/market-signal",
+                payment=replay["header"],
+                refetch=base64.b64encode(json.dumps(proof).encode()).decode(),
+            )
+        else:
+            bare = again = None
+            body2 = {}
         same_tx = bool(
             replay
             and replay.get("payment")
@@ -380,11 +395,13 @@ class Demo:
         )
         self.step(
             "replay of a settled payment",
-            f"first HTTP {replay['status']}, replay HTTP {second} "
+            f"first HTTP {replay['status'] if replay else '-'}; bare replay HTTP {bare} "
+            f"(body locked); with a fresh signature HTTP {again} "
             f"({'same receipt, no second charge' if same_tx else 'NO RECEIPT MATCH'})",
-            bool(replay) and replay["status"] == 200 and second == 200 and same_tx,
+            bool(replay) and replay["status"] == 200 and bare == 402 and again == 200 and same_tx,
         )
-        purchases.append({"agent": "A", "resource": "/api/v1/market-signal", "replay": True, "first": replay["status"], "second": second})
+        purchases.append({"agent": "A", "resource": "/api/v1/market-signal", "replay": True,
+                          "first": replay["status"] if replay else None, "bare": bare, "second": again})
         # 3b. the receipt store is only for the exact signature that paid: a forged copy is refused
         forged_status = None
         if replay and replay.get("header"):
@@ -462,10 +479,12 @@ class Demo:
         print(f"\nevidence written to {out.relative_to(ROOT)} and evidence/DEMO_RUN.md")
 
     # -- helpers --------------------------------------------------------
-    def _http(self, url: str, payment: str | None = None) -> tuple[int, dict, dict]:
+    def _http(self, url: str, payment: str | None = None, refetch: str | None = None) -> tuple[int, dict, dict]:
         req = urllib.request.Request(url)
         if payment:
             req.add_header("X-PAYMENT", payment)
+        if refetch:
+            req.add_header("X-PAYMENT-REFETCH", refetch)
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
                 return resp.status, dict(resp.headers), json.loads(resp.read().decode() or "{}")

@@ -378,7 +378,10 @@ class Runner:
 
         # replay: the same signed payment is answered from the receipt store, never charged twice
         replay = self._manual_purchase(base, "/api/v1/market-signal", self.keys["agentA"], 1)
-        second, _h2, body2 = self._http(f"{base}/api/v1/market-signal", payment=replay["header"]) if replay else (None, None, {})
+        second, _h2, body2 = (
+            self._http(f"{base}/api/v1/market-signal", payment=replay["header"], refetch=replay.get("refetch"))
+            if replay else (None, None, {})
+        )
         same_tx = bool(
             replay
             and replay.get("payment")
@@ -561,10 +564,12 @@ class Runner:
         return out
 
     # -- helpers --------------------------------------------------------
-    def _http(self, url: str, payment: str | None = None) -> tuple[int, dict, dict]:
+    def _http(self, url: str, payment: str | None = None, refetch: str | None = None) -> tuple[int, dict, dict]:
         req = urllib.request.Request(url)
         if payment:
             req.add_header("X-PAYMENT", payment)
+        if refetch:
+            req.add_header("X-PAYMENT-REFETCH", refetch)
         try:
             with urllib.request.urlopen(req, timeout=90) as resp:
                 return resp.status, dict(resp.headers), json.loads(resp.read().decode() or "{}")
@@ -598,10 +603,12 @@ class Runner:
             "signature": sig,
         }
         header = base64.b64encode(json.dumps(payload).encode()).decode()
-        status, headers, _body = self._http(base + resource, payment=header)
+        proof = tab402.sign_refetch(key, self.state["tab"], self.w3.eth.chain_id, session_id, order_id)
+        refetch = base64.b64encode(json.dumps(proof).encode()).decode()
+        status, headers, _body = self._http(base + resource, payment=header, refetch=refetch)
         raw = headers.get("X-PAYMENT-RESPONSE") or headers.get("x-payment-response")
         receipt = json.loads(base64.b64decode(raw)) if raw else None
-        return {"status": status, "header": header, "payment": receipt, "body": _body}
+        return {"status": status, "header": header, "refetch": refetch, "payment": receipt, "body": _body}
 
     # -- main -----------------------------------------------------------
     def run(self) -> dict:
