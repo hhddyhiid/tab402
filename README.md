@@ -87,6 +87,9 @@ killed session 4. Readable log: [`evidence/ADVERSARIAL_RUN.md`](evidence/ADVERSA
 
 ![Tab402 dashboard](evidence/ui-dashboard.png)
 
+*(Screenshots are from the audited build. The merchant tile has since been relabelled "Paid by this
+tab" and now sums this tab's `Charged` events rather than showing the merchant wallet balance.)*
+
 Sessions show what is *left*, a revoked session names the session in its chain that refused it, and
 every purchase animates through the five stages of the payment:
 
