@@ -50,10 +50,14 @@ def main() -> int:
         page.locator(".resource-card").nth(1).locator('button[data-agent="b"]').click()
         page.wait_for_selector("#stepper-receipt:not([hidden]), #stepper-error:not([hidden])")
         paid = page.locator("#stepper-receipt").is_visible()
+        import re as _re
+        receipt_text = page.locator("#stepper-receipt").inner_text() if paid else ""
+        tx = _re.search(r"(0x[0-9a-fA-F]{8})…([0-9a-fA-F]{4})", receipt_text)
         result["purchase"] = {
             "ok": paid,
             "resource": "/api/v1/sentiment",
-            "receipt": page.locator("#stepper-receipt").inner_text()[:400] if paid else "",
+            "txShort": (tx.group(0) if tx else ""),
+            "receipt": receipt_text[:400],
             "error": "" if paid else page.locator("#stepper-error").inner_text()[:400],
         }
 

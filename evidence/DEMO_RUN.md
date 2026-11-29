@@ -1,3 +1,6 @@
+_Note: this run was recorded before the report's replay label was fixed; the row marked
+"refused" for the replay is the **passing** idempotency check (first 200 / replay 200, same receipt)._
+
 # Tab402 - demo run on a fork of QDay Aevum
 
 - upstream chain: `https://rpc-test.qday.info` (Aevum Testnet, 44005) forked as `440050`

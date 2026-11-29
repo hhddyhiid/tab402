@@ -144,7 +144,7 @@ def main() -> int:
             "client = Tab402Client(private_key, tab_address)   <span class=c># finds the live session</span>\n"
             "body  = client.fetch(<span class=s>\"https://tab402.amerb.com/api/v1/market-signal\"</span>)</pre>"
         ),
-        row="<div><b>97%</b> merchant</div><div><b>3%</b> facilitator</div>"
+        row="<div>planned v2 split: <b>97%</b> merchant · <b>3%</b> facilitator</div>"
             "<div>github.com/hhddyhiid/tab402</div><div>59 contract tests · 52 off-chain tests</div>",
     ))
 

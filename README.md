@@ -25,7 +25,7 @@ Built for the **Aevum Builder Challenge #1** (QDay, stablecoin payments on Aevum
 | | |
 |---|---|
 | **Live demo** | <https://tab402.amerb.com> — dashboard + 402 merchant API on chain 44005, funded and live; anyone can press "Agent A / Agent B", the owner switches need the demo token |
-| **Demo video** (2:34, 1080p, captioned) | <https://tab402.amerb.com/demo.mp4> · [`docs/tab402-demo.mp4`](docs/tab402-demo.mp4) |
+| **Demo video** (2:41, 1080p, captioned) | <https://tab402.amerb.com/demo.mp4> · [`docs/tab402-demo.mp4`](docs/tab402-demo.mp4) |
 | **Python SDK** | `Tab402Client(private_key, tab_address, session_id=None).fetch(url)` — it finds the key's live session — [§5](#python-sdk) |
 | **Repository** | <https://github.com/hhddyhiid/tab402> |
 

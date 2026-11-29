@@ -1,1 +1,49 @@
-{"x402Version": 1, "error": "payment required", "detail": "", "accepts": [{"scheme": "tab402-exact", "network": "qday-aevum-44005", "chainId": 44005, "tab": "0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5", "asset": "0x456569838f1d43009A91ebA4263147Afd7233483", "assetSymbol": "tUSD8", "payTo": "0x9fc008E16F826Db6dA94671925C4412231277720", "maxAmountRequired": "250000", "resource": "/api/v1/market-signal", "description": "Rolling mid-price and momentum for the Aevum tUSD8 pairs.", "orderId": "0xea172428938bccc4fc3f3d33267b67682c6914a9303184e550eda404980fb4a3", "expiresIn": 240, "settlement": "merchant relays an EIP-712 Charge signed by your session key", "memo": "must equal keccak256(resource path), the signature covers it"}]}
+{
+  "httpStatus": 402,
+  "body": {
+    "x402Version": 1,
+    "error": "payment required",
+    "detail": "",
+    "accepts": [
+      {
+        "scheme": "tab402-exact",
+        "network": "qday-aevum-44005",
+        "chainId": 44005,
+        "tab": "0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5",
+        "asset": "0x456569838f1d43009A91ebA4263147Afd7233483",
+        "assetSymbol": "tUSD8",
+        "payTo": "0x9fc008E16F826Db6dA94671925C4412231277720",
+        "maxAmountRequired": "250000",
+        "resource": "/api/v1/market-signal",
+        "description": "Live tUSD8 transfer count, volume, unique senders and block cadence from chain 44005.",
+        "orderId": "0xa36661d7beeeae9abaa937d452a6a7116de54fd2c7f296b868e2eb7e6f5ea78e",
+        "expiresIn": 240,
+        "settlement": "merchant relays an EIP-712 Charge signed by your session key",
+        "memo": "must equal keccak256(resource path), the signature covers it"
+      }
+    ]
+  },
+  "xPaymentRequired": {
+    "x402Version": 1,
+    "error": "payment required",
+    "detail": "",
+    "accepts": [
+      {
+        "scheme": "tab402-exact",
+        "network": "qday-aevum-44005",
+        "chainId": 44005,
+        "tab": "0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5",
+        "asset": "0x456569838f1d43009A91ebA4263147Afd7233483",
+        "assetSymbol": "tUSD8",
+        "payTo": "0x9fc008E16F826Db6dA94671925C4412231277720",
+        "maxAmountRequired": "250000",
+        "resource": "/api/v1/market-signal",
+        "description": "Live tUSD8 transfer count, volume, unique senders and block cadence from chain 44005.",
+        "orderId": "0xa36661d7beeeae9abaa937d452a6a7116de54fd2c7f296b868e2eb7e6f5ea78e",
+        "expiresIn": 240,
+        "settlement": "merchant relays an EIP-712 Charge signed by your session key",
+        "memo": "must equal keccak256(resource path), the signature covers it"
+      }
+    ]
+  }
+}

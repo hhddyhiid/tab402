@@ -13,7 +13,7 @@ Everything the challenge asks for is in this repository and live on chain 44005.
 | Aevum blockchain integration evidence | **done on chain** | factory `0x5dD71BbaFeB36CF99D221303D8509C75735081aC`, tab `0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5`, six `Charged` settlements plus three mined refusals across the two recorded runs (README §1 and §1b) |
 | Live deployment / working demo | **live** | <https://tab402.amerb.com> — dashboard and the 402 merchant API against the funded tab; `Dockerfile` packages the same server |
 | Project documentation | done | `README.md`, `docs/ARCHITECTURE.md`, `docs/AUDIT_REPORT.md`, `docs/COMPETITIVE_REVIEW.md`, `TEST_REPORT.md`, `sdk/README.md` |
-| Video pitch and demo (required field) | **recorded** (2:34, 1080p, captioned) | <https://tab402.amerb.com/demo.mp4> (also [`docs/tab402-demo.mp4`](tab402-demo.mp4)), script in `docs/DEMO_SCRIPT.md` |
+| Video pitch and demo (required field) | **recorded** (2:41, 1080p, captioned) | <https://tab402.amerb.com/demo.mp4> (also [`docs/tab402-demo.mp4`](tab402-demo.mp4)), script in `docs/DEMO_SCRIPT.md` |
 | No malicious code | n/a | — |
 
 ## 2. Fields to paste into DoraHacks
@@ -45,7 +45,7 @@ QDay, Aevum, developer SDK
 |---|---|
 | 0:00 | Title: *give an AI agent a budget, not your wallet* |
 | 0:09 | Live dashboard on chain 44005 — balances read from the tab |
-| 0:16 | Session 11 (agent A, root) and session 12 (agent B, delegated child) with their budget bars |
+| 0:16 | The root session (agent A) and the delegated child (agent B) with their budget bars — ids are re-issued for each demo run |
 | 0:40 | Agent B buys a 0.20 tUSD8 call: 402 challenge → policy → signature → relayed settlement → receipt |
 | 1:00 | Both bars moved: B spent its budget and A's window was debited |
 | 1:10 | Agent B tries a 0.35 call against its 0.20 per-charge cap — refused, with the session named |
@@ -108,7 +108,7 @@ A judge can also pay the live demo with the SDK:
 
 ```bash
 TAB402_SESSION_KEY=<any funded session key> TAB_ADDRESS=0xEcdc7Ccb…79a5 \
-python3 sdk/tab402_client.py https://tab402.amerb.com/api/v1/sentiment --session 16 --max-price 0.25
+python3 sdk/tab402_client.py https://tab402.amerb.com/api/v1/sentiment --session 34 --max-price 0.25
 ```
 
 ## 6. Repository hygiene

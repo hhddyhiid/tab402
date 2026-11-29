@@ -32,7 +32,7 @@ per-charge cap (0.20) is deliberately below the 0.35 forecast price so the refus
 > how many charges settled."
 
 **0:16 — the tree (24 s).** Point at the session cards.
-> "Session 13 is agent A's root budget: 0.50 per charge, 3.00 per hour, 5.00 lifetime. Session 14
+> "The root session is agent A's budget: 0.50 per charge, 3.00 per hour, 5.00 lifetime. Session 14
 > is a narrower budget A delegated to agent B — 0.20 per charge, 1.00 lifetime, same merchant only.
 > A child can never outspend its parent: settlement walks the whole chain and debits every level."
 

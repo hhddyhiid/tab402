@@ -427,7 +427,7 @@ def dataset(path: str, session_id: int | None = None) -> dict:
         if session_id is None:
             out = {"source": "chain 44005 · budget runway", "sessionId": None, "note": "pay from a session to get a runway", "as_of": as_of}
         else:
-            s_row = CHAIN.session_row(session_id)
+            s_row = tab402.session(CHAIN.tab, session_id)  # live: a cached row can hide an epoch rollover
             window_left, total_left, per_charge = tab402.remaining(CHAIN.tab, session_id)
             epoch = max(1, int(s_row["epochLength"]))
             elapsed = max(1, min(epoch, int(time.time()) - int(s_row["windowStart"])))
@@ -477,6 +477,8 @@ class Chain:
             self._snapshot = None
             self._snapshot_at = 0.0
         self.invalidate_rows()
+        with _DATASET_LOCK:
+            _DATASET_CACHE.clear()
 
     def session_row(self, sid: int, ttl: float = 30.0) -> dict:
         """One session's state, cached briefly: a page poll must not re-read every session."""
@@ -564,8 +566,12 @@ def state() -> dict:
         raise RuntimeError("chain not ready")
     now = time.time()
     with CHAIN._snapshot_lock:
-        if CHAIN._snapshot is not None and now - CHAIN._snapshot_at < 12.0:
-            return CHAIN._snapshot
+        cached = CHAIN._snapshot
+        age = now - CHAIN._snapshot_at if CHAIN._snapshot_at else 1e9
+    if cached is not None:
+        if age >= 12.0:
+            refresh_state_async()  # serve what we have and rebuild behind the request
+        return cached
     snap = _build_state()
     with CHAIN._snapshot_lock:
         CHAIN._snapshot = snap

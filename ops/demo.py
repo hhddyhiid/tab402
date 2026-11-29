@@ -293,6 +293,7 @@ class Demo:
                 "AGENT_B_KEY": KEYS["agentB"],
                 "AGENT_B_SESSION": "2",
                 "DEMO_MODE": "1",
+                "DEMO_ADMIN_TOKEN": "local-demo",
                 "PORT": str(self.port),
                 "DEPLOY_BLOCK": str(max(0, deploy_block)),
                 "NETWORK_NAME": f"qday-aevum-fork-{FORK_CHAIN_ID}",
@@ -474,7 +475,11 @@ class Demo:
 
     def _post(self, url: str, payload: dict) -> tuple[int, dict, dict]:
         data = json.dumps(payload).encode()
-        req = urllib.request.Request(url, data=data, headers={"content-type": "application/json"}, method="POST")
+        headers = {"content-type": "application/json"}
+        token = os.environ.get("DEMO_ADMIN_TOKEN")
+        if token:
+            headers["X-Demo-Token"] = token
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
                 return resp.status, dict(resp.headers), json.loads(resp.read().decode() or "{}")

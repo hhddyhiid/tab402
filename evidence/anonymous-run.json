@@ -1,6 +1,6 @@
 {
   "url": "http://127.0.0.1:8402",
-  "at": "2026-11-29T08:44:14Z",
+  "at": "2026-11-29T09:07:50Z",
   "ownerNote": "Public demo: the owner switches (revoke / withdraw) need the demo token. Buying works for everyone.",
   "ownerButtonsDisabled": {
     "revoke": true,
@@ -10,17 +10,17 @@
   "purchase": {
     "ok": true,
     "resource": "/api/v1/sentiment",
-    "receipt": "Amount0.20 tUSD8\nOrder0xabce04ffdc8723898f24e832bc43327eb71e3f7e4b670597baee8e3d46f1c219\nTx0xc7d1…7053\nPayload{\"resource\":\"/api/v1/sentiment\",\"data\":{\"source\":\"chain 44005 · settlement health\",\"transfers200\":4,\"volume200Tusd8\":\"0.",
+    "receipt": "Amount0.20 tUSD8\nOrder0xfcfb06769a29cd691ca3077f50c068c4d87fd9dba047a685d8f6e1eeeedd4e66\nTx0x1fd9…eb50\nPayload{\"resource\":\"/api/v1/sentiment\",\"data\":{\"source\":\"chain 44005 · settlement health\",\"transfers200\":4,\"volume200Tusd8\":\"0.",
     "error": ""
   },
   "overCapAttempt": {
     "refused": true,
     "resource": "/api/v1/forecast",
-    "reason": "amount above the per-charge cap (session 34)"
+    "reason": "amount above the per-charge cap (session 39)"
   },
   "dashboard": {
-    "tabBalance": "2.75 tUSD8",
-    "paidByTab": "6.15 tUSD8",
-    "charges": "30"
+    "tabBalance": "2.35 tUSD8",
+    "paidByTab": "6.95 tUSD8",
+    "charges": "34"
   }
 }
