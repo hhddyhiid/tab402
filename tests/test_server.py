@@ -302,13 +302,14 @@ class ReceiptSplitTest(unittest.TestCase):
         merchant.tab402.fee_paid_events = lambda tab, receipt: ([fee_row] if fee_row else [])
         try:
             return merchant.receipt_split(_fake_tab(fee=(fee_row or {}).get("fee", 0), amount=amount),
-                                          rc, session_id, order_id, amount)
+                                          rc, session_id, order_id, amount, PAYEE)
         finally:
             merchant.tab402.fee_paid_events = original
 
     def test_three_percent_split_is_reported(self):
         out = self._split({"logs": []}, fee_row={"fee": 7_500, "merchantAmount": 242_500,
-                                                 "facilitator": "0x" + "44" * 20})
+                                                 "facilitator": "0x" + "44" * 20,
+                                                 "sessionId": SESSION_ID, "payee": PAYEE})
         self.assertEqual(out["fee"], "7500")
         self.assertEqual(out["merchantAmount"], "242500")
         self.assertEqual(out["facilitator"], "0x" + "44" * 20)
@@ -322,7 +323,8 @@ class ReceiptSplitTest(unittest.TestCase):
 
     def test_the_stored_receipt_is_read_back(self):
         out = self._split({"logs": []}, fee_row={"fee": 7_500, "merchantAmount": 242_500,
-                                                 "facilitator": "0x" + "44" * 20})
+                                                 "facilitator": "0x" + "44" * 20,
+                                                 "sessionId": SESSION_ID, "payee": PAYEE})
         self.assertEqual(out["receiptOnChain"]["amount"], str(PRICE))
         self.assertEqual(out["receiptOnChain"]["fee"], "7500")
         self.assertEqual(out["receiptOnChain"]["payee"], PAYEE)
@@ -401,9 +403,10 @@ class PaymentRequestTest(unittest.TestCase):
         )
         return base64.b64encode(json.dumps(proof).encode()).decode()
 
-    def _settle(self, order: str, signature: str) -> None:
+    def _settle(self, order: str, signature: str, session_id: int = SESSION_ID) -> None:
         merchant.QUOTES.claim(order, RESOURCE, PRICE)
-        merchant.QUOTES.remember(order, {"data": {"mid": 9}}, {"txHash": "0x" + "12" * 32}, signature)
+        merchant.QUOTES.remember(order, {"data": {"mid": 9}}, {"txHash": "0x" + "12" * 32}, signature,
+                                 session_id=session_id)
 
     def test_settled_retry_inside_the_deadline_margin_still_delivers(self):
         order = merchant.QUOTES.issue(RESOURCE, PRICE, ttl=240)
@@ -433,6 +436,19 @@ class PaymentRequestTest(unittest.TestCase):
         code, headers, body = self._get(refetch=self._proof(order))
         self.assertEqual(code, 200)
         self.assertEqual(body["data"], {"mid": 9})
+
+    def test_another_session_cannot_read_someone_elses_purchase(self):
+        """The order id is a public chain topic: knowing it must not be enough on another session."""
+        order = merchant.QUOTES.issue(RESOURCE, PRICE, ttl=240)
+        deadline = int(time.time()) + 120
+        signature = _sign(order, deadline)
+        self._settle(order, signature, session_id=SESSION_ID)
+        other = tab402.sign_refetch(
+            SESSION_KEY, TAB, CHAIN_ID, SESSION_ID + 1, bytes.fromhex(order.removeprefix("0x"))
+        )
+        code, _, body = self._get(refetch=base64.b64encode(json.dumps(other).encode()).decode())
+        self.assertEqual(code, 403)
+        self.assertIn("another session", body["error"])
 
     def test_recovery_needs_the_session_key(self):
         order = merchant.QUOTES.issue(RESOURCE, PRICE, ttl=240)

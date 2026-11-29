@@ -30,7 +30,7 @@ Everything the challenge asks for is in this repository and live on chain 44005.
 > constant-cost revocation cuts off the whole subtree. Every settlement splits 97/3 between the
 > merchant and the tab's facilitator inside the same transaction, and leaves a receipt on chain.
 > The merchant relays so the agent needs no gas. Live on QDay Aevum with a three-line Python SDK,
-> 78 contract tests and 65 off-chain tests.
+> 78 contract tests and 67 off-chain tests.
 
 **Tags:** stablecoin payments, AI agents, account abstraction (ERC-1271), ERC-8004, x402-style 402,
 facilitator fee, Solidity, QDay, Aevum, developer SDK
@@ -69,7 +69,7 @@ Every payment and refusal in the video is a real chain-44005 interaction. The sc
 | The fee is real | the tab's `feeBps()` is 300 and the facilitator's balance equals the sum of its `FeePaid` events (`evidence/testnet-run.json → flows.v2.fee`) |
 | The payee gate is real | `GET /api/registry?payee=0x…` returns `registered: true/false`; `evidence/ADVERSARIAL_RUN.md` shows a signed charge to an unregistered address mined with `status 0` |
 | The tab matches this source | `python3 ops/verify_create2.py` → `MATCH` (`evidence/verify-create2.txt`) |
-| The code passes its tests | `make test-all` — 78 contract tests, 45 server tests, 20 SDK tests |
+| The code passes its tests | `make test-all` — 78 contract tests, 46 server tests, 21 SDK tests |
 | The live state | `GET /api/state` — untouched by the dashboard |
 
 ## 4. Contract verification
@@ -103,7 +103,7 @@ forge verify-contract 0x64b6549d64De6B51CC75948932135f9C4203E4AD src/SpendTab.so
 ```bash
 make build test          # 78 contract tests (unit + fuzz)
 make test-fork           # 3 fork tests against live Aevum state
-make test-py             # 45 merchant-server tests + 20 SDK tests, no chain needed
+make test-py             # 46 merchant-server tests + 21 SDK tests, no chain needed
 make demo                # end-to-end run on a local Aevum fork
 make serve               # API + dashboard on http://127.0.0.1:8402
 docker build -t tab402 . && docker run --rm -p 8402:8402 --env-file .env tab402

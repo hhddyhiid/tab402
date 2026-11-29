@@ -63,6 +63,19 @@ class PaymentRequired(Tab402Error):
         self.terms = terms or {}
 
 
+class SettlementUnknown(Tab402Error):
+    """The request that settles a charge did not come back: the payment may still have landed.
+
+    `order_id` is what you need to find out — call `recover(url, order_id)` before paying again,
+    which re-downloads the body if the settlement went through and tells you if it did not.
+    """
+
+    def __init__(self, reason: str, order_id: str, resource: str):
+        super().__init__(reason)
+        self.order_id = order_id
+        self.resource = resource
+
+
 @dataclass
 class Receipt:
     """The merchant's `X-PAYMENT-RESPONSE`: what settled, where, and for which order."""
@@ -412,8 +425,18 @@ class Tab402Client:
         header = self._sign(terms, path)
         self.steps.append(f"signed charge for {tab402.fmt(int(terms['maxAmountRequired']))} tUSD8")
         refetch = self._refetch(terms)
+        self.last_order_id = str(terms["orderId"])
 
-        status, headers, body = self._request(url, payment=header, refetch=refetch)
+        try:
+            status, headers, body = self._request(url, payment=header, refetch=refetch)
+        except Tab402Error as exc:
+            # the socket died: the charge may still settle, so hand back the order id instead of
+            # letting the caller pay a second time for the same purchase
+            raise SettlementUnknown(
+                f"the settlement request failed ({exc}); order {self.last_order_id} may still land — "
+                f"call recover({path!r}, {self.last_order_id!r}) before paying again",
+                self.last_order_id, path,
+            ) from exc
         if status != 200:
             reason = body.get("error") or body.get("detail") or f"merchant answered {status}"
             if status == 402:

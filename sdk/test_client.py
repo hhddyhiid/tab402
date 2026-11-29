@@ -24,7 +24,9 @@ from eth_account import Account  # noqa: E402
 from eth_account.messages import encode_typed_data  # noqa: E402
 
 from lib import tab402  # noqa: E402
-from sdk.tab402_client import PaymentRequired, Tab402Client, Tab402Error  # noqa: E402
+from sdk.tab402_client import (  # noqa: E402
+    PaymentRequired, SettlementUnknown, Tab402Client, Tab402Error,
+)
 
 TAB = "0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5"
 OTHER_TAB = "0x000000000000000000000000000000000000dEaD"
@@ -180,6 +182,24 @@ class PaymentFlowTest(SDKTest):
         self.assertEqual(payment.amount, PRICE)
         self.assertTrue(payment.receipt.tx_hash.startswith("0xab"))
         self.assertEqual(len(self.merchant.paid), 1)
+
+    def test_a_lost_response_hands_back_the_order_id(self):
+        """The settlement request dies after signing: the caller must learn what to recover."""
+        client = _client(network=self.base)
+        original = client._request
+        calls = {"n": 0}
+
+        def flaky(url, payment=None, refetch=None):
+            if payment:
+                raise Tab402Error("connection reset by peer")
+            return original(url, payment, refetch)
+
+        client._request = flaky
+        with self.assertRaises(SettlementUnknown) as ctx:
+            client.pay("/api/v1/market-signal")
+        self.assertEqual(ctx.exception.order_id, client.last_order_id)
+        self.assertTrue(ctx.exception.order_id.startswith("0x"))
+        self.assertIn("recover", str(ctx.exception))
 
     def test_fetch_returns_body_only(self):
         client = _client(network=self.base)

@@ -339,11 +339,14 @@ class Quotes:
                 self._save()
 
     # settled payments are kept so a retry after a lost response returns the original result
-    def remember(self, order_id: str, body: dict, receipt: dict, signature: str = "") -> None:
+    def remember(self, order_id: str, body: dict, receipt: dict, signature: str = "",
+                 session_id: int | None = None) -> None:
         with self._lock:
             q = self._quotes.get(order_id)
             if q is not None:
                 q["result"] = {"body": body, "receipt": receipt, "sig": _sig_hash(signature)}
+                if session_id is not None:
+                    q["result"]["sessionId"] = int(session_id)
                 q.pop("tx", None)
                 # a settled payment must still be answerable after the quote TTL
                 q["expiresAt"] = max(q["expiresAt"], int(time.time()) + RECONCILE_TTL)
@@ -757,15 +760,20 @@ def _build_state() -> dict:
         sessions.append(CHAIN.session_row(sid))
     fee = CHAIN.fee_view()
     receipts = CHAIN.receipts()
-    # one transaction may settle two charges: key the fee rows by (tx, session, payee), not by tx
-    by_charge = {
-        (str(f["txHash"]).lower(), int(f["sessionId"]), str(f["payee"]).lower()): f
-        for f in CHAIN.fees()
-    }
+    # One transaction may settle several charges, so a key alone is not enough: each fee row is
+    # consumed once, matched to the first receipt with the same (tx, session, payee).
+    pending = list(CHAIN.fees())
     merged = []
     for r in receipts:
-        key = (str(r["txHash"]).lower(), int(r["sessionId"]), str(r.get("payee", "")).lower())
-        hit = by_charge.get(key)
+        hit = next(
+            (f for f in pending
+             if str(f["txHash"]).lower() == str(r["txHash"]).lower()
+             and int(f["sessionId"]) == int(r["sessionId"])
+             and str(f["payee"]).lower() == str(r.get("payee", "")).lower()),
+            None,
+        )
+        if hit is not None:
+            pending.remove(hit)
         merged.append(
             {**r, **{k: hit[k] for k in ("fee", "merchantAmount", "facilitator")}}
             if hit else {**r, "fee": 0, "merchantAmount": int(r.get("amount", 0))}
@@ -810,15 +818,20 @@ def _build_state() -> dict:
     }
 
 
-def receipt_split(tab, rc: dict, session_id: int, order_id: bytes, amount: int) -> dict:
+def receipt_split(tab, rc: dict, session_id: int, order_id: bytes, amount: int, payee: str = "") -> dict:
     """The fee side of a settlement: what the merchant netted, the tab's fee, and the stored receipt.
 
     Read from the transaction itself (FeePaid) and from the contract (receiptOf), so the numbers a
     buyer sees in the receipt header are the ones the chain holds.
     """
     fees = tab402.fee_paid_events(tab, rc)
-    fee = int(fees[0]["fee"]) if fees else 0
-    facilitator = fees[0]["facilitator"] if fees else None
+    mine = next(
+        (f for f in fees if int(f["sessionId"]) == int(session_id)
+         and str(f["payee"]).lower() == str(payee).lower()),
+        fees[0] if len(fees) == 1 else None,
+    )
+    fee = int(mine["fee"]) if mine else 0
+    facilitator = mine["facilitator"] if mine else None
     try:
         r = tab.functions.receiptOf(int(session_id), order_id).call()
         on_chain = {
@@ -1357,7 +1370,7 @@ class Handler(BaseHTTPRequestHandler):
             "amount": str(amount),
             "asset": "tUSD8",
             "payTo": payee,
-            **receipt_split(CHAIN.tab, rc, session_id, order_id, amount),
+            **receipt_split(CHAIN.tab, rc, session_id, order_id, amount, payee),
             "orderId": "0x" + order_id.hex(),
             "sessionId": session_id,
             "settledAt": now,
@@ -1371,7 +1384,7 @@ class Handler(BaseHTTPRequestHandler):
             "paid": {"amount": str(amount), "asset": "tUSD8", "txHash": tx_hash},
             "receipt": receipt,
         }
-        QUOTES.remember(order_hex, body, receipt, signature)
+        QUOTES.remember(order_hex, body, receipt, signature, session_id=session_id)
         CHAIN.invalidate()  # the bars and the receipt table just changed
         refresh_state_async()
         self._json(
@@ -1401,11 +1414,20 @@ class Handler(BaseHTTPRequestHandler):
                 "the order must have been settled under this resource; ask for a fresh 402 to pay",
                 order_id=order_hex,
             )
+        # The session that paid is the only one whose key may unlock this body. Taking it from the
+        # settlement record (never from the request) stops a holder of *any* session on the tab from
+        # reading someone else's purchase by quoting a public order id.
+        paid_by = result.get("sessionId")
+        if paid_by is None or int(paid_by) != session_id:
+            return self._json(403, {
+                "error": "this order was settled by another session",
+                "detail": "recover with the session that paid for it",
+            })
         try:
-            key = tab402.session(CHAIN.tab, session_id)["key"]
+            key = tab402.session(CHAIN.tab, int(paid_by))["key"]
         except Exception as exc:
             return self._json(503, {"error": "cannot read the session", "detail": _short(exc)})
-        if not _refetch_ok(CHAIN.w3, CHAIN.tab, header, session_id, bytes.fromhex(order_hex.removeprefix("0x")), key):
+        if not _refetch_ok(CHAIN.w3, CHAIN.tab, header, int(paid_by), bytes.fromhex(order_hex.removeprefix("0x")), key):
             return self._json(403, {
                 "error": "that proof does not convince the merchant you hold the session key",
                 "detail": "sign Refetch(sessionId, orderId, issuedAt) with the session key, within 5 minutes",
@@ -1445,7 +1467,7 @@ class Handler(BaseHTTPRequestHandler):
             "amount": str(amount),
             "asset": "tUSD8",
             "payTo": payee,
-            **receipt_split(CHAIN.tab, rc, session_id, order_id, amount),
+            **receipt_split(CHAIN.tab, rc, session_id, order_id, amount, payee),
             "orderId": "0x" + order_id.hex(),
             "sessionId": session_id,
             "settledAt": int(time.time()),
@@ -1456,7 +1478,7 @@ class Handler(BaseHTTPRequestHandler):
             "paid": {"amount": str(amount), "asset": "tUSD8", "txHash": tx_hash},
             "receipt": receipt,
         }
-        QUOTES.remember(order_hex, body, receipt, signature)
+        QUOTES.remember(order_hex, body, receipt, signature, session_id=session_id)
         CHAIN.invalidate()
         self._json(
             200,
