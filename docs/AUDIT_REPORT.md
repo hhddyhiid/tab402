@@ -1,0 +1,162 @@
+# Tab402 — independent security audit and post-audit hardening
+
+**Date:** 2026-11-29
+**Scope:** `contracts/src/SpendTab.sol`, `contracts/src/SpendTabFactory.sol`, `server/app.py`,
+`agent/agent.py`, `lib/tab402.py`, `web/*`, plus the documentation and on-chain evidence.
+**Result in one line:** no way was found to move funds outside a session's policy, to replay a
+settlement, or to forge a charge. Eleven contract issues (three of them able to hurt an owner who
+trusted a session key) and ten off-chain issues were reproduced, fixed and re-verified; two
+residual risks are documented and accepted. The fixed build is what is deployed on QDay Aevum
+testnet and what every command in this repository now points at.
+
+---
+
+## 1. How this audit was run
+
+| Round | Reviewer | Model / route | Covered | Outcome |
+|---|---|---|---|---|
+| 1 | XingChi | `gpt-6.1-sol` (Codex-compatible Responses API) | `SpendTab` + factory, adversarial: session keys, relayer, ordering, timing | 11 findings, no over-spend path |
+| 2 | Antigravity | `gemini-4-hydrogen-xhigh` | independent second opinion on the same contracts | 11 findings, 3 ranked High, converged with round 1 on the same three |
+| 3 | XingChi | `gpt-6.1-sol` | merchant server, agent client, EIP-712 helper | 10 findings (T01–T10) |
+| 4 | AgentRouter | `gpt-6.2-astra` | same off-chain review, independent route | 10 findings; four attempts were needed because the model spent its output budget on reasoning (16 k, 12 k, 30 k and 40 k attempts, one HTTP 504) |
+| 5 | Antigravity | `claude-opus-4-6-thinking` | front-end design pass (XSS surface, layout, a11y) | design plan, implemented in round 6 |
+| 6 | Antigravity | `gemini-4-hydrogen-xhigh` | front-end rebuild of `web/` | new dashboard, reviewed and patched by hand |
+| 7 | XingChi | `gpt-6.1-sol` | verification of the rewritten contract | F2/F10 flagged incomplete → fixed |
+| 8 | XingChi | `gpt-6.1-sol` | final verification pass on the deployed source | 3 of 5 claims confirmed, 2 gaps (F1, F2 below), verdict recorded |
+| — | Self-review | — | every claim below reproduced locally before being acted on | see §2–§4 |
+
+Every external report was treated as a hypothesis: a finding entered this document only when the
+code showed it or a Foundry test reproduced it. Where a reviewer was wrong, §4 says so. Model
+routing was chosen deliberately: the Google families on Antigravity carry separate quotas
+(`h`/`a` prefixes across two accounts), so the heavy passes ran on `gemini-4-hydrogen-xhigh` and
+`claude-opus-4-6-thinking` was used once, for the design pass.
+
+## 2. Contract findings
+
+Severity is my assessment after reproduction, not the reviewer's label. "Fixed" means the change
+is in this build and pinned by a test.
+
+### 2.1 Structural issues (fixed)
+
+| # | Severity | Issue | How it was verified | Fix |
+|---|---|---|---|---|
+| A1 | **High** | `revokeSession` scanned every session id (`for uint16 i = 1; i <= lastSessionId; ++i`) to deactivate direct children. A key handed `allowDelegate` could open thousands of children, after which every revocation — including of unrelated sessions — cost more than a block gas limit; at 65 535 sessions the `uint16` increment itself would revert and ids would stop advancing | probe: revoke cost 4 428 gas with 1 session, 278 173 gas with 121 | revocation is constant cost: one flag, one event. Descendants are refused at charge time by the ancestor walk, and `status()`/`preview()` name the session that refused. `testRevocationCostDoesNotGrowWithSessions` |
+| A2 | **High** | `openSession` never checked that the delegating session was active or unexpired, so a revoked (compromised) key could keep creating children — and that was also the cheapest way to trigger A1 | `testRevokedSessionCannotDelegate`, `testExpiredSessionCannotDelegate` (both failed on v1) | `openSession` requires the whole ancestor chain to be live (`_requireLiveChain`), records `depth`, and refuses to create a session below `MAX_DEPTH` |
+| A3 | **High** | A session could not be opened with a payee allowlist, so the owner had to send `openSession` and then `setPayeeAllowed`, leaving a window in which a session it did not trust could pay anyone | reasoning verified against the code path; the window is one block per transaction | `openSession(key, parent, policy, address[] allowPayees)` applies the list atomically; `testOpenSessionWithInitialAllowlist` |
+| A4 | **High** (round 7) | A2's first fix only checked the *immediate* parent, so a delegating child under a revoked root could still open sessions | round-7 verification; `testDescendantOfRevokedChainCannotDelegate` | the whole chain is checked |
+
+### 2.2 Correctness issues (fixed)
+
+| # | Severity | Issue | Verification | Fix |
+|---|---|---|---|---|
+| B1 | Medium | `preview`/`remaining` disagreed with `charge`: zero payee and zero amount passed `preview`, neither looked at the tab balance, `remaining` reported budget for revoked or expired sessions and did not clamp the per-charge figure to the window or lifetime left | `testPreviewMirrorsChargeForZeroInputsAndBalance`, `testRemainingAfterRevocationAndClamping` | result codes 8–11 (zero payee, zero amount, balance, unknown), balance check, clamped `remaining` |
+| B2 | Medium | `hasAllowlist` could never be cleared; after removing the last payee a session refused everyone, contradicting the documented "empty list means any payee" | probe returned code 3 for every payee after clearing | `allowlistCount` + explicit `setAllowlistEnabled`; removing the last payee now **fails closed** (see §5.1) |
+| B3 | Low | `memo` was emitted but not signed, so the relayer could rewrite the audit tag | `testMemoIsPartOfTheSignature` | `memo` added to `CHARGE_TYPEHASH`; the merchant also requires `memo == keccak256(resource path)` |
+| B4 | Low | `deposit` had no reentrancy guard, so a callback token could make the `Deposited` event over-report | code reading | `nonReentrant` added |
+| B5 | Low | Revoking a parent left grandchildren flagged `active`, and a delegated key could not revoke a misbehaving child without revoking itself | `testDeepDescendantBlockedByRevokedAncestor` | `status()` walks the chain; an ancestor's key may revoke a descendant |
+| B6 | Low | A child could outlive its parent's expiry | `testChildCannotOutliveParentAndParentCanRevokeChild` | rejected with `InvalidPolicy` |
+| B7 | Low | A session could be opened at depth 5, where it can never charge | v1 probe: preview code 7 | rejected at open time with `DepthExceeded` |
+| B8 | Low | Dead code, a dangling solhint directive, and a factory `createTabFor` only the owner could call (useless for a relayer even though the CREATE2 initcode already binds the owner) | reading | dead code removed; `createTabFor` is open to anyone and the owner is bound by the initcode (`testFactoryRejectsDoubleCreateAndAllowsRelayedCreate`) |
+
+### 2.3 Hardening beyond the findings
+
+* **EIP-1271.** `ECDSA.recover` limited session keys to EOAs; `SignatureChecker.isValidSignatureNow`
+  now accepts contract wallets (Safe, smart accounts), which is the realistic holder of an agent key.
+* **Bounded initial allowlist** (`MAX_INITIAL_PAYEES = 32`) so one call cannot be made arbitrarily
+  expensive.
+* **`status(id)`** returns `(live, failingSessionId, code)` so a UI can say *which* session in a
+  delegation chain refused, without replaying the whole policy.
+
+## 3. Off-chain findings (server, agent, helper)
+
+Rounds 3 and 4 produced the same core list; where they differed, both are noted.
+
+| # | Severity | Issue | Fix in this build |
+|---|---|---|---|
+| T01 | High | demo controls (`buy`/`revoke`/`withdraw`, the last two on the owner key) were gated only by an env flag | the server refuses to start with demo mode on a non-loopback address and no `DEMO_ADMIN_TOKEN`; the token is checked on every demo call |
+| T02 | High | `_demo_buy` used the request's `Host` header to decide where the agent connects (SSRF, and a signed charge could be sent to an attacker's origin) | the agent always talks to `127.0.0.1:PORT`; redirects are refused outright (`_NoRedirect`), so a signed `X-PAYMENT` can never follow a 302 |
+| T03 | High | the agent trusted any challenge price within the session caps and accepted challenges that were not for its tab or chain | `Agent.buy(..., max_price=)` ceiling, and the challenge must carry the agent's chain id, tab address and a 32-byte order id |
+| T04 | High | budget/deadline checks ran before the relayer lock; a lost receipt wait looked like a failure | policy, deadline (with a 30 s margin) and the balance are re-checked inside the lock; the broadcast hash is recorded before waiting, and an uncertain broadcast keeps the quote reserved and answers `settlement pending` |
+| T05 | High | unbounded handler threads and no read deadline (slow-loris) | `Handler.timeout = 15`, a 16-worker semaphore that answers 503 when full, `daemon_threads`, `request_queue_size` |
+| T06 | Medium | a retry after a lost response could pay twice | settled order ids are remembered with their receipt: an identical retry gets the same body and tx hash (HTTP 200) and never reaches the chain |
+| T07 | Medium | settlement was accepted on `status == 1` without checking the event | the merchant now requires a `Charged` log in the receipt matching tab, session and order id |
+| T08 | Medium | `/api/state` did three RPC calls per session per poll, and concurrent cache misses duplicated log scans | whole-page snapshot cached for 3 s, receipts cached for 5 s behind a single lock |
+| T09 | Medium | the agent read unbounded response bodies and did not bound its own work | 1 MiB cap, typed validation of the challenge, transport errors returned as a structured `BuyResult` |
+| T10 | Medium | nonce allocation used confirmed state; the RPC URL (which can contain a provider key) was published in `/api/state` | `"pending"` nonce everywhere; the URL is redacted when it carries a key, and errors are trimmed to one bounded line |
+
+Also added: a start-up preflight (chain id, deployed code at the tab address, token agreement),
+8 KiB request-body and `X-PAYMENT` caps, JSON parse guards, `nosniff`/`no-referrer`/self-only CSP,
+and `DEMO_MODE=0` now really disables the demo routes.
+
+## 4. Where a reviewer was wrong
+
+Kept for honesty; none of these changed code.
+
+* "`uint16` ids wrap silently" — they do not (Solidity 0.8 checked arithmetic); the real defect was the loop in A1.
+* "`ECDSA.recover` accepts malleable signatures" — OpenZeppelin v5 rejects high-`s` and non-65-byte signatures, and replay is keyed on `orderId`.
+* "`preview` and `charge` disagree on depth order" — both walk at most `MAX_DEPTH` levels in the same order.
+* "`hasAllowlist` should auto-clear" vs "must never auto-clear": resolved by failing closed with an explicit toggle (§5.1).
+* "`createTabFor` should stay owner-only" — the CREATE2 initcode already binds `owner`, so an open relayer call cannot squat anyone's address.
+
+## 5. Accepted residual risks
+
+1. **An enforced but empty allowlist blocks every payee** (fail closed). Removing the last payee
+   keeps the list enforced; `setAllowlistEnabled(id, false)` reopens the session deliberately.
+   Fail-closed was chosen over fail-open after two reviewers disagreed about it.
+2. **`remaining()` is budget only.** It cannot know the payee, so with an allowlist in force it can
+   over-report what is spendable. `preview(id, payee, amount)` is the authoritative check and is
+   what both the merchant (twice, once inside the lock) and the agent call before signing. This is
+   documented rather than fixed because adding a payee parameter would change the deployed ABI.
+3. **Session-id exhaustion.** A live delegating key below `MAX_DEPTH` can, at the cost of gas,
+   consume the 65 535 ids and stop new sessions from being opened. Funds stay withdrawable, and the
+   owner can deploy a new factory and tab (one tab per owner *per factory*). A wider id type or a
+   per-session child quota is the production fix; the trade-off is a storage/ABI change.
+4. **Fee-on-transfer and rebasing tokens.** `charge` moves and records `amount`; a fee-taking token
+   would pay the merchant less and a sender-fee token would take slightly more from the tab than the
+   caps record. tUSD8 is a standard 6-decimal ERC-20 and the contract documents the assumption.
+5. **Tumbling windows allow a 2× burst** across an epoch boundary — the documented meaning of a
+   fixed window; a sliding window costs per-charge storage.
+6. **The owner key is the root of trust.** The demo server holds it locally, which is why the
+   loopback default and the demo token exist.
+7. **No upgrade path, no rate limiting.** Immutable by design; a public deployment needs a reverse
+   proxy in front or the merchant pays gas for failed signature attempts.
+
+## 6. Verification after the fixes
+
+| Check | Result |
+|---|---|
+| `forge test` (unit, boundary, permission, fuzz, live fork) | **57 passed, 0 failed** (`TEST_REPORT.md`, `evidence/forge-test.log`) |
+| Local fork demo (`ops/demo.py`) | 21 steps, **0 unexpected**: 4 settlements, per-charge refusal, idempotent replay, window refusal, revocation, withdrawal |
+| Live testnet deployment and flow (`ops/testnet_run.py --fresh`) | 23 steps, **0 unexpected**: 5 `Charged` receipts, 1.25 tUSD8 to the merchant, 0.50 withdrawn, nothing stranded (`evidence/ONCHAIN_RUN.md`) |
+| Source ↔ deployment | the repository compiles to exactly the CREATE2 address deployed by the factory (checked for the deployed build: `keccak(0xff ++ factory ++ salt ++ keccak(initcode))` = the tab address) |
+| Event accounting | 5 `Charged`, 1 `SessionOpened`, 2 `SessionRevoked`, 1 `Withdrawn` on the deployed tab match the README table |
+| Dashboard | reviewed against a frozen `/api/state` snapshot in a real browser: sessions (live / delegated / revoked with the refusing ancestor), resources, stepper with a refusal, receipts, owner controls |
+
+## 7. Deployment history
+
+The audit changed the storage layout and the `openSession`/`chargeDigest`/`Charge` signatures, so a
+new build cannot be dropped into an older tab. Three builds exist on chain 44005:
+
+| Build | Factory | Tab | Note |
+|---|---|---|---|
+| v1 (pre-audit) | `0x02ab78640b6203Bcd9d1b22974c13c38EbBe452e` | `0x238b9Ec92292D89d4b3C9AC7768c24BeC87A4572` | the original submission run; superseded |
+| v1.1 | `0x09D84edd87A8b528EA7A2016B8eE7AeB0a86277f` | `0xC1Fa4BE4aA3ca323B5A804E556b3098E187363C7` | first fixed build; superseded by round-7 fixes |
+| **v1.2 (this build)** | **`0x5dD71BbaFeB36CF99D221303D8509C75735081aC`** | **`0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5`** | deployed 2026-11-29 03:5x UTC; README, SUBMISSION and evidence point here |
+
+Nothing was migrated or destroyed: each older tab is still owned by the same owner key and its
+balance was withdrawn in full, so no test tUSD8 is stranded.
+
+## 8. Model usage
+
+| Route | Model | Calls | Tokens |
+|---|---|---|---|
+| XingChi | `gpt-6.1-sol` | contract audit v1 | 9 970 in / 42 292 out (35 336 reasoning) |
+| XingChi | `gpt-6.1-sol` | off-chain audit | 15 323 in / 12 017 out |
+| XingChi | `gpt-6.1-sol` | contract verification (round 7) | 25 159 in / 14 534 out |
+| XingChi | `gpt-6.1-sol` | final verification (round 8) | 25 163 in / 8 263 out (6 235 reasoning) |
+| AgentRouter | `gpt-6.2-astra` | off-chain audit, 4 attempts | ~90 k output tokens, mostly reasoning; 3 attempts truncated, 1 usable (35 196 in / 5 304 out) |
+| Antigravity | `gemini-4-hydrogen-xhigh` | contracts second opinion, dashboard rebuild | not metered in tokens by the CLI |
+| Antigravity | `claude-opus-4-6-thinking` | front-end design pass | not metered in tokens by the CLI |
+
+All XingChi and AgentRouter calls used the user's existing credits; the whole audit consumed a
+small fraction of the available balance.

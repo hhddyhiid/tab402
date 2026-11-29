@@ -25,15 +25,17 @@ Agent                                Merchant API                      SpendTab 
   │───────────────────────────────────────────────────────────────────────────>
   │  0.95 window left, 0.50 per charge    │                                  │
   │<───────────────────────────────────────────────────────────────────────────
-  │  sign EIP-712 Charge(sessionId, payee, amount, orderId, deadline)         │
+  │  sign EIP-712 Charge(sessionId, payee, amount, orderId, deadline, memo)    │
   │  GET /api/v1/forecast   X-PAYMENT: <base64 payload + signature>           │
   │──────────────────────────────────────>│                                  │
   │                                       │ 1. amount == list price?         │
   │                                       │ 2. payee == merchant?            │
   │                                       │ 3. deadline sane?                │
-  │                                       │ 4. orderUsed? (chain read)       │
-  │                                       │ 5. recover signer == session key │
-  │                                       │ 6. preview() == ok               │
+  │                                       │ 4. orderId issued here, for THIS │
+  │                                       │    resource, still unused?       │
+  │                                       │ 5. memo == keccak(resource)?     │
+  │                                       │ 6. recover signer == session key │
+  │                                       │ 7. preview() == ok               │
   │                                       │──────── charge(...) ────────────>│
   │                                       │                                  │ checks the
   │                                       │                                  │ whole chain
@@ -47,35 +49,45 @@ Notes:
 
 * The merchant never accepts an amount from the client. It looks the price up itself and rejects
   anything else before calling the chain, which is what stops a "pay 0.000001" griefing attempt.
-* `orderId` is chosen by the buyer and is part of the signature, so it doubles as the receipt
-  identifier in both the HTTP response and the on-chain event.
+* The **merchant** issues the `orderId` in the 402 challenge and remembers which resource it was
+  quoted for; the agent must echo it. A payment therefore cannot be moved to another endpoint, and
+  an order id the merchant never issued is refused before any chain call.
+* `memo` must equal `keccak256(resource path)` and is part of the EIP-712 signature, so the
+  receipt proves what the payment bought and the relayer cannot rewrite that tag.
 * The agent needs no tQDAY for purchases. It needs a little only if it opens a sub-session, which
   is an administrative transaction it signs itself.
 
 ## 3. Session state machine
 
 ```
-                 openSession(key, parent=0, policy)
-   (none) ────────────────────────────────────────► active
-                                                     │  ▲
-                       revokeSession (owner or key)  │  │  openSession(child) by this key
-                                                     ▼  │  (only if allowDelegate)
-                                                  inactive
+                 openSession(key, parent=0, policy, allowees)
+   (none) ────────────────────────────────────────► active ── openSession(child) by this key
+                                                     │        (parent must be active, unexpired,
+                       revokeSession                 │         allowDelegate, below MAX_DEPTH)
+                       (owner, the key itself,       ▼
+                        or an ancestor's key)     inactive
                                                      │
-              any charge whose chain contains an inactive session reverts
+              any charge whose chain contains an inactive or expired session reverts
+
+   Revocation is constant cost: it flips one flag and emits one event. Descendants keep their
+   own flag, but the charge-time chain walk refuses them, and `status(id)` / `preview()` report
+   which session in the chain said no. This replaced a v1 loop over every session id, which an
+   agent that was handed a delegating key could grow until revocation became unaffordable.
 ```
 
 Per-session accounting:
 
 ```
-on charge(sessionId, payee, amount, orderId, deadline, sig):
+on charge(sessionId, payee, amount, orderId, deadline, memo, sig):
+  assert payee != 0 and amount != 0
   assert deadline >= now
   assert !orderUsed[sessionId][orderId]
-  assert recover(digest) == sessions[sessionId].key
+  assert isValidSignature(sessions[sessionId].key, digest(sessionId, payee, amount,
+                                orderId, deadline, memo), sig)   # EOA or ERC-1271 wallet
   for s in chain(sessionId):                    # s = session .. root, at most MAX_DEPTH
       assert s.active
       assert now <= s.expiresAt
-      assert allowlist empty or payee in allowlist
+      assert !s.hasAllowlist or payee in s.allowlist
       assert amount <= s.perChargeCap
       if now >= s.windowStart + s.epochLength: reset window
       assert s.windowSpent + amount <= s.windowCap
@@ -95,8 +107,9 @@ tests assert agrees with `charge` for every failure mode), the second pass only 
 |---|---|---|---|
 | No payment header | — | 402 | price, payee, order id, expiry |
 | Amount ≠ price | `BadSignature` (or merchant refuses earlier) | 402 | "this resource costs 0.35 tUSD8" |
-| Replayed order id | `OrderAlreadyUsed` | 402 | "order already settled" |
+| Replayed order id | `OrderAlreadyUsed` (and the merchant's quote store) | 402 | "quote not usable: order id already settled" |
 | Signer is not the session key | `BadSignature` | 402 | "signature is not from the session key" |
+| Memo does not commit to the resource | merchant refuses before signing | 402 | "sign the charge with memo = keccak256(resource path)" |
 | Per-charge cap exceeded | `PerChargeCapExceeded(id, amount, cap)` | 402 | "session 2: amount above the per-charge cap" |
 | Window budget exhausted | `WindowCapExceeded(id, amount, cap)` | 402 | "session 1: window budget exhausted" |
 | Lifetime budget exhausted | `TotalCapExceeded(id, amount, cap)` | 402 | "session 1: lifetime budget exhausted" |
@@ -104,8 +117,12 @@ tests assert agrees with `charge` for every failure mode), the second pass only 
 | Tab balance below the amount | `InsufficientBalance` | 402 | "settlement failed" + the revert reason |
 | Transaction reverted during settlement | — | 402 | the tx hash for inspection |
 
-`preview()` returns the same eight outcomes as result codes with the id of the level that refused,
-which is how the dashboard can point at *which* session in a delegation chain ran out.
+`preview()` returns the same outcomes as result codes — 0 ok, 1 inactive, 2 expired, 3 payee,
+4 per-charge cap, 5 window cap, 6 lifetime cap, 7 depth, 8 zero payee, 9 zero amount, 10 tab
+balance, 11 unknown session — with the id of the level that refused, which is how the dashboard
+can point at *which* session in a delegation chain ran out. `remaining()` reports zero for a
+session whose chain is not fully live and clamps the per-charge figure to what the window,
+lifetime budget and tab balance still allow, so an agent never signs a charge that cannot settle.
 
 ## 5. Gas and cost shape (Aevum, ~1 gwei)
 

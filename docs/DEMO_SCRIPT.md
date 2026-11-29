@@ -19,12 +19,12 @@ loaded, explorer open on the tab address, and the agent terminal beside it.
 
 Show the dashboard top row: **tab balance**, **merchant received**, **charges settled**.
 
-> "The owner deposited 3 tUSD8 into one contract. That contract is the account. The agent has no
+> "The owner deposited 1.75 tUSD8 into one contract. That contract is the account. The agent has no
 > wallet, no balance and no gas — only a session key that can produce charges inside a policy."
 
 **0:40 — the policy (30 s)**
 
-Point at session 1's card: per charge 0.50, window 1.50 / hour, lifetime 2.00, expires in 7 days.
+Point at session 1's card: per charge 0.50, window 1.50 / hour, lifetime 2.00, expires in 7 days, and the budget bar that shows what is left.
 
 > "Every debit is checked against three caps, an expiry and an optional payee allowlist. All of it
 > on chain, before a token moves. Revoking is one transaction and it is immediate — no cooperation
@@ -68,7 +68,7 @@ Press **Revoke root session**, then **Agent A buys sentiment** (refused: inactiv
 
 **3:15 — close (15 s)**
 
-> "Tab402: 44 tests, 5 real charges on Aevum testnet, a real merchant relayer so agents need no
+> "Tab402: 55 tests, 5 real charges on Aevum testnet, a real merchant relayer so agents need no
 > gas, and a spending primitive that any API can adopt in an afternoon. The repo, the addresses
 > and every transaction hash are in the README."
 
@@ -79,7 +79,7 @@ Press **Revoke root session**, then **Agent A buys sentiment** (refused: inactiv
 1. `evidence/ONCHAIN_RUN.md` — the recorded run with every explorer link.
 2. `python3 ops/demo.py` — reproduces the whole flow on a local fork of Aevum in about 40 seconds,
    no faucet needed.
-3. `cd contracts && forge test` — 44 tests, including 3 that fork live Aevum state.
+3. `cd contracts && forge test` — 55 tests, including 3 that fork live Aevum state.
 
 ## Questions to have answers for
 

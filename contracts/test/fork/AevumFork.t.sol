@@ -63,12 +63,12 @@ contract AevumForkTest is Test {
             label: keccak256("fork-agent")
         });
         vm.prank(owner);
-        uint16 id = tab.openSession(agent, 0, p);
+        uint16 id = tab.openSession(agent, 0, p, new address[](0));
 
         uint128 amount = 250_000; // 0.25 tUSD8
         bytes32 orderId = keccak256("fork-order-1");
         uint256 deadline = block.timestamp + 600;
-        bytes32 digest = tab.chargeDigest(id, merchant, amount, orderId, deadline);
+        bytes32 digest = tab.chargeDigest(id, merchant, amount, orderId, deadline, keccak256("api-call"));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(AGENT_PK, digest);
 
         // the merchant relays the agent's signature; the agent never touches gas
@@ -97,11 +97,11 @@ contract AevumForkTest is Test {
             label: keccak256("fork-capped")
         });
         vm.prank(owner);
-        uint16 id = tab.openSession(agent, 0, p);
+        uint16 id = tab.openSession(agent, 0, p, new address[](0));
 
         bytes32 orderId = keccak256("too-big");
         uint256 deadline = block.timestamp + 600;
-        bytes32 digest = tab.chargeDigest(id, merchant, 300_000, orderId, deadline);
+        bytes32 digest = tab.chargeDigest(id, merchant, 300_000, orderId, deadline, bytes32(0));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(AGENT_PK, digest);
 
         vm.expectRevert(abi.encodeWithSelector(SpendTab.PerChargeCapExceeded.selector, id, 300_000, 100_000));

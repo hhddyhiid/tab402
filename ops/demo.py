@@ -243,7 +243,7 @@ class Demo:
             ROOT_POLICY["allowDelegate"],
             tab402.Web3.keccak(text="research-agent"),
         )
-        rc = tab402.send(w3, owner, tab.functions.openSession(agent_a.address, 0, policy), gas=500_000)
+        rc = tab402.send(w3, owner, tab.functions.openSession(agent_a.address, 0, policy, []), gas=500_000)
         self.tx(
             "open root session for agent A",
             rc,
@@ -263,7 +263,7 @@ class Demo:
             CHILD_POLICY["allowDelegate"],
             tab402.Web3.keccak(text="subcontractor-agent"),
         )
-        rc = tab402.send(w3, agent_a, tab.functions.openSession(agent_b.address, 1, child_policy), gas=500_000)
+        rc = tab402.send(w3, agent_a, tab.functions.openSession(agent_b.address, 1, child_policy, [merchant.address]), gas=500_000)
         self.tx(
             "agent A delegates a sub-session to agent B",
             rc,
@@ -359,13 +359,20 @@ class Demo:
                     }
                 )
 
-        # 3. replay protection: the same signed payment cannot be settled twice
+        # 3. replay: the same signed payment is answered from the receipt store, never charged twice
         replay = self._manual_purchase(base, "/api/v1/market-signal", KEYS["agentA"], 1, tab_addr, rpc)
-        second = self._http(f"{base}/api/v1/market-signal", payment=replay["header"])[0] if replay else None
+        second, _h2, body2 = self._http(f"{base}/api/v1/market-signal", payment=replay["header"]) if replay else (None, None, {})
+        same_tx = bool(
+            replay
+            and replay.get("payment")
+            and (body2 or {}).get("receipt")
+            and (body2 or {})["receipt"].get("txHash") == replay["payment"].get("txHash")
+        )
         self.step(
             "replay of a settled payment",
-            f"first HTTP {replay['status']}, replay HTTP {second} ({'refused' if second == 402 else 'ACCEPTED'})",
-            replay["status"] == 200 and second == 402,
+            f"first HTTP {replay['status']}, replay HTTP {second} "
+            f"({'same receipt, no second charge' if same_tx else 'NO RECEIPT MATCH'})",
+            bool(replay) and replay["status"] == 200 and second == 200 and same_tx,
         )
         purchases.append({"agent": "A", "resource": "/api/v1/market-signal", "replay": True, "first": replay["status"], "second": second})
         if replay and replay.get("payment"):
@@ -460,9 +467,11 @@ class Demo:
         terms = body["accepts"][0]
         price = int(terms["maxAmountRequired"])
         w3 = tab402.connect(rpc)
-        order_id = secrets.token_bytes(32)
+        # echo the order id the merchant quoted, and commit the signature to this resource
+        order_id = bytes.fromhex(str(terms["orderId"]).removeprefix("0x"))
         deadline = int(time.time()) + 240
-        sig = tab402.sign_charge(key, tab_addr, w3.eth.chain_id, session_id, terms["payTo"], price, order_id, deadline)
+        memo = tab402.resource_memo(resource)
+        sig = tab402.sign_charge(key, tab_addr, w3.eth.chain_id, session_id, terms["payTo"], price, order_id, deadline, memo)
         payload = {
             "x402Version": 1,
             "scheme": "tab402-exact",
@@ -472,7 +481,7 @@ class Demo:
             "amount": str(price),
             "orderId": "0x" + order_id.hex(),
             "deadline": deadline,
-            "memo": "0x" + tab402.Web3.keccak(text="replay-test").hex(),
+            "memo": "0x" + memo.hex(),
             "signature": sig,
         }
         header = base64.b64encode(json.dumps(payload).encode()).decode()
@@ -481,7 +490,7 @@ class Demo:
         raw = headers.get("X-PAYMENT-RESPONSE") or headers.get("x-payment-response")
         if raw:
             receipt = json.loads(base64.b64decode(raw))
-        return {"status": status, "header": header, "payment": receipt}
+        return {"status": status, "header": header, "payment": receipt, "body": body}
 
     def _write_markdown(self) -> None:
         e = self.evidence

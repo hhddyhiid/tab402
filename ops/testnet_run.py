@@ -40,7 +40,8 @@ RPC = os.environ.get("RPC_URL", tab402.AEVUM_RPC)
 
 ROOT_POLICY = dict(perChargeCap=500_000, windowCap=1_500_000, totalCap=2_000_000, epochLength=3600, expiryDays=7)
 CHILD_POLICY = dict(perChargeCap=200_000, windowCap=400_000, totalCap=400_000, epochLength=3600, expiryDays=1)
-DEPOSIT = 3_000_000
+DEPOSIT = int(os.environ.get("TAB402_DEPOSIT", "3000000"))
+WITHDRAW = int(os.environ.get("TAB402_WITHDRAW", "1000000"))
 
 TOKEN_ABI = [
     {
@@ -157,7 +158,7 @@ class Runner:
             True,
             tab402.Web3.keccak(text="research-agent"),
         )
-        rc = tab402.send(self.w3, self.owner, tab.functions.openSession(self.agent_a.address, 0, policy), gas=600_000)
+        rc = tab402.send(self.w3, self.owner, tab.functions.openSession(self.agent_a.address, 0, policy, []), gas=600_000)
         self.tx("open root session for agent A", rc, sessionId=1, policy=ROOT_POLICY)
 
         child_policy = (
@@ -169,7 +170,7 @@ class Runner:
             False,
             tab402.Web3.keccak(text="subcontractor-agent"),
         )
-        rc = tab402.send(self.w3, self.agent_a, tab.functions.openSession(self.agent_b.address, 1, child_policy), gas=600_000)
+        rc = tab402.send(self.w3, self.agent_a, tab.functions.openSession(self.agent_b.address, 1, child_policy, [self.merchant.address]), gas=600_000)
         self.tx("agent A delegates a sub-session to agent B", rc, sessionId=2, parent=1, policy=CHILD_POLICY)
 
         env_path = ROOT / ".env.testnet"
@@ -302,13 +303,20 @@ class Runner:
                     }
                 )
 
-        # replay: the same signed payment cannot settle twice
+        # replay: the same signed payment is answered from the receipt store, never charged twice
         replay = self._manual_purchase(base, "/api/v1/market-signal", self.keys["agentA"], 1)
-        second = self._http(f"{base}/api/v1/market-signal", payment=replay["header"])[0] if replay else None
+        second, _h2, body2 = self._http(f"{base}/api/v1/market-signal", payment=replay["header"]) if replay else (None, None, {})
+        same_tx = bool(
+            replay
+            and replay.get("payment")
+            and (body2 or {}).get("receipt")
+            and (body2 or {})["receipt"].get("txHash") == replay["payment"].get("txHash")
+        )
         self.step(
             "replay of a settled payment",
-            f"first HTTP {replay['status']}, replay HTTP {second}",
-            bool(replay) and replay["status"] == 200 and second == 402,
+            f"first HTTP {replay['status']}, replay HTTP {second}"
+            + (" — same receipt, no second charge" if same_tx else " — NO RECEIPT MATCH"),
+            bool(replay) and replay["status"] == 200 and second == 200 and same_tx,
         )
         purchases.append({"agent": "A", "resource": "/api/v1/market-signal", "replay": True, "first": replay and replay["status"], "second": second})
         if replay and replay.get("payment"):
@@ -338,7 +346,7 @@ class Runner:
         # unspent budget comes back
         balance_before = int(tab.functions.balance().call())
         owner_before = int(self.token.functions.balanceOf(self.owner.address).call())
-        withdraw = min(1_000_000, balance_before)
+        withdraw = min(WITHDRAW, balance_before)
         rc = tab402.send(self.w3, self.owner, tab.functions.withdraw(withdraw), gas=200_000)
         self.tx(f"owner withdraws {tab402.fmt(withdraw)} tUSD8 of unspent budget", rc, amount=withdraw)
         self.step(
@@ -379,9 +387,10 @@ class Runner:
             return None
         terms = body["accepts"][0]
         price = int(terms["maxAmountRequired"])
-        order_id = secrets.token_bytes(32)
+        order_id = bytes.fromhex(str(terms["orderId"]).removeprefix("0x"))
         deadline = int(time.time()) + 240
-        sig = tab402.sign_charge(key, self.state["tab"], self.w3.eth.chain_id, session_id, terms["payTo"], price, order_id, deadline)
+        memo = tab402.resource_memo(resource)
+        sig = tab402.sign_charge(key, self.state["tab"], self.w3.eth.chain_id, session_id, terms["payTo"], price, order_id, deadline, memo)
         payload = {
             "x402Version": 1,
             "scheme": "tab402-exact",
@@ -391,14 +400,14 @@ class Runner:
             "amount": str(price),
             "orderId": "0x" + order_id.hex(),
             "deadline": deadline,
-            "memo": "0x" + tab402.Web3.keccak(text="replay-test").hex(),
+            "memo": "0x" + memo.hex(),
             "signature": sig,
         }
         header = base64.b64encode(json.dumps(payload).encode()).decode()
         status, headers, _body = self._http(base + resource, payment=header)
         raw = headers.get("X-PAYMENT-RESPONSE") or headers.get("x-payment-response")
         receipt = json.loads(base64.b64decode(raw)) if raw else None
-        return {"status": status, "header": header, "payment": receipt}
+        return {"status": status, "header": header, "payment": receipt, "body": _body}
 
     # -- main -----------------------------------------------------------
     def run(self) -> dict:

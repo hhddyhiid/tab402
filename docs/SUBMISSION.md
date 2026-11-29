@@ -13,7 +13,7 @@ permission and direct supervision.
 | Requirement (from the official page) | Status | Where |
 |---|---|---|
 | Public GitHub repository with clean, readable code | ready to push | this folder (`contracts/`, `server/`, `agent/`, `web/`, `ops/`, `lib/`, `docs/`, `evidence/`) |
-| Aevum blockchain integration evidence | **done on chain** | factory `0x02ab78640b6203Bcd9d1b22974c13c38EbBe452e`, tab `0x238b9Ec92292D89d4b3C9AC7768c24BeC87A4572`, 5 `Charged` receipts (see README table) |
+| Aevum blockchain integration evidence | **done on chain** | factory `0x5dD71BbaFeB36CF99D221303D8509C75735081aC`, tab `0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5`, 5 `Charged` receipts (see README table) |
 | Live deployment / working demo | runs locally with `make serve`; full flow reproducible with `make testnet` and `make demo` | `server/`, `web/`, `ops/` |
 | Project documentation | done | `README.md`, `docs/ARCHITECTURE.md`, `TEST_REPORT.md` |
 | Video pitch and demo | script ready, recording pending | `docs/DEMO_SCRIPT.md` |
@@ -67,7 +67,7 @@ address. When the verifier returns:
 
 ```bash
 cd contracts
-forge verify-contract 0x238b9Ec92292D89d4b3C9AC7768c24BeC87A4572 src/SpendTab.sol:SpendTab \
+forge verify-contract 0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5 src/SpendTab.sol:SpendTab \
   --chain-id 44005 --verifier blockscout --verifier-url https://explorer-test.qday.info/api/ \
   --constructor-args $(cast abi-encode "constructor(address,address)" \
       0x456569838f1d43009A91ebA4263147Afd7233483 \
@@ -90,3 +90,10 @@ run in `evidence/` is the fallback, not the primary material.
 
 The engineering work — contracts, tests, live run, dashboard, agent, merchant API and docs — is
 complete and verified on chain.
+
+## Audit
+
+The contracts, merchant server, agent client and dashboard were reviewed by two independent
+external models (XingChi `gpt-6.1-sol` and Google `gemini-4-hydrogen-xhigh` via Antigravity) plus
+a self-review round. Every finding was reproduced locally before it was acted on; the fixes are in
+this build, which is the deployment listed above. See [`AUDIT_REPORT.md`](AUDIT_REPORT.md).

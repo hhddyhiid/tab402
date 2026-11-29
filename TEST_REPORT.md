@@ -2,59 +2,77 @@
 
 Generated 2026-11-29 from `forge test` (solc 0.8.24, `evm_version = shanghai`, optimizer on, via-ir).
 
-**44 tests passed, 0 failed** — 41 unit, boundary, permission and fuzz tests, plus 3 integration tests that fork the live QDay Aevum testnet state (chain 44005).
+**57 tests passed, 0 failed** — 54 unit, boundary, permission, audit-regression and fuzz tests, plus 3 integration tests that fork the live QDay Aevum testnet state (chain 44005).
 
-## Unit, boundary and fuzz suite — `contracts/test/SpendTab.t.sol`
+## Unit, boundary, audit-regression and fuzz suite — `contracts/test/SpendTab.t.sol`
 
 | test | result | gas |
 |---|---|---|
-| `testAgentCanRevokeItself` | pass | 146,027 |
-| `testChargeHappyPath` | pass | 273,233 |
-| `testChargeReplayReverts` | pass | 263,066 |
-| `testChargeWithExpiredDeadlineReverts` | pass | 167,985 |
-| `testChargeWithWrongSignerReverts` | pass | 174,711 |
-| `testChargeZeroAmountAndZeroPayeeRevert` | pass | 177,639 |
-| `testChildCannotBeBroaderThanParent` | pass | 167,114 |
-| `testChildSharesParentWindowBudget` | pass | 445,874 |
-| `testChildSpendDebitsParent` | pass | 437,460 |
-| `testDeepDescendantBlockedByRevokedAncestor` | pass | 573,531 |
-| `testDelegationRequiresFlag` | pass | 163,534 |
-| `testDepositMovesFunds` | pass | 69,612 |
-| `testDepositZeroReverts` | pass | 11,409 |
-| `testDepthLimit` | pass | 865,084 |
-| `testFactoryDeterministicAddress` | pass | 2,030,030 |
-| `testFactoryRejectsDoubleCreateAndForeignOwner` | pass | 1,994,921 |
-| `testInsufficientTabBalance` | pass | 240,198 |
-| `testOnlyParentKeyMayOpenChild` | pass | 162,183 |
-| `testOpenRootOnlyOwner` | pass | 15,047 |
-| `testOpenSessionRejectsBadPolicies` | pass | 32,921 |
-| `testPayeeAllowlist` | pass | 330,169 |
-| `testPerChargeCap` | pass | 177,339 |
-| `testPreviewAgreesWithChargeForEveryLimit` | pass | 339,260 |
-| `testPreviewCodes` | pass | 211,195 |
-| `testPreviewWindowAndExpiry` | pass | 309,190 |
-| `testRemaining` | pass | 261,851 |
-| `testRemainingOfChildIsMinOfChain` | pass | 386,736 |
-| `testRevokedSessionBlocksCharges` | pass | 159,840 |
-| `testRevokingParentKillsDirectChildren` | pass | 294,829 |
-| `testSessionCountAndView` | pass | 166,315 |
-| `testSessionExpiry` | pass | 175,678 |
-| `testSignatureDoesNotTransferToAnotherPayee` | pass | 176,676 |
-| `testThirdPartyCannotRevoke` | pass | 159,864 |
-| `testTotalCap` | pass | 401,470 |
-| `testUnknownSessionReverts` | pass | 25,238 |
-| `testWindowCapAndRollover` | pass | 368,625 |
-| `testWithdrawMoreThanBalanceReverts` | pass | 23,201 |
-| `testWithdrawOnlyOwner` | pass | 41,766 |
+| `testAgentCanRevokeItself` | pass | 146,697 |
+| `testAllowlistToggle` | pass | 262,085 |
+| `testChargeHappyPath` | pass | 277,594 |
+| `testChargeReplayReverts` | pass | 267,126 |
+| `testChargeWithExpiredDeadlineReverts` | pass | 169,141 |
+| `testChargeWithWrongSignerReverts` | pass | 178,611 |
+| `testChargeZeroAmountAndZeroPayeeRevert` | pass | 178,941 |
+| `testChildCannotBeBroaderThanParent` | pass | 170,933 |
+| `testChildCannotOutliveParentAndParentCanRevokeChild` | pass | 285,865 |
+| `testChildSharesParentWindowBudget` | pass | 452,404 |
+| `testChildSpendDebitsParent` | pass | 444,225 |
+| `testDeepDescendantBlockedByRevokedAncestor` | pass | 588,995 |
+| `testDelegationRequiresFlag` | pass | 166,009 |
+| `testDepositMovesFunds` | pass | 72,212 |
+| `testDepositZeroReverts` | pass | 16,527 |
+| `testDepthLimit` | pass | 723,570 |
+| `testDescendantOfRevokedChainCannotDelegate` | pass | 294,880 |
+| `testExpiredSessionCannotDelegate` | pass | 165,654 |
+| `testFactoryDeterministicAddress` | pass | 2,506,756 |
+| `testFactoryRejectsDoubleCreateAndAllowsRelayedCreate` | pass | 4,958,519 |
+| `testFuzzChargeAccounting` | pass | 0 |
+| `testFuzzChildNeverExceedsParentTotal` | pass | 0 |
+| `testFuzzLifetimeCapHolds` | pass | 0 |
+| `testInitialAllowlistIsBounded` | pass | 24,820 |
+| `testInsufficientTabBalance` | pass | 244,076 |
+| `testMemoIsPartOfTheSignature` | pass | 278,490 |
+| `testOnlyParentKeyMayOpenChild` | pass | 163,651 |
+| `testOpenRootOnlyOwner` | pass | 15,771 |
+| `testOpenSessionRejectsBadPolicies` | pass | 36,220 |
+| `testOpenSessionWithInitialAllowlist` | pass | 352,315 |
+| `testPayeeAllowlist` | pass | 359,625 |
+| `testPerChargeCap` | pass | 181,195 |
+| `testPreviewAgreesWithChargeForEveryLimit` | pass | 347,255 |
+| `testPreviewCodes` | pass | 243,252 |
+| `testPreviewMirrorsChargeForZeroInputsAndBalance` | pass | 197,441 |
+| `testPreviewWindowAndExpiry` | pass | 314,940 |
+| `testRemaining` | pass | 268,615 |
+| `testRemainingAfterRevocationAndClamping` | pass | 294,069 |
+| `testRemainingOfChildIsMinOfChain` | pass | 394,047 |
+| `testRemovingLastPayeeFailsClosed` | pass | 292,310 |
+| `testRevocationCostDoesNotGrowWithSessions` | pass | 25,120,226 |
+| `testRevokedSessionBlocksCharges` | pass | 163,263 |
+| `testRevokedSessionCannotDelegate` | pass | 168,404 |
+| `testRevokingParentBlocksDirectChildren` | pass | 333,630 |
+| `testSessionCountAndView` | pass | 167,487 |
+| `testSessionExpiry` | pass | 179,578 |
+| `testSignatureDoesNotTransferToAnotherPayee` | pass | 180,686 |
+| `testStatusView` | pass | 164,336 |
+| `testThirdPartyCannotRevoke` | pass | 161,376 |
+| `testTotalCap` | pass | 407,030 |
+| `testUnknownSessionReverts` | pass | 25,508 |
+| `testWindowCapAndRollover` | pass | 374,397 |
+| `testWithdrawMoreThanBalanceReverts` | pass | 23,465 |
+| `testWithdrawOnlyOwner` | pass | 41,910 |
 
-Fuzz tests run 256 cases each over three invariants: accounting identity (tab balance + merchant receipts = deposit), the lifetime cap across window rollovers, and child-never-exceeds-parent budget.
+Fuzz tests run 256 cases each over three invariants: the accounting identity (tab balance + merchant receipts = deposit), the lifetime cap across window rollovers, and child-never-exceeds-parent budget.
+
+The audit-regression block pins the behaviour that the 2026-11-29 external review changed (see [`docs/AUDIT_REPORT.md`](docs/AUDIT_REPORT.md)): constant-cost revocation, no delegation under a revoked or expired ancestor, atomic and bounded initial allowlists, an allowlist that fails closed, `preview`/`remaining` parity with `charge`, the signed memo, depth checked at open time, `status()` naming the session that refuses a charge, and a factory that lets a relayer deploy someone's tab safely.
 
 ## Integration suite against live Aevum state — `contracts/test/fork/AevumFork.t.sol`
 
 | test | result | gas |
 |---|---|---|
-| `testForkChargeMovesRealTusd8` | pass | 326,979 |
-| `testForkPolicyStillAppliesToRealToken` | pass | 239,092 |
+| `testForkChargeMovesRealTusd8` | pass | 331,602 |
+| `testForkPolicyStillAppliesToRealToken` | pass | 243,459 |
 | `testForkRealTokenShape` | pass | 29,365 |
 
 The fork suite asserts chain id 44005, reads the real tUSD8 (6 decimals, real supply), confirms the canonical ERC-4337 v0.7 EntryPoint is deployed, funds the tab from a real tUSD8 holder inside the fork, and settles a merchant-relayed charge in real tUSD8.

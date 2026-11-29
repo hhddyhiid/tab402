@@ -4,7 +4,7 @@ pragma solidity 0.8.24;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
-import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 
 /// @title SpendTab
@@ -18,6 +18,8 @@ import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 /// @dev The agent never holds the token and never needs native gas: it signs an EIP-712
 ///      `Charge` and the merchant (or any relayer) submits it. Funds stay in this contract
 ///      until a charge succeeds, so revoking a session instantly removes the ability to spend.
+///      The token is assumed to be a standard ERC-20 without transfer fees or rebasing hooks;
+///      a fee-on-transfer token would make the merchant receive less than the charged amount.
 contract SpendTab is EIP712, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
@@ -27,10 +29,11 @@ contract SpendTab is EIP712, ReentrancyGuard {
 
     /// @notice A scoped spending authorisation handed to one agent key.
     struct Session {
-        address key; // the agent key allowed to sign charges
+        address key; // the agent key allowed to sign charges (EOA or ERC-1271 wallet)
         uint16 parent; // 0 for a root session, otherwise the session that delegated
+        uint8 depth; // 1 for a root session, up to MAX_DEPTH
         uint64 expiresAt; // unix seconds; a charge after this is refused
-        uint32 epochLength; // length of the rolling window, in seconds
+        uint32 epochLength; // length of the fixed (tumbling) budget window, in seconds
         uint64 windowStart; // start of the current window
         uint128 perChargeCap; // largest single charge
         uint128 windowCap; // most that may be spent inside one window
@@ -54,6 +57,7 @@ contract SpendTab is EIP712, ReentrancyGuard {
     }
 
     /// @dev Result codes for `preview`, so callers can explain a refusal in plain language.
+    ///      The order mirrors the checks `charge` performs.
     uint8 internal constant OK = 0;
     uint8 internal constant INACTIVE = 1;
     uint8 internal constant EXPIRED = 2;
@@ -62,9 +66,16 @@ contract SpendTab is EIP712, ReentrancyGuard {
     uint8 internal constant WINDOW = 5;
     uint8 internal constant TOTAL = 6;
     uint8 internal constant DEPTH = 7;
+    uint8 internal constant ZERO_PAYEE = 8;
+    uint8 internal constant ZERO_AMOUNT = 9;
+    uint8 internal constant BALANCE = 10;
+    uint8 internal constant UNKNOWN = 11;
 
     uint8 public constant MAX_DEPTH = 4;
     uint16 public constant ROOT = 0;
+    /// @notice Bound on the allowlist a session can be opened with, so one call cannot be made
+    ///         arbitrarily expensive.
+    uint256 public constant MAX_INITIAL_PAYEES = 32;
 
     // ---------------------------------------------------------------------
     // Immutables and storage
@@ -75,14 +86,18 @@ contract SpendTab is EIP712, ReentrancyGuard {
 
     uint16 public lastSessionId;
     mapping(uint16 => Session) private _sessions;
-    /// @notice Payee allowlist per session. An empty allowlist means "any payee".
+    /// @notice Payee allowlist per session. Only consulted while `hasAllowlist` is true.
     mapping(uint16 => mapping(address => bool)) public payeeAllowed;
+    /// @notice Number of payees currently on the allowlist; 0 means the list can be disabled.
+    mapping(uint16 => uint32) public allowlistCount;
+    /// @notice True while the session's payee allowlist is enforced.
     mapping(uint16 => bool) public hasAllowlist;
     /// @notice One charge per order id per session; the same order can never be paid twice.
     mapping(uint16 => mapping(bytes32 => bool)) public orderUsed;
 
-    bytes32 private constant CHARGE_TYPEHASH =
-        keccak256("Charge(uint256 sessionId,address payee,uint256 amount,bytes32 orderId,uint256 deadline)");
+    bytes32 private constant CHARGE_TYPEHASH = keccak256(
+        "Charge(uint256 sessionId,address payee,uint256 amount,bytes32 orderId,uint256 deadline,bytes32 memo)"
+    );
 
     // ---------------------------------------------------------------------
     // Events
@@ -94,6 +109,7 @@ contract SpendTab is EIP712, ReentrancyGuard {
         uint16 indexed sessionId,
         uint16 indexed parent,
         address indexed key,
+        uint8 depth,
         uint128 perChargeCap,
         uint128 windowCap,
         uint128 totalCap,
@@ -104,6 +120,7 @@ contract SpendTab is EIP712, ReentrancyGuard {
     );
     event SessionRevoked(uint16 indexed sessionId, address indexed by);
     event PayeeAllowlisted(uint16 indexed sessionId, address indexed payee, bool allowed);
+    event AllowlistToggled(uint16 indexed sessionId, bool enabled);
     event Charged(
         uint16 indexed sessionId,
         address indexed payee,
@@ -139,6 +156,8 @@ contract SpendTab is EIP712, ReentrancyGuard {
     error DeadlineExpired(uint256 deadline);
     error InsufficientBalance(uint256 requested, uint256 available);
     error NotRevocable();
+    error TooManySessions();
+    error AllowlistEmpty(uint16 sessionId);
 
     // ---------------------------------------------------------------------
     // Construction
@@ -160,9 +179,10 @@ contract SpendTab is EIP712, ReentrancyGuard {
     // ---------------------------------------------------------------------
 
     /// @notice Move `amount` of tUSD8 into the tab. Anyone may top up; the money is the owner's.
-    function deposit(uint256 amount) external {
+    function deposit(uint256 amount) external nonReentrant {
         if (amount == 0) revert ZeroAmount();
-        // Measure the delta so a fee-on-transfer token cannot under-credit the tab.
+        // Credit what actually arrived, so a token that deducts a fee on transfer cannot
+        // over-report the deposit.
         uint256 before = token.balanceOf(address(this));
         token.safeTransferFrom(msg.sender, address(this), amount);
         uint256 received = token.balanceOf(address(this)) - before;
@@ -184,19 +204,30 @@ contract SpendTab is EIP712, ReentrancyGuard {
     // ---------------------------------------------------------------------
 
     /// @notice Open a root session (owner only) or a delegated sub-session (parent key only).
-    /// @param parent ROOT for a root session, otherwise the id of a session with `allowDelegate`.
-    function openSession(address key, uint16 parent, Policy calldata policy)
+    /// @param parent ROOT for a root session, otherwise the id of a live session with
+    ///        `allowDelegate`.
+    /// @param allowPayees Optional initial payee allowlist, applied atomically with the session
+    ///        so there is no window in which a freshly opened session may pay anyone.
+    function openSession(address key, uint16 parent, Policy calldata policy, address[] calldata allowPayees)
         external
         returns (uint16 sessionId)
     {
         if (key == address(0)) revert ZeroAddress();
+        if (allowPayees.length > MAX_INITIAL_PAYEES) revert InvalidPolicy();
+        uint8 depth = 1;
         if (parent == ROOT) {
             if (msg.sender != owner) revert NotOwner();
         } else {
             Session storage p = _sessions[parent];
             if (p.key == address(0)) revert UnknownSession(parent);
             if (msg.sender != p.key) revert NotSessionKey();
+            // A revoked or expired session can no longer delegate, and neither can any session
+            // below a revoked ancestor: otherwise a compromised key would keep spawning children
+            // (and burn session ids) after the owner cut it off.
+            _requireLiveChain(parent);
             if (!p.allowDelegate) revert DelegateNotAllowed(parent);
+            if (p.depth >= MAX_DEPTH) revert DepthExceeded();
+            depth = p.depth + 1;
             // A child may never be broader than its parent. Remaining budget is checked
             // dynamically at charge time by walking the chain; these static checks just
             // reject policies that could never be honoured.
@@ -204,13 +235,16 @@ contract SpendTab is EIP712, ReentrancyGuard {
                 revert InvalidPolicy();
             }
             if (policy.totalCap > p.totalCap) revert InvalidPolicy();
+            if (policy.expiresAt > p.expiresAt) revert InvalidPolicy();
         }
         _validate(policy);
+        if (lastSessionId == type(uint16).max) revert TooManySessions();
 
         sessionId = ++lastSessionId;
         _sessions[sessionId] = Session({
             key: key,
             parent: parent,
+            depth: depth,
             expiresAt: policy.expiresAt,
             epochLength: policy.epochLength,
             windowStart: uint64(block.timestamp),
@@ -224,10 +258,15 @@ contract SpendTab is EIP712, ReentrancyGuard {
             label: policy.label
         });
 
+        for (uint256 i = 0; i < allowPayees.length; ++i) {
+            _allowPayee(sessionId, allowPayees[i]);
+        }
+
         emit SessionOpened(
             sessionId,
             parent,
             key,
+            depth,
             policy.perChargeCap,
             policy.windowCap,
             policy.totalCap,
@@ -239,34 +278,40 @@ contract SpendTab is EIP712, ReentrancyGuard {
     }
 
     /// @notice Revoke a session. The owner may revoke any session; a session key may revoke
-    ///         itself (an agent that notices it is compromised can stop its own spending).
-    /// @dev Revoking a session also deactivates its direct children. Deeper descendants keep
-    ///      their own flag but can no longer charge, because every charge verifies the whole
-    ///      ancestor chain.
+    ///         itself, and an ancestor key may revoke a descendant it delegated to.
+    /// @dev Constant cost: this only flips one flag. Descendants keep their own flag, but they
+    ///      can no longer charge because every charge verifies the whole ancestor chain —
+    ///      `status` and `preview` report which session in the chain refused it.
     function revokeSession(uint16 sessionId) external {
         Session storage s = _sessions[sessionId];
         if (s.key == address(0)) revert UnknownSession(sessionId);
-        if (msg.sender != owner && msg.sender != s.key) revert NotRevocable();
+        if (msg.sender != owner && msg.sender != s.key && !_isAncestorKey(sessionId, msg.sender)) {
+            revert NotRevocable();
+        }
+        if (!s.active) return; // already revoked: keep the call cheap and idempotent
         s.active = false;
         emit SessionRevoked(sessionId, msg.sender);
-
-        for (uint16 i = 1; i <= lastSessionId; ++i) {
-            Session storage child = _sessions[i];
-            if (child.active && child.parent == sessionId) {
-                child.active = false;
-                emit SessionRevoked(i, msg.sender);
-            }
-        }
     }
 
-    /// @notice Owner-only allowlist edit. With no payee allowlisted, the session may pay anyone.
+    /// @notice Add or remove one payee from a session's allowlist (owner only). Adding the first
+    ///         payee enables the allowlist. Removing the last one leaves the session refusing
+    ///         every payee — fail closed — until the owner explicitly clears the list with
+    ///         `setAllowlistEnabled(id, false)`; an allowlist never opens by itself.
     function setPayeeAllowed(uint16 sessionId, address payee, bool allowed) external onlyOwner {
         Session storage s = _sessions[sessionId];
         if (s.key == address(0)) revert UnknownSession(sessionId);
         if (payee == address(0)) revert ZeroAddress();
-        payeeAllowed[sessionId][payee] = allowed;
-        if (allowed) hasAllowlist[sessionId] = true;
-        emit PayeeAllowlisted(sessionId, payee, allowed);
+        _setPayee(sessionId, payee, allowed);
+    }
+
+    /// @notice Turn the payee allowlist on or off explicitly (owner only). Enabling requires at
+    ///         least one allowed payee, so the owner cannot freeze a session by accident.
+    function setAllowlistEnabled(uint16 sessionId, bool enabled) external onlyOwner {
+        Session storage s = _sessions[sessionId];
+        if (s.key == address(0)) revert UnknownSession(sessionId);
+        if (enabled && allowlistCount[sessionId] == 0) revert AllowlistEmpty(sessionId);
+        hasAllowlist[sessionId] = enabled;
+        emit AllowlistToggled(sessionId, enabled);
     }
 
     // ---------------------------------------------------------------------
@@ -275,7 +320,8 @@ contract SpendTab is EIP712, ReentrancyGuard {
 
     /// @notice Settle one signed charge. Callable by anyone (typically the merchant or a
     ///         relayer); the signature must come from the session key it spends under.
-    /// @param memo Optional opaque tag (e.g. an invoice or request hash) for the audit trail.
+    /// @param memo Opaque tag that is part of the signature (e.g. the hash of the resource the
+    ///        payment is for), so it cannot be rewritten by the relayer.
     function charge(
         uint16 sessionId,
         address payee,
@@ -292,7 +338,8 @@ contract SpendTab is EIP712, ReentrancyGuard {
 
         Session storage s = _sessions[sessionId];
         if (s.key == address(0)) revert UnknownSession(sessionId);
-        if (ECDSA.recover(_chargeDigest(sessionId, payee, amount, orderId, deadline), signature) != s.key) {
+        // SignatureChecker verifies EOAs and ERC-1271 contract wallets alike.
+        if (!SignatureChecker.isValidSignatureNow(s.key, _chargeDigest(sessionId, payee, amount, orderId, deadline, memo), signature)) {
             revert BadSignature();
         }
 
@@ -308,19 +355,27 @@ contract SpendTab is EIP712, ReentrancyGuard {
         emit Charged(sessionId, payee, amount, orderId, s.key, s.windowSpent, s.totalSpent, memo);
     }
 
-    /// @notice Dry-run a charge: returns (code, failingSessionId) without changing state.
-    ///         Codes: 0 ok, 1 inactive, 2 expired, 3 payee, 4 per-charge cap, 5 window cap,
-    ///         6 total cap, 7 depth/unknown ancestor. Off-chain agents and the merchant use
-    ///         this to refuse a payment before signing or relaying it.
+    /// @notice Dry-run a charge without changing state, with the same checks and order as
+    ///         `charge`. Codes: 0 ok, 1 inactive, 2 expired, 3 payee, 4 per-charge cap,
+    ///         5 window cap, 6 total cap, 7 depth, 8 zero payee, 9 zero amount, 10 tab balance,
+    ///         11 unknown session. Signature, deadline and replay are up to the caller.
     function preview(uint16 sessionId, address payee, uint128 amount)
         external
         view
         returns (uint8 code, uint16 failingSessionId)
     {
+        if (payee == address(0)) return (ZERO_PAYEE, sessionId);
+        if (amount == 0) return (ZERO_AMOUNT, sessionId);
+        if (sessionId == ROOT || _sessions[sessionId].key == address(0)) return (UNKNOWN, sessionId);
         (code, failingSessionId) = _checkPolicy(sessionId, payee, amount);
+        if (code != OK) return (code, failingSessionId);
+        if (amount > token.balanceOf(address(this))) return (BALANCE, sessionId);
+        return (OK, 0);
     }
 
-    /// @notice Budget left for a session right now, already reduced to the tightest ancestor.
+    /// @notice Budget left for a session right now. A session whose chain contains a revoked or
+    ///         expired ancestor reports zero, and the per-charge figure never exceeds the window
+    ///         or lifetime budget still available.
     /// @return windowLeft what may still be spent in the current window
     /// @return totalLeft what may still be spent over the session's life
     /// @return perChargeLeft largest single charge the session may still make
@@ -329,7 +384,22 @@ contract SpendTab is EIP712, ReentrancyGuard {
         view
         returns (uint256 windowLeft, uint256 totalLeft, uint256 perChargeLeft)
     {
-        (windowLeft, totalLeft, perChargeLeft) = _remaining(sessionId);
+        return _remaining(sessionId);
+    }
+
+    /// @notice Whether a session can spend at all right now, and which session in its chain
+    ///         refuses it when it cannot (0 when it is fine).
+    function status(uint16 sessionId) external view returns (bool live, uint16 failingSessionId, uint8 code) {
+        if (sessionId == ROOT || _sessions[sessionId].key == address(0)) return (false, sessionId, UNKNOWN);
+        uint16 id = sessionId;
+        for (uint8 d = 0; d < MAX_DEPTH && id != ROOT; ++d) {
+            Session storage s = _sessions[id];
+            if (!s.active) return (false, id, INACTIVE);
+            if (block.timestamp > s.expiresAt) return (false, id, EXPIRED);
+            id = s.parent;
+        }
+        if (id != ROOT) return (false, id, DEPTH);
+        return (true, 0, OK);
     }
 
     // ---------------------------------------------------------------------
@@ -345,12 +415,12 @@ contract SpendTab is EIP712, ReentrancyGuard {
     }
 
     /// @notice EIP-712 digest the session key signs for a charge. Exposed for clients.
-    function chargeDigest(uint16 sessionId, address payee, uint128 amount, bytes32 orderId, uint256 deadline)
+    function chargeDigest(uint16 sessionId, address payee, uint128 amount, bytes32 orderId, uint256 deadline, bytes32 memo)
         external
         view
         returns (bytes32)
     {
-        return _chargeDigest(sessionId, payee, amount, orderId, deadline);
+        return _chargeDigest(sessionId, payee, amount, orderId, deadline, memo);
     }
 
     function balance() external view returns (uint256) {
@@ -361,14 +431,14 @@ contract SpendTab is EIP712, ReentrancyGuard {
     // Internals
     // ---------------------------------------------------------------------
 
-    function _chargeDigest(uint16 sessionId, address payee, uint128 amount, bytes32 orderId, uint256 deadline)
+    function _chargeDigest(uint16 sessionId, address payee, uint128 amount, bytes32 orderId, uint256 deadline, bytes32 memo)
         internal
         view
         returns (bytes32)
     {
         return _hashTypedDataV4(
             keccak256(
-                abi.encode(CHARGE_TYPEHASH, uint256(sessionId), payee, uint256(amount), orderId, deadline)
+                abi.encode(CHARGE_TYPEHASH, uint256(sessionId), payee, uint256(amount), orderId, deadline, memo)
             )
         );
     }
@@ -379,6 +449,52 @@ contract SpendTab is EIP712, ReentrancyGuard {
         if (p.windowCap > p.totalCap) revert InvalidPolicy();
         if (p.epochLength < 60) revert InvalidPolicy();
         if (p.expiresAt <= block.timestamp) revert ExpiryInPast();
+    }
+
+    function _allowPayee(uint16 sessionId, address payee) internal {
+        if (payee == address(0)) revert ZeroAddress();
+        if (!payeeAllowed[sessionId][payee]) {
+            payeeAllowed[sessionId][payee] = true;
+            allowlistCount[sessionId] += 1;
+            hasAllowlist[sessionId] = true;
+            emit PayeeAllowlisted(sessionId, payee, true);
+        }
+    }
+
+    function _setPayee(uint16 sessionId, address payee, bool allowed) internal {
+        bool current = payeeAllowed[sessionId][payee];
+        if (current == allowed) return;
+        payeeAllowed[sessionId][payee] = allowed;
+        if (allowed) {
+            allowlistCount[sessionId] += 1;
+            hasAllowlist[sessionId] = true;
+        } else {
+            allowlistCount[sessionId] -= 1;
+        }
+        emit PayeeAllowlisted(sessionId, payee, allowed);
+    }
+
+    /// @dev Reverts unless `sessionId` and every ancestor is active and unexpired.
+    function _requireLiveChain(uint16 sessionId) internal view {
+        uint16 id = sessionId;
+        for (uint8 d = 0; d < MAX_DEPTH && id != ROOT; ++d) {
+            Session storage s = _sessions[id];
+            if (!s.active) revert SessionInactive(id);
+            if (block.timestamp > s.expiresAt) revert SessionExpired(id);
+            id = s.parent;
+        }
+        if (id != ROOT) revert DepthExceeded();
+    }
+
+    /// @dev True when `account` is the key of a session in `sessionId`'s ancestor chain.
+    function _isAncestorKey(uint16 sessionId, address account) internal view returns (bool) {
+        uint16 id = _sessions[sessionId].parent;
+        for (uint8 d = 0; d < MAX_DEPTH && id != ROOT; ++d) {
+            Session storage s = _sessions[id];
+            if (s.key == account) return true;
+            id = s.parent;
+        }
+        return false;
     }
 
     /// @dev Checks the whole ancestor chain and, only if every level passes, records the
@@ -424,7 +540,6 @@ contract SpendTab is EIP712, ReentrancyGuard {
         view
         returns (uint8 code, uint16 failingSessionId)
     {
-        if (sessionId == ROOT || _sessions[sessionId].key == address(0)) return (DEPTH, sessionId);
         uint16 id = sessionId;
         for (uint8 d = 0; d < MAX_DEPTH && id != ROOT; ++d) {
             Session storage s = _sessions[id];
@@ -433,8 +548,7 @@ contract SpendTab is EIP712, ReentrancyGuard {
             if (hasAllowlist[id] && !payeeAllowed[id][payee]) return (PAYEE, id);
             if (amount > s.perChargeCap) return (PER_CHARGE, id);
 
-            uint128 spentInWindow = s.windowSpent;
-            if (s.windowStart + s.epochLength <= block.timestamp) spentInWindow = 0;
+            uint128 spentInWindow = s.windowStart + s.epochLength <= block.timestamp ? 0 : s.windowSpent;
             if (uint256(spentInWindow) + amount > s.windowCap) return (WINDOW, id);
             if (uint256(s.totalSpent) + amount > s.totalCap) return (TOTAL, id);
 
@@ -457,6 +571,7 @@ contract SpendTab is EIP712, ReentrancyGuard {
         uint16 id = sessionId;
         for (uint8 d = 0; d < MAX_DEPTH && id != ROOT; ++d) {
             Session storage s = _sessions[id];
+            if (!s.active || block.timestamp > s.expiresAt) return (0, 0, 0);
             uint128 spentInWindow = s.windowStart + s.epochLength <= block.timestamp ? 0 : s.windowSpent;
             uint256 w = s.windowCap > spentInWindow ? uint256(s.windowCap - spentInWindow) : 0;
             uint256 t = s.totalCap > s.totalSpent ? uint256(s.totalCap - s.totalSpent) : 0;
@@ -466,14 +581,12 @@ contract SpendTab is EIP712, ReentrancyGuard {
             id = s.parent;
         }
         if (id != ROOT) return (0, 0, 0);
+
+        // A single charge can never exceed what the window, the lifetime budget or the tab
+        // balance still allow, so this figure is the amount the agent can actually sign for.
+        if (windowLeft < perChargeLeft) perChargeLeft = windowLeft;
+        if (totalLeft < perChargeLeft) perChargeLeft = totalLeft;
+        uint256 bal = token.balanceOf(address(this));
+        if (bal < perChargeLeft) perChargeLeft = bal;
     }
-
-    function _windowSpentAfter(uint16 sessionId) internal view returns (uint256) {
-        Session storage s = _sessions[sessionId];
-        if (s.windowStart + s.epochLength <= block.timestamp) return 0;
-        return s.windowSpent;
-    }
-
-    // solhint-disable-next-line no-unused-private-class-members
-
 }

@@ -28,6 +28,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from lib import tab402  # noqa: E402
 
+MAX_RESPONSE = 1 << 20  # a merchant response larger than this is not a receipt we need
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A signed payment must never follow a redirect: the header would go to another origin."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
+        return None
+
 
 @dataclass
 class Step:
@@ -76,9 +85,10 @@ class Agent:
         req = urllib.request.Request(url, headers={"accept": "application/json"})
         if payment:
             req.add_header("X-PAYMENT", payment)
+        opener = urllib.request.build_opener(_NoRedirect)
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                body = resp.read().decode()
+            with opener.open(req, timeout=30) as resp:
+                body = resp.read(MAX_RESPONSE).decode()
                 return resp.status, dict(resp.headers), json.loads(body) if body else {}
         except urllib.error.HTTPError as exc:
             body = exc.read().decode()
@@ -89,7 +99,9 @@ class Agent:
             return exc.code, dict(exc.headers), payload
 
     # ------------------------------------------------------------------
-    def buy(self, server: str, resource: str) -> BuyResult:
+    def buy(self, server: str, resource: str, max_price: int | None = None) -> BuyResult:
+        """Buy one resource. `max_price` is a local ceiling: a challenge above it is refused
+        before signing, so a hostile or compromised merchant cannot quote a larger amount."""
         steps: list[Step] = []
         url = server.rstrip("/") + resource
 
@@ -100,7 +112,12 @@ class Agent:
             return BuyResult(False, status, steps, reason="expected a 402 challenge, got something else")
 
         accepts = (body.get("accepts") or [{}])[0]
-        price = int(accepts.get("maxAmountRequired", body.get("price", 0)))
+        if not isinstance(accepts, dict):
+            return BuyResult(False, 402, steps, reason="challenge is not an object")
+        try:
+            price = int(accepts.get("maxAmountRequired", body.get("price", 0)))
+        except (TypeError, ValueError):
+            return BuyResult(False, 402, steps, reason="challenge has no usable price")
         payee = accepts.get("payTo") or body.get("payTo")
         network = accepts.get("network", "")
         steps.append(
@@ -110,6 +127,25 @@ class Agent:
                 f"402 from {network}: {tab402.fmt(price)} tUSD8 to {payee[:10]}… for {accepts.get('resource', resource)}",
             )
         )
+
+        # 2a. The challenge must be for *this* tab on *this* chain, and it must carry the order id
+        #     the merchant will remember. A merchant that cannot produce either is not one we pay.
+        problems = []
+        if max_price is not None and price > max_price:
+            problems.append(f"challenge asks {tab402.fmt(price)}, above the {tab402.fmt(max_price)} ceiling")
+        if accepts.get("chainId") not in (None, self.w3.eth.chain_id):
+            problems.append(f"chain id {accepts.get('chainId')} is not {self.w3.eth.chain_id}")
+        if accepts.get("tab") and accepts["tab"].lower() != self.tab.address.lower():
+            problems.append("challenge is for another tab")
+        try:
+            order_id = bytes.fromhex(str(accepts["orderId"]).removeprefix("0x"))
+        except Exception:
+            order_id = b""
+        if len(order_id) != 32:
+            problems.append("challenge has no usable orderId")
+        if problems:
+            steps.append(Step(3, "refuse", "challenge failed verification: " + "; ".join(problems), ok=False))
+            return BuyResult(False, 402, steps, reason="; ".join(problems))
 
         # 2. Local budget guard (the chain enforces the same limits again).
         window_left, total_left, per_charge_left = tab402.remaining(self.tab, self.session_id)
@@ -130,15 +166,17 @@ class Agent:
             steps.append(Step(4, "refuse", f"local guard: {reason} - not signing", ok=False))
             return BuyResult(False, 402, steps, reason=reason)
 
-        # 3. Sign the charge (the key never leaves the agent).
-        order_id = secrets.token_bytes(32)
+        # 3. Sign the charge (the key never leaves the agent). The memo commits to the resource
+        #    path and is part of the signature, so the merchant can prove what this paid for.
         deadline = int(time.time()) + 240
-        memo = tab402.Web3.keccak(text=f"{self.label}:{resource}")
+        memo = tab402.resource_memo(resource)
         signature = tab402.sign_charge(
             self.key, tab402.Web3.to_checksum_address(self.tab.address), self.w3.eth.chain_id,
-            self.session_id, payee, price, order_id, deadline,
+            self.session_id, payee, price, order_id, deadline, memo,
         )
-        steps.append(Step(4, "sign", f"EIP-712 Charge signed by {self.address[:10]}… (no gas, no token)"))
+        steps.append(
+            Step(4, "sign", f"EIP-712 Charge signed by {self.address[:10]}… for order {order_id.hex()[:8]}… (no gas, no token)")
+        )
 
         # 4. Retry with the payment inside the header.
         payload = {

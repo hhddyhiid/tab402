@@ -38,7 +38,11 @@ REASON = {
     4: "amount above the per-charge cap",
     5: "window budget exhausted",
     6: "lifetime budget exhausted",
-    7: "unknown session or delegation depth exceeded",
+    7: "delegation depth exceeded",
+    8: "zero payee",
+    9: "zero amount",
+    10: "tab balance too low",
+    11: "unknown session",
 }
 
 
@@ -80,9 +84,12 @@ def connect(rpc: str | None = None) -> Web3:
     return w3
 
 
-def deploy(w3: Web3, acct: Any, art: Artifact, *args: Any, gas: int = 3_000_000) -> Contract:
+def deploy(w3: Web3, acct: Any, art: Artifact, *args: Any, gas: int | None = None) -> Contract:
     factory = w3.eth.contract(abi=art.abi, bytecode=art.bytecode)
-    nonce = w3.eth.get_transaction_count(acct.address)
+    nonce = w3.eth.get_transaction_count(acct.address, "pending")
+    if gas is None:
+        # SpendTab's creation code is embedded in the factory's, so estimate instead of guessing.
+        gas = int(factory.constructor(*args).estimate_gas({"from": acct.address}) * 1.25) + 10_000
     tx = factory.constructor(*args).build_transaction(
         {
             "from": acct.address,
@@ -100,12 +107,12 @@ def deploy(w3: Web3, acct: Any, art: Artifact, *args: Any, gas: int = 3_000_000)
     return w3.eth.contract(address=rc.contractAddress, abi=art.abi)
 
 
-def send(w3: Web3, acct: Any, fn: Any, gas: int = 2_000_000, value: int = 0) -> dict:
+def send(w3: Web3, acct: Any, fn: Any, gas: int = 2_000_000, value: int = 0, on_broadcast: Any = None) -> dict:
     """Sign and send one contract call, wait for the receipt, and return it."""
     tx = fn.build_transaction(
         {
             "from": acct.address,
-            "nonce": w3.eth.get_transaction_count(acct.address),
+            "nonce": w3.eth.get_transaction_count(acct.address, "pending"),
             "gas": gas,
             "gasPrice": w3.eth.gas_price,
             "chainId": w3.eth.chain_id,
@@ -114,6 +121,9 @@ def send(w3: Web3, acct: Any, fn: Any, gas: int = 2_000_000, value: int = 0) -> 
     )
     signed = acct.sign_transaction(tx)
     h = w3.eth.send_raw_transaction(signed.raw_transaction)
+    if on_broadcast is not None:
+        # record the hash before waiting, so a lost receipt can be reconciled instead of retried
+        on_broadcast(h.to_0x_hex())
     rc = w3.eth.wait_for_transaction_receipt(h)
     if rc["status"] != 1:
         raise RuntimeError(f"transaction reverted: {rc['transactionHash'].to_0x_hex()}")
@@ -126,20 +136,37 @@ def send_native(w3: Web3, acct: Any, to: str, amount: int, gas: int = 60_000) ->
         "from": acct.address,
         "to": Web3.to_checksum_address(to),
         "value": amount,
-        "nonce": w3.eth.get_transaction_count(acct.address),
+        "nonce": w3.eth.get_transaction_count(acct.address, "pending"),
         "gas": gas,
         "gasPrice": w3.eth.gas_price,
         "chainId": w3.eth.chain_id,
     }
     signed = acct.sign_transaction(tx)
     h = w3.eth.send_raw_transaction(signed.raw_transaction)
+    if on_broadcast is not None:
+        # record the hash before waiting, so a lost receipt can be reconciled instead of retried
+        on_broadcast(h.to_0x_hex())
     rc = w3.eth.wait_for_transaction_receipt(h)
     if rc["status"] != 1:
         raise RuntimeError(f"transaction reverted: {rc['transactionHash'].to_0x_hex()}")
     return rc
 
 
-def typed_data(tab_address: str, chain_id: int, session_id: int, payee: str, amount: int, order_id: bytes, deadline: int) -> dict:
+def resource_memo(resource: str) -> bytes:
+    """The memo commits a charge to one resource path, and the signature covers it."""
+    return Web3.keccak(text=resource)
+
+
+def typed_data(
+    tab_address: str,
+    chain_id: int,
+    session_id: int,
+    payee: str,
+    amount: int,
+    order_id: bytes,
+    deadline: int,
+    memo: bytes = b"\x00" * 32,
+) -> dict:
     return {
         "types": {
             "EIP712Domain": [
@@ -154,6 +181,7 @@ def typed_data(tab_address: str, chain_id: int, session_id: int, payee: str, amo
                 {"name": "amount", "type": "uint256"},
                 {"name": "orderId", "type": "bytes32"},
                 {"name": "deadline", "type": "uint256"},
+                {"name": "memo", "type": "bytes32"},
             ],
         },
         "primaryType": "Charge",
@@ -169,13 +197,24 @@ def typed_data(tab_address: str, chain_id: int, session_id: int, payee: str, amo
             "amount": int(amount),
             "orderId": order_id,
             "deadline": int(deadline),
+            "memo": memo,
         },
     }
 
 
-def sign_charge(agent_key: str, tab_address: str, chain_id: int, session_id: int, payee: str, amount: int, order_id: bytes, deadline: int) -> str:
+def sign_charge(
+    agent_key: str,
+    tab_address: str,
+    chain_id: int,
+    session_id: int,
+    payee: str,
+    amount: int,
+    order_id: bytes,
+    deadline: int,
+    memo: bytes = b"\x00" * 32,
+) -> str:
     """EIP-712 signature the agent key hands to the merchant. The key stays local."""
-    data = typed_data(tab_address, chain_id, session_id, payee, amount, order_id, deadline)
+    data = typed_data(tab_address, chain_id, session_id, payee, amount, order_id, deadline, memo)
     signed = Account.sign_typed_data(agent_key, full_message=data)
     return signed.signature.to_0x_hex()
 
@@ -196,18 +235,25 @@ def session(tab: Contract, session_id: int) -> dict:
         "id": session_id,
         "key": s[0],
         "parent": int(s[1]),
-        "expiresAt": int(s[2]),
-        "epochLength": int(s[3]),
-        "windowStart": int(s[4]),
-        "perChargeCap": int(s[5]),
-        "windowCap": int(s[6]),
-        "totalCap": int(s[7]),
-        "windowSpent": int(s[8]),
-        "totalSpent": int(s[9]),
-        "allowDelegate": s[10],
-        "active": s[11],
-        "label": s[12].hex(),
+        "depth": int(s[2]),
+        "expiresAt": int(s[3]),
+        "epochLength": int(s[4]),
+        "windowStart": int(s[5]),
+        "perChargeCap": int(s[6]),
+        "windowCap": int(s[7]),
+        "totalCap": int(s[8]),
+        "windowSpent": int(s[9]),
+        "totalSpent": int(s[10]),
+        "allowDelegate": s[11],
+        "active": s[12],
+        "label": s[13].hex(),
     }
+
+
+def status(tab: Contract, session_id: int) -> dict:
+    """Liveness of a session and of its whole delegation chain."""
+    live, failing, code = tab.functions.status(int(session_id)).call()
+    return {"live": bool(live), "failing": int(failing), "code": int(code), "reason": REASON.get(int(code), "")}
 
 
 def charge(
@@ -222,10 +268,11 @@ def charge(
     memo: bytes,
     signature: str,
     gas: int = 400_000,
+    on_broadcast: Any = None,
 ) -> dict:
     """The merchant (relayer) submits the agent's signature. The agent pays no gas."""
     fn = tab.functions.charge(session_id, Web3.to_checksum_address(payee), amount, order_id, deadline, memo, signature)
-    return send(w3, relayer, fn, gas=gas)
+    return send(w3, relayer, fn, gas=gas, on_broadcast=on_broadcast)
 
 
 def _event(tab: Contract, name: str) -> ContractEvent:

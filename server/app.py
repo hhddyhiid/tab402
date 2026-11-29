@@ -10,8 +10,10 @@ Design rules that matter for the judge and for the merchant:
 
 * The **price comes from the server**, never from the client. A client that sends a smaller
   amount is refused before any chain call.
-* Every quote is bound to one resource and one order id, so a signature cannot be replayed at
-  another endpoint or twice at this one (the contract also stores the order id).
+* Every quote is bound to one resource and one order id: the challenge hands out the order id,
+  the server remembers which resource it was issued for, and the signed memo must hash to that
+  resource. A signature therefore cannot be moved to another endpoint, replayed twice, or paid
+  with an order id the server never issued (the contract stores the order id as well).
 * The **merchant pays the gas** as relayer. The agent holds no tokens and no tQDAY.
 """
 
@@ -47,6 +49,12 @@ DEPLOY_BLOCK = int(os.environ.get("DEPLOY_BLOCK", "0"))
 DEMO_MODE = os.environ.get("DEMO_MODE", "0") == "1"
 OWNER_KEY = os.environ.get("OWNER_KEY", "")
 PORT = int(os.environ.get("PORT", "8402"))
+HOST = os.environ.get("HOST", "127.0.0.1")
+DEMO_TOKEN = os.environ.get("DEMO_ADMIN_TOKEN", "")
+MAX_BODY = 8 * 1024
+MAX_PAYMENT_HEADER = 8 * 1024
+MAX_DETAIL = 300
+MIN_DEADLINE = 30  # a quote that would settle with less than this left is not worth a tx
 NETWORK = os.environ.get("NETWORK_NAME", "qday-aevum-44005")
 
 # The merchant's catalogue. Prices are in tUSD8 base units (6 decimals) and are the only
@@ -68,6 +76,147 @@ RESOURCES: dict[str, dict] = {
         "summary": "Fan-chart style forecast for the next four hours.",
     },
 }
+
+
+CHARGED_TOPIC = None
+
+
+def _has_charged_event(rc: dict, session_id: int, payee: str, amount: int, order_id: bytes) -> bool:
+    """True when the receipt carries the Charged event this payment should have produced."""
+    global CHARGED_TOPIC
+    if CHARGED_TOPIC is None:
+        CHARGED_TOPIC = "0x" + tab402.Web3.keccak(
+            text="Charged(uint16,address,uint256,bytes32,address,uint256,uint256,bytes32)"
+        ).hex()
+    def hexstr(value) -> str:
+        raw = value.hex() if hasattr(value, "hex") else str(value)
+        return raw if raw.startswith("0x") else "0x" + raw
+
+    want_order = "0x" + order_id.hex()
+    tab_addr = int(TAB_ADDRESS, 16)
+    for log in rc.get("logs", []):
+        topics = log.get("topics") or []
+        if len(topics) < 4:
+            continue
+        if hexstr(topics[0]).lower() != CHARGED_TOPIC.lower():
+            continue
+        if int(hexstr(topics[1]), 16) != session_id:
+            continue
+        if hexstr(topics[3]).lower() != want_order:
+            continue
+        if int(hexstr(log["address"]), 16) != tab_addr:
+            continue
+        return True
+    return False
+
+
+def _short(exc: Exception | str) -> str:
+    """Keep RPC error text useful but bounded and single-line."""
+    text = " ".join(str(exc).split())
+    return text[:MAX_DETAIL]
+
+
+class Quotes:
+    """Order ids this merchant issued, bound to the resource they were quoted for.
+
+    The contract already refuses to settle the same order id twice, but it has no idea which
+    resource the payment was bought for. Remembering the quote here closes that gap and stops a
+    client from inventing its own order id or reusing one across endpoints.
+    """
+
+    MAX_ENTRIES = 4096
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._quotes: dict[str, dict] = {}
+
+    def issue(self, resource: str, price: int, ttl: int) -> str:
+        now = int(time.time())
+        with self._lock:
+            # only expired quotes are ever dropped: evicting a live one would break a buyer
+            # that is in the middle of paying
+            for k in [k for k, v in self._quotes.items() if v["expiresAt"] <= now]:
+                self._quotes.pop(k, None)
+            if len(self._quotes) >= self.MAX_ENTRIES:
+                raise RoomError()
+            order_id = "0x" + secrets.token_bytes(32).hex()
+            self._quotes[order_id] = {"resource": resource, "price": price, "expiresAt": now + ttl, "used": False}
+        return order_id
+
+    def check(self, order_id: str, resource: str, price: int) -> tuple[bool, str]:
+        """Cheap validation used before any chain call."""
+        now = int(time.time())
+        with self._lock:
+            q = self._quotes.get(order_id)
+            if q is None:
+                return False, "order id was not issued by this merchant"
+            if q["resource"] != resource:
+                return False, "this order id was quoted for another resource"
+            if q["price"] != price:
+                return False, "this order id was quoted at another price"
+            if q["used"]:
+                return False, "order id already settled"
+            if q["expiresAt"] <= now:
+                self._quotes.pop(order_id, None)
+                return False, "quote expired, ask for a fresh 402"
+            return True, ""
+
+    def claim(self, order_id: str, resource: str, price: int) -> tuple[bool, str]:
+        """Reserve a quote for settlement. Returns (ok, reason)."""
+        now = int(time.time())
+        with self._lock:
+            q = self._quotes.get(order_id)
+            if q is None:
+                return False, "order id was not issued by this merchant"
+            if q["resource"] != resource:
+                return False, "this order id was quoted for another resource"
+            if q["price"] != price:
+                return False, "this order id was quoted at another price"
+            if q["used"]:
+                return False, "order id already settled"
+            if q["expiresAt"] <= now:
+                self._quotes.pop(order_id, None)
+                return False, "quote expired, ask for a fresh 402"
+            q["used"] = True
+            return True, ""
+
+    def note_tx(self, order_id: str, tx_hash: str) -> None:
+        with self._lock:
+            q = self._quotes.get(order_id)
+            if q is not None:
+                q["tx"] = tx_hash
+
+    def pending_tx(self, order_id: str) -> str | None:
+        with self._lock:
+            q = self._quotes.get(order_id)
+            return q.get("tx") if q else None
+
+    def release(self, order_id: str) -> None:
+        with self._lock:
+            q = self._quotes.get(order_id)
+            if q is not None:
+                q["used"] = False
+
+    # settled payments are kept so a retry after a lost response returns the original result
+    def remember(self, order_id: str, body: dict, receipt: dict) -> None:
+        with self._lock:
+            q = self._quotes.get(order_id)
+            if q is not None:
+                q["result"] = {"body": body, "receipt": receipt}
+
+    def recall(self, order_id: str, resource: str) -> dict | None:
+        with self._lock:
+            q = self._quotes.get(order_id)
+            if q is None or q["resource"] != resource:
+                return None
+            return q.get("result")
+
+
+class RoomError(Exception):
+    """Too many live quotes; the caller should retry rather than evict someone else's."""
+
+
+QUOTES = Quotes()
 
 
 def dataset(path: str) -> dict:
@@ -104,6 +253,12 @@ class Chain:
         )
         self.relayer = self.w3.eth.account.from_key(MERCHANT_KEY)
         self.lock = threading.Lock()
+        self._receipts: list[dict] = []
+        self._receipts_at = 0.0
+        self._receipts_lock = threading.Lock()
+        self._snapshot: dict | None = None
+        self._snapshot_at = 0.0
+        self._snapshot_lock = threading.Lock()
 
     def session_count(self) -> int:
         return int(self.tab.functions.sessionCount().call())
@@ -111,7 +266,20 @@ class Chain:
     def balance(self) -> int:
         return int(self.tab.functions.balance().call())
 
-    def receipts(self) -> list[dict]:
+    def receipts(self, ttl: float = 5.0) -> list[dict]:
+        """Cached charge log. `/api/state` is polled every few seconds by every viewer, so the
+        RPC must not be scanned once per poll."""
+        now = time.time()
+        with self._receipts_lock:
+            if self._receipts_at and now - self._receipts_at < ttl:
+                return self._receipts
+        rows = self._scan_receipts()
+        with self._receipts_lock:
+            self._receipts = rows
+            self._receipts_at = now
+        return rows
+
+    def _scan_receipts(self) -> list[dict]:
         from_block = DEPLOY_BLOCK if DEPLOY_BLOCK > 0 else max(0, self.w3.eth.block_number - 20_000)
         try:
             return tab402.charged_events(self.tab, from_block=from_block)
@@ -130,17 +298,33 @@ CHAIN: Chain | None = None
 
 
 def state() -> dict:
-    assert CHAIN is not None
+    """Whole-page snapshot, cached: the dashboard polls it every few seconds per viewer and each
+    build costs a handful of RPC calls per session."""
+    if CHAIN is None:
+        raise RuntimeError("chain not ready")
+    now = time.time()
+    with CHAIN._snapshot_lock:
+        if CHAIN._snapshot is not None and now - CHAIN._snapshot_at < 3.0:
+            return CHAIN._snapshot
+    snap = _build_state()
+    with CHAIN._snapshot_lock:
+        CHAIN._snapshot = snap
+        CHAIN._snapshot_at = time.time()
+    return snap
+
+
+def _build_state() -> dict:
     sessions = []
     for sid in range(1, CHAIN.session_count() + 1):
         s = tab402.session(CHAIN.tab, sid)
         window_left, total_left, per_charge_left = tab402.remaining(CHAIN.tab, sid)
         s["remaining"] = {"window": window_left, "total": total_left, "perCharge": per_charge_left}
+        s["status"] = tab402.status(CHAIN.tab, sid)
         sessions.append(s)
     return {
         "network": NETWORK,
         "chainId": CHAIN.w3.eth.chain_id,
-        "rpc": RPC_URL,
+        "rpc": "redacted" if any(part in RPC_URL for part in ("key=", "token=", "apikey")) else RPC_URL,
         "explorer": tab402.AEVUM_EXPLORER if CHAIN.w3.eth.chain_id == tab402.AEVUM_CHAIN_ID else "",
         "tab": TAB_ADDRESS,
         "token": tab402.TUSD8,
@@ -165,7 +349,7 @@ def state() -> dict:
             {"path": p, **{k: v for k, v in r.items() if k != "price"}, "price": r["price"]} for p, r in RESOURCES.items()
         ],
         "sessions": sessions,
-        "receipts": CHAIN.receipts(),
+        "receipts": CHAIN.receipts()[-50:],
         "serverTime": int(time.time()),
         "demoMode": DEMO_MODE,
     }
@@ -173,6 +357,8 @@ def state() -> dict:
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "Tab402/1.0"
+    # a client that opens a connection and sends nothing, or half a request, is dropped
+    timeout = 15
 
     # -- plumbing -------------------------------------------------------
     def _json(self, status: int, payload: dict, headers: dict | None = None) -> None:
@@ -181,6 +367,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("content-type", "application/json; charset=utf-8")
         self.send_header("content-length", str(len(body)))
         self.send_header("cache-control", "no-store")
+        self.send_header("x-content-type-options", "nosniff")
+        self.send_header("referrer-policy", "no-referrer")
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -194,6 +382,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("content-type", content_type)
         self.send_header("content-length", str(len(body)))
+        self.send_header("x-content-type-options", "nosniff")
+        self.send_header("referrer-policy", "no-referrer")
+        # the page ships with its own scripts and styles only
+        self.send_header(
+            "content-security-policy",
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+            "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        )
         self.end_headers()
         self.wfile.write(body)
 
@@ -201,6 +397,9 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("[tab402] " + (fmt % args) + "\n")
 
     # -- routes ---------------------------------------------------------
+    def _too_big(self, header_value: str | None, limit: int) -> bool:
+        return header_value is not None and len(header_value) > limit
+
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path
@@ -225,8 +424,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
-        length = int(self.headers.get("content-length") or 0)
-        body = json.loads(self.rfile.read(length) or b"{}")
+        try:
+            length = int(self.headers.get("content-length") or 0)
+        except ValueError:
+            return self._json(400, {"error": "bad content-length"})
+        if length < 0 or length > MAX_BODY:
+            return self._json(413, {"error": "request body too large"})
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            body = json.loads(raw or b"{}")
+        except Exception:
+            return self._json(400, {"error": "body must be JSON"})
+        if not isinstance(body, dict):
+            return self._json(400, {"error": "body must be a JSON object"})
         if parsed.path == "/demo/revoke":
             return self._demo_revoke(body)
         if parsed.path == "/demo/withdraw":
@@ -234,8 +444,13 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(404, {"error": "not found"})
 
     # -- paid resource --------------------------------------------------
-    def _challenge(self, path: str, reason: str, detail: str = "", nonce: str | None = None) -> None:
+    def _challenge(self, path: str, reason: str, detail: str = "", order_id: str | None = None) -> None:
         r = RESOURCES[path]
+        if order_id is None:
+            try:
+                order_id = QUOTES.issue(path, r["price"], ttl=240)
+            except RoomError:
+                return self._json(503, {"error": "too many open quotes, retry shortly"})
         terms = {
             "x402Version": 1,
             "error": reason,
@@ -244,15 +459,18 @@ class Handler(BaseHTTPRequestHandler):
                 {
                     "scheme": "tab402-exact",
                     "network": NETWORK,
+                    "chainId": CHAIN.w3.eth.chain_id if CHAIN else None,
+                    "tab": TAB_ADDRESS,
                     "asset": tab402.TUSD8,
                     "assetSymbol": "tUSD8",
                     "payTo": MERCHANT_ADDRESS,
                     "maxAmountRequired": str(r["price"]),
                     "resource": path,
                     "description": r["summary"],
-                    "orderId": nonce or "0x" + secrets.token_bytes(32).hex(),
+                    "orderId": order_id,
                     "expiresIn": 240,
                     "settlement": "merchant relays an EIP-712 Charge signed by your session key",
+                    "memo": "must equal keccak256(resource path), the signature covers it",
                 }
             ],
         }
@@ -260,10 +478,13 @@ class Handler(BaseHTTPRequestHandler):
         self._json(402, terms, {"X-PAYMENT-REQUIRED": header})
 
     def _paid_resource(self, path: str) -> None:
-        assert CHAIN is not None
+        if CHAIN is None:
+            return self._json(503, {"error": "chain not ready"})
         header = self.headers.get("X-PAYMENT")
         if not header:
             return self._challenge(path, "payment required")
+        if len(header) > MAX_PAYMENT_HEADER:
+            return self._json(413, {"error": "X-PAYMENT too large"})
 
         try:
             payload = json.loads(base64.b64decode(header))
@@ -289,13 +510,34 @@ class Handler(BaseHTTPRequestHandler):
             return self._challenge(path, "wrong amount", f"this resource costs {tab402.fmt(price)} tUSD8")
         if len(order_id) != 32:
             return self._challenge(path, "bad order id", "orderId must be 32 bytes")
+        # 1b. The order id must be one this merchant quoted for this resource, and the signature
+        #     must commit to that resource through the memo.
+        if memo != tab402.resource_memo(path):
+            return self._challenge(
+                path, "memo does not match", "sign the charge with memo = keccak256(resource path)"
+            )
+
+        # 1c. The id must be one this merchant quoted for this resource. Done before any chain
+        #     read so a flood of invented ids costs nothing.
+        order_hex = "0x" + order_id.hex()
+        quote_ok, quote_why = QUOTES.check(order_hex, path, price)
+        settled = QUOTES.recall(order_hex, path)
+        if settled is not None:
+            # the same payment arriving again (lost response, client retry): same answer, no charge
+            return self._json(
+                200,
+                settled["body"],
+                {"X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(settled["receipt"]).encode()).decode()},
+            )
+        if not quote_ok:
+            return self._challenge(path, "quote not usable", quote_why)
         now = int(time.time())
-        if deadline <= now:
-            return self._challenge(path, "expired quote", "sign a fresh Charge")
+        if deadline <= now + MIN_DEADLINE:
+            return self._challenge(path, "expired quote", "sign a fresh Charge with a later deadline")
         if deadline > now + 600:
             return self._challenge(path, "deadline too far", "deadline must be within 10 minutes")
 
-        # 2. One payment per order id, checked on chain too.
+        # 2. One payment per order id: reserved here, and refused on chain as well.
         try:
             if CHAIN.tab.functions.orderUsed(session_id, order_id).call():
                 return self._challenge(path, "order already settled", "each orderId can be paid once")
@@ -305,7 +547,14 @@ class Handler(BaseHTTPRequestHandler):
         # 3. The signature must come from the session key, and the policy must allow it.
         try:
             data = tab402.typed_data(
-                tab402.Web3.to_checksum_address(TAB_ADDRESS), CHAIN.w3.eth.chain_id, session_id, payee, amount, order_id, deadline
+                tab402.Web3.to_checksum_address(TAB_ADDRESS),
+                CHAIN.w3.eth.chain_id,
+                session_id,
+                payee,
+                amount,
+                order_id,
+                deadline,
+                memo,
             )
             signer = Account.recover_message(encode_typed_data(full_message=data), signature=signature)
         except Exception:
@@ -319,15 +568,47 @@ class Handler(BaseHTTPRequestHandler):
             detail = f"session {failing}: {tab402.REASON.get(code, 'refused')}"
             return self._challenge(path, "policy refused the charge", detail)
 
-        # 4. Settle: the merchant pays the gas, the tab pays the merchant.
+        # 3b. Reserve the quote before touching the chain; release it again if settlement fails
+        #     for a reason that is not the payment's fault.
+        claimed, why = QUOTES.claim(order_hex, path, price)
+        if not claimed:
+            return self._challenge(path, "quote not usable", why)
+
+        # 4. Settle: the merchant pays the gas, the tab pays the merchant. The policy, deadline
+        #    and replay checks that ran before the lock are repeated inside it, because another
+        #    payment may have landed in between.
         try:
             with CHAIN.lock:
+                code2, failing2 = tab402.preview(CHAIN.tab, session_id, payee, amount)
+                if code2 != 0:
+                    QUOTES.release(order_hex)
+                    return self._challenge(
+                        path,
+                        "policy refused the charge",
+                        f"session {failing2}: {tab402.REASON.get(code2, 'refused')}",
+                    )
+                if int(time.time()) > deadline - MIN_DEADLINE:
+                    QUOTES.release(order_hex)
+                    return self._challenge(path, "expired quote", "the deadline passed before settlement")
                 rc = tab402.charge(
-                    CHAIN.w3, CHAIN.relayer, CHAIN.tab, session_id, payee, amount, order_id, deadline, memo, signature
+                    CHAIN.w3, CHAIN.relayer, CHAIN.tab, session_id, payee, amount, order_id, deadline, memo, signature,
+                    on_broadcast=lambda h: QUOTES.note_tx(order_hex, h),
                 )
         except Exception as exc:
-            return self._challenge(path, "settlement failed", str(exc))
+            pending = QUOTES.pending_tx(order_hex)
+            if pending:
+                # the transaction may still land: keep the quote reserved and say so
+                return self._challenge(
+                    path, "settlement pending", f"transaction {pending} was broadcast; retry in a moment"
+                )
+            QUOTES.release(order_hex)
+            return self._challenge(path, "settlement failed", _short(exc))
 
+        if rc["status"] == 1 and not _has_charged_event(rc, session_id, payee, amount, order_id):
+            QUOTES.release(order_hex)
+            return self._challenge(path, "settlement not confirmed", "no matching Charged event in the receipt")
+        if rc["status"] != 1:
+            QUOTES.release(order_hex)
         tx_hash = rc["transactionHash"].to_0x_hex()
         receipt = {
             "success": rc["status"] == 1,
@@ -345,14 +626,16 @@ class Handler(BaseHTTPRequestHandler):
         if rc["status"] != 1:
             return self._challenge(path, "settlement reverted on chain", tx_hash)
 
+        body = {
+            "resource": path,
+            "data": dataset(path),
+            "paid": {"amount": str(amount), "asset": "tUSD8", "txHash": tx_hash},
+            "receipt": receipt,
+        }
+        QUOTES.remember(order_hex, body, receipt)
         self._json(
             200,
-            {
-                "resource": path,
-                "data": dataset(path),
-                "paid": {"amount": str(amount), "asset": "tUSD8", "txHash": tx_hash},
-                "receipt": receipt,
-            },
+            body,
             {"X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(receipt).encode()).decode()},
         )
 
@@ -360,6 +643,9 @@ class Handler(BaseHTTPRequestHandler):
     def _demo_guard(self) -> bool:
         if not DEMO_MODE:
             self._json(403, {"error": "demo endpoints are disabled", "hint": "set DEMO_MODE=1 locally"})
+            return False
+        if DEMO_TOKEN and self.headers.get("X-Demo-Token") != DEMO_TOKEN:
+            self._json(401, {"error": "demo token required"})
             return False
         return True
 
@@ -377,9 +663,9 @@ class Handler(BaseHTTPRequestHandler):
         sid = os.environ.get(f"AGENT_{suffix}_SESSION")
         if not key or not sid:
             return self._json(400, {"error": f"agent {agent_id} is not configured on this server"})
-        host = self.headers.get("host") or f"127.0.0.1:{PORT}"
+        # the agent talks to this server over loopback: never to a host the request supplied
         agent = Agent(agent_id, key, int(sid), RPC_URL, TAB_ADDRESS)
-        result = agent.buy(f"http://{host}", resource)
+        result = agent.buy(f"http://127.0.0.1:{PORT}", resource, max_price=RESOURCES[resource]["price"])
         self._json(200 if result.ok else 402, result.as_dict())
 
     def _demo_revoke(self, body: dict) -> None:
@@ -408,12 +694,64 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, {"withdrawn": amount, "txHash": rc["transactionHash"].to_0x_hex(), "status": rc["status"]})
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 32
+
+    def __init__(self, *args, max_workers: int = 16, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._slots = threading.BoundedSemaphore(max_workers)
+
+    def process_request(self, request, client_address):  # bound the number of live handlers
+        if not self._slots.acquire(blocking=False):
+            try:
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+
+def _preflight(chain: "Chain") -> None:
+    """Fail fast if the RPC is not the network we think, or the tab is not there."""
+    chain_id = chain.w3.eth.chain_id
+    if CHAIN_ID and chain_id != CHAIN_ID:
+        raise SystemExit(f"refusing to start: RPC is chain {chain_id}, expected {CHAIN_ID}")
+    if not chain.w3.eth.get_code(chain.tab.address):
+        raise SystemExit(f"refusing to start: no contract at {TAB_ADDRESS} on chain {chain_id}")
+    token = chain.tab.functions.token().call()
+    if token.lower() != tab402.TUSD8.lower():
+        raise SystemExit(f"refusing to start: tab settles in {token}, this server prices tUSD8")
+
+
 def main() -> int:
     global CHAIN
     CHAIN = Chain()
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
-    print(f"tab402 merchant on http://127.0.0.1:{PORT}  chain={CHAIN.w3.eth.chain_id}  tab={TAB_ADDRESS}")
+    _preflight(CHAIN)
+    if not DEMO_MODE:
+        print("demo endpoints disabled (DEMO_MODE=0)")
+    server = Server((HOST, PORT), Handler)
+    print(f"tab402 merchant on http://{HOST}:{PORT}  chain={CHAIN.w3.eth.chain_id}  tab={TAB_ADDRESS}")
     print(f"merchant={MERCHANT_ADDRESS}  demo_mode={DEMO_MODE}")
+    exposed = HOST not in ("127.0.0.1", "localhost", "::1")
+    if exposed and DEMO_MODE and not DEMO_TOKEN:
+        print("refusing to start: demo controls (withdraw/revoke) would be reachable without a token")
+        print("set DEMO_ADMIN_TOKEN, or bind HOST=127.0.0.1, or run with DEMO_MODE=0")
+        return 2
+    if exposed:
+        print(f"serving on {HOST}:{PORT} (demo controls: {'token-protected' if DEMO_TOKEN else 'off'})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

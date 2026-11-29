@@ -74,12 +74,19 @@ contract SpendTabTest is Test {
         });
     }
 
+    function _noPayees() internal pure returns (address[] memory list) {}
+
+    function _onePayee(address payee) internal pure returns (address[] memory list) {
+        list = new address[](1);
+        list[0] = payee;
+    }
+
     function _openRoot(uint256 keyPk, bool allowDelegate) internal returns (uint16 id) {
         SpendTab.Policy memory p =
             _policy(PER_CHARGE, WINDOW_CAP, TOTAL_CAP, EPOCH, uint64(block.timestamp + 7 days));
         p.allowDelegate = allowDelegate;
         vm.prank(owner);
-        id = tab.openSession(vm.addr(keyPk), 0, p);
+        id = tab.openSession(vm.addr(keyPk), 0, p, _noPayees());
     }
 
     function _openRootWithDelegate(uint256 keyPk) internal returns (uint16 id) {
@@ -91,7 +98,7 @@ contract SpendTabTest is Test {
         view
         returns (bytes memory)
     {
-        bytes32 digest = tab.chargeDigest(sid, payee, amount, orderId, deadline);
+        bytes32 digest = tab.chargeDigest(sid, payee, amount, orderId, deadline, bytes32(0));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(keyPk, digest);
         return abi.encodePacked(r, s, v);
     }
@@ -168,7 +175,7 @@ contract SpendTabTest is Test {
         SpendTab.Policy memory p = _policy(PER_CHARGE, WINDOW_CAP, TOTAL_CAP, EPOCH, uint64(T0 + 1 days));
         vm.expectRevert(SpendTab.NotOwner.selector);
         vm.prank(attacker);
-        tab.openSession(agent, 0, p);
+        tab.openSession(agent, 0, p, _noPayees());
     }
 
     function testOpenSessionRejectsBadPolicies() public {
@@ -177,32 +184,32 @@ contract SpendTabTest is Test {
         SpendTab.Policy memory p = _policy(0, WINDOW_CAP, TOTAL_CAP, EPOCH, expiry);
         vm.prank(owner);
         vm.expectRevert(SpendTab.InvalidPolicy.selector);
-        tab.openSession(agent, 0, p);
+        tab.openSession(agent, 0, p, _noPayees());
 
         p = _policy(PER_CHARGE, 100, TOTAL_CAP, EPOCH, expiry); // per charge > window cap
         vm.prank(owner);
         vm.expectRevert(SpendTab.InvalidPolicy.selector);
-        tab.openSession(agent, 0, p);
+        tab.openSession(agent, 0, p, _noPayees());
 
         p = _policy(PER_CHARGE, WINDOW_CAP, 100, EPOCH, expiry); // window > total
         vm.prank(owner);
         vm.expectRevert(SpendTab.InvalidPolicy.selector);
-        tab.openSession(agent, 0, p);
+        tab.openSession(agent, 0, p, _noPayees());
 
         p = _policy(PER_CHARGE, WINDOW_CAP, TOTAL_CAP, 10, expiry); // epoch too short
         vm.prank(owner);
         vm.expectRevert(SpendTab.InvalidPolicy.selector);
-        tab.openSession(agent, 0, p);
+        tab.openSession(agent, 0, p, _noPayees());
 
         p = _policy(PER_CHARGE, WINDOW_CAP, TOTAL_CAP, EPOCH, uint64(T0 - 1)); // already expired
         vm.prank(owner);
         vm.expectRevert(SpendTab.ExpiryInPast.selector);
-        tab.openSession(agent, 0, p);
+        tab.openSession(agent, 0, p, _noPayees());
 
         p = _policy(PER_CHARGE, WINDOW_CAP, TOTAL_CAP, EPOCH, expiry);
         vm.prank(owner);
         vm.expectRevert(SpendTab.ZeroAddress.selector);
-        tab.openSession(address(0), 0, p);
+        tab.openSession(address(0), 0, p, _noPayees());
     }
 
     function testSessionCountAndView() public {
@@ -449,7 +456,7 @@ contract SpendTabTest is Test {
         SpendTab.Policy memory p = _policy(100_000, 300_000, 500_000, EPOCH, uint64(T0 + 1 days));
         vm.expectRevert(abi.encodeWithSelector(SpendTab.DelegateNotAllowed.selector, root));
         vm.prank(agent);
-        tab.openSession(agent2, root, p);
+        tab.openSession(agent2, root, p, _noPayees());
     }
 
     function testOnlyParentKeyMayOpenChild() public {
@@ -457,7 +464,7 @@ contract SpendTabTest is Test {
         SpendTab.Policy memory p = _policy(100_000, 300_000, 500_000, EPOCH, uint64(T0 + 1 days));
         vm.expectRevert(SpendTab.NotSessionKey.selector);
         vm.prank(attacker);
-        tab.openSession(agent2, root, p);
+        tab.openSession(agent2, root, p, _noPayees());
     }
 
     function testChildCannotBeBroaderThanParent() public {
@@ -466,19 +473,19 @@ contract SpendTabTest is Test {
         SpendTab.Policy memory p = _policy(PER_CHARGE + 1, WINDOW_CAP, TOTAL_CAP, EPOCH, uint64(T0 + 1 days));
         vm.expectRevert(SpendTab.InvalidPolicy.selector);
         vm.prank(agent);
-        tab.openSession(agent2, root, p);
+        tab.openSession(agent2, root, p, _noPayees());
 
         p = _policy(100_000, 100_000, TOTAL_CAP + 1, EPOCH, uint64(T0 + 1 days));
         vm.expectRevert(SpendTab.InvalidPolicy.selector);
         vm.prank(agent);
-        tab.openSession(agent2, root, p);
+        tab.openSession(agent2, root, p, _noPayees());
     }
 
     function testChildSpendDebitsParent() public {
         uint16 root = _openRootWithDelegate(AGENT_PK);
         SpendTab.Policy memory p = _policy(200_000, 500_000, 500_000, EPOCH, uint64(T0 + 1 days));
         vm.prank(agent);
-        uint16 child = tab.openSession(agent2, root, p);
+        uint16 child = tab.openSession(agent2, root, p, _noPayees());
 
         _charge(AGENT2_PK, child, merchant, 200_000, keccak256("sub-1"));
         assertEq(tab.session(root).windowSpent, 200_000, "parent window debited");
@@ -501,7 +508,7 @@ contract SpendTabTest is Test {
         // the child's own caps are wide enough for 0.30; only the parent's window refuses it
         SpendTab.Policy memory p = _policy(500_000, 500_000, 500_000, EPOCH, uint64(T0 + 1 days));
         vm.prank(agent);
-        uint16 child = tab.openSession(agent2, root, p);
+        uint16 child = tab.openSession(agent2, root, p, _noPayees());
 
         // the parent spends 1.00 directly; the child's 0.30 would push the parent window to
         // 1.30 > 1.20, so the *parent's* limit refuses the child's charge
@@ -518,19 +525,66 @@ contract SpendTabTest is Test {
         );
     }
 
-    function testRevokingParentKillsDirectChildren() public {
+    function testRevokingParentBlocksDirectChildren() public {
         uint16 root = _openRootWithDelegate(AGENT_PK);
         SpendTab.Policy memory p = _policy(100_000, 300_000, 300_000, EPOCH, uint64(T0 + 1 days));
         vm.prank(agent);
-        uint16 child = tab.openSession(agent2, root, p);
+        uint16 child = tab.openSession(agent2, root, p, _noPayees());
 
         vm.prank(owner);
         tab.revokeSession(root);
-        assertFalse(tab.session(child).active, "direct child deactivated");
+
+        // revoking is constant-cost: only the root flag flips, the chain check does the rest
+        assertTrue(tab.session(child).active, "child keeps its own flag");
 
         __chargeRevert(
-            abi.encodeWithSelector(SpendTab.SessionInactive.selector, child), AGENT2_PK, child, merchant, 1, keccak256("x")
+            abi.encodeWithSelector(SpendTab.SessionInactive.selector, root), AGENT2_PK, child, merchant, 1, keccak256("x")
         );
+        (bool live, uint16 failing, uint8 code) = tab.status(child);
+        assertFalse(live);
+        assertEq(failing, root, "status names the revoked ancestor");
+        assertEq(code, 1);
+        (uint8 pcode, uint16 pfailing) = tab.preview(child, merchant, 1);
+        assertEq(pcode, 1);
+        assertEq(pfailing, root);
+    }
+
+    /// @dev A revoked session used to be able to keep delegating; that door is closed now.
+    function testRevokedSessionCannotDelegate() public {
+        uint16 root = _openRootWithDelegate(AGENT_PK);
+        vm.prank(owner);
+        tab.revokeSession(root);
+
+        SpendTab.Policy memory p = _policy(100_000, 300_000, 300_000, EPOCH, uint64(T0 + 1 days));
+        vm.expectRevert(abi.encodeWithSelector(SpendTab.SessionInactive.selector, root));
+        vm.prank(agent);
+        tab.openSession(agent2, root, p, _noPayees());
+    }
+
+    function testExpiredSessionCannotDelegate() public {
+        uint16 root = _openRootWithDelegate(AGENT_PK);
+        vm.warp(block.timestamp + 8 days);
+        SpendTab.Policy memory p = _policy(100_000, 300_000, 300_000, EPOCH, uint64(block.timestamp + 1 days));
+        vm.expectRevert(abi.encodeWithSelector(SpendTab.SessionExpired.selector, root));
+        vm.prank(agent);
+        tab.openSession(agent2, root, p, _noPayees());
+    }
+
+    /// @dev Revocation is O(1): a key that spams 200 children cannot make it expensive.
+    function testRevocationCostDoesNotGrowWithSessions() public {
+        uint16 root = _openRootWithDelegate(AGENT_PK);
+        SpendTab.Policy memory p = _policy(100_000, 300_000, 300_000, EPOCH, uint64(T0 + 1 days));
+        vm.startPrank(agent);
+        for (uint256 i = 0; i < 200; ++i) {
+            tab.openSession(address(uint160(0x20000 + i)), root, p, _noPayees());
+        }
+        vm.stopPrank();
+
+        uint256 before = gasleft();
+        vm.prank(owner);
+        tab.revokeSession(root);
+        uint256 used = before - gasleft();
+        assertLt(used, 40_000, "revoke stays constant-cost regardless of session count");
     }
 
     function testDeepDescendantBlockedByRevokedAncestor() public {
@@ -538,28 +592,30 @@ contract SpendTabTest is Test {
         SpendTab.Policy memory p = _policy(400_000, 1_000_000, 1_500_000, EPOCH, uint64(T0 + 1 days));
         p.allowDelegate = true;
         vm.prank(agent);
-        uint16 mid = tab.openSession(agent2, root, p);
+        uint16 mid = tab.openSession(agent2, root, p, _noPayees());
 
         address leafKey = vm.addr(0xDEAD);
         vm.prank(agent2);
-        uint16 leaf = tab.openSession(leafKey, mid, p);
+        uint16 leaf = tab.openSession(leafKey, mid, p, _noPayees());
 
         uint256 deepPk = 0xBEEF;
         address deepKey = vm.addr(deepPk);
         SpendTab.Policy memory dp = _policy(100_000, 200_000, 200_000, EPOCH, uint64(T0 + 1 days));
         vm.prank(leafKey);
-        uint16 deep = tab.openSession(deepKey, leaf, dp);
+        uint16 deep = tab.openSession(deepKey, leaf, dp, _noPayees());
 
-        // revoke the middle session: it cascades to its direct child `leaf`, not to `deep`
         vm.prank(agent2);
         tab.revokeSession(mid);
-        assertFalse(tab.session(leaf).active, "direct child deactivated");
+        assertTrue(tab.session(leaf).active, "only the revoked flag flips");
         assertTrue(tab.session(deep).active, "deep descendant keeps its own flag");
 
-        // ... yet the deep descendant cannot charge, because `leaf` is in its chain
+        // ... yet the deep descendant cannot charge, because `mid` is in its chain
         __chargeRevert(
-            abi.encodeWithSelector(SpendTab.SessionInactive.selector, leaf), deepPk, deep, merchant, 1, keccak256("gc")
+            abi.encodeWithSelector(SpendTab.SessionInactive.selector, mid), deepPk, deep, merchant, 1, keccak256("gc")
         );
+        (bool live, uint16 failing,) = tab.status(deep);
+        assertFalse(live);
+        assertEq(failing, mid, "status reports the revoked ancestor");
     }
 
     function testDepthLimit() public {
@@ -568,16 +624,16 @@ contract SpendTabTest is Test {
         p.allowDelegate = true;
 
         vm.prank(agent);
-        uint16 s2 = tab.openSession(vm.addr(0x1001), root, p);
+        uint16 s2 = tab.openSession(vm.addr(0x1001), root, p, _noPayees());
         vm.prank(vm.addr(0x1001));
-        uint16 s3 = tab.openSession(vm.addr(0x1002), s2, p);
+        uint16 s3 = tab.openSession(vm.addr(0x1002), s2, p, _noPayees());
         vm.prank(vm.addr(0x1002));
-        uint16 s4 = tab.openSession(vm.addr(0x1003), s3, p);
+        uint16 s4 = tab.openSession(vm.addr(0x1003), s3, p, _noPayees());
+        // a depth-4 session is the deepest chain a charge will be honoured on, so opening a
+        // fifth level is refused up front instead of creating a session that can never spend
+        vm.expectRevert(SpendTab.DepthExceeded.selector);
         vm.prank(vm.addr(0x1003));
-        uint16 s5 = tab.openSession(vm.addr(0x1004), s4, p);
-
-        // five levels exist, but a charge is only honoured up to MAX_DEPTH (4)
-        __chargeRevert(abi.encodeWithSelector(SpendTab.DepthExceeded.selector), 0x1004, s5, merchant, 1, keccak256("deep"));
+        tab.openSession(vm.addr(0x1004), s4, p, _noPayees());
 
         _charge(0x1003, s4, merchant, 1, keccak256("ok-depth"));
         assertEq(tab.session(root).totalSpent, 1);
@@ -602,7 +658,9 @@ contract SpendTabTest is Test {
         assertEq(code, 3, "payee");
 
         (code,) = tab.preview(999, merchant, 100_000);
-        assertEq(code, 7, "unknown");
+        assertEq(code, 11, "unknown session");
+        (code,) = tab.preview(0, merchant, 100_000);
+        assertEq(code, 11, "root is not a session");
 
         vm.prank(owner);
         tab.revokeSession(root);
@@ -674,7 +732,7 @@ contract SpendTabTest is Test {
         _charge(AGENT_PK, root, merchant, 500_000, keccak256("p"));
         SpendTab.Policy memory p = _policy(200_000, 400_000, 400_000, EPOCH, uint64(T0 + 1 days));
         vm.prank(agent);
-        uint16 child = tab.openSession(agent2, root, p);
+        uint16 child = tab.openSession(agent2, root, p, _noPayees());
 
         // parent has 0.70 left in the window, the child only 0.40: the child sees the smaller
         (uint256 w,, uint256 pc) = tab.remaining(child);
@@ -696,7 +754,7 @@ contract SpendTabTest is Test {
         assertEq(address(SpendTab(tabAddr).token()), address(token));
     }
 
-    function testFactoryRejectsDoubleCreateAndForeignOwner() public {
+    function testFactoryRejectsDoubleCreateAndAllowsRelayedCreate() public {
         vm.prank(attacker);
         factory.createTab();
 
@@ -704,8 +762,15 @@ contract SpendTabTest is Test {
         vm.prank(attacker);
         factory.createTab();
 
-        vm.expectRevert(SpendTabFactory.NotOwner.selector);
+        // a relayer may deploy someone's tab for them: the initcode binds the owner
+        address predicted = factory.computeTabAddress(otherMerchant);
         vm.prank(attacker);
+        address deployed = factory.createTabFor(otherMerchant);
+        assertEq(deployed, predicted);
+        assertEq(SpendTab(deployed).owner(), otherMerchant);
+
+        vm.expectRevert();
+        vm.prank(owner);
         factory.createTabFor(otherMerchant);
     }
 
@@ -763,7 +828,7 @@ contract SpendTabTest is Test {
         uint16 root = _openRootWithDelegate(AGENT_PK);
         SpendTab.Policy memory p = _policy(200_000, 400_000, 400_000, EPOCH, uint64(T0 + 1 days));
         vm.prank(agent);
-        uint16 child = tab.openSession(agent2, root, p);
+        uint16 child = tab.openSession(agent2, root, p, _noPayees());
 
         uint128 amount = uint128(bound(raw, 1, 200_000));
         uint256 i;
@@ -780,5 +845,181 @@ contract SpendTabTest is Test {
         }
         assertLe(tab.session(child).totalSpent, 400_000);
         assertLe(tab.session(root).totalSpent, TOTAL_CAP);
+    }
+
+    // -----------------------------------------------------------------
+    // Audit regressions (2026-11-29 external review)
+    // -----------------------------------------------------------------
+
+    /// @notice The signed memo cannot be rewritten by the relayer.
+    function testMemoIsPartOfTheSignature() public {
+        uint16 id = _openRoot(AGENT_PK, false);
+        uint256 deadline = block.timestamp + 300;
+        bytes32 orderId = keccak256("memo-order");
+        bytes memory sig = _sig(AGENT_PK, id, merchant, 100_000, orderId, deadline);
+
+        vm.expectRevert(SpendTab.BadSignature.selector);
+        tab.charge(id, merchant, 100_000, orderId, deadline, keccak256("different memo"), sig);
+
+        tab.charge(id, merchant, 100_000, orderId, deadline, bytes32(0), sig);
+        assertEq(token.balanceOf(merchant), 100_000);
+    }
+
+    /// @notice The first allowee can be attached atomically when the session is opened.
+    function testOpenSessionWithInitialAllowlist() public {
+        SpendTab.Policy memory p = _policy(PER_CHARGE, WINDOW_CAP, TOTAL_CAP, EPOCH, uint64(T0 + 7 days));
+        vm.prank(owner);
+        uint16 id = tab.openSession(agent, 0, p, _onePayee(merchant));
+
+        assertTrue(tab.hasAllowlist(id), "allowlist live from block one");
+        assertEq(tab.allowlistCount(id), 1);
+        _charge(AGENT_PK, id, merchant, 100_000, keccak256("ok"));
+        __chargeRevert(
+            abi.encodeWithSelector(SpendTab.PayeeNotAllowed.selector, id, otherMerchant),
+            AGENT_PK,
+            id,
+            otherMerchant,
+            100_000,
+            keccak256("nope")
+        );
+    }
+
+    /// @notice Removing the last allowee fails closed: an allowlist never opens by itself, and
+    ///         the owner has to clear it deliberately.
+    function testRemovingLastPayeeFailsClosed() public {
+        uint16 id = _openRoot(AGENT_PK, false);
+        vm.startPrank(owner);
+        tab.setPayeeAllowed(id, merchant, true);
+        tab.setPayeeAllowed(id, merchant, false);
+        vm.stopPrank();
+
+        assertTrue(tab.hasAllowlist(id), "the list stays enforced");
+        assertEq(tab.allowlistCount(id), 0);
+        (uint8 code,) = tab.preview(id, otherMerchant, 1);
+        assertEq(code, 3, "nobody is acceptable while the empty list is enforced");
+
+        vm.prank(owner);
+        tab.setAllowlistEnabled(id, false);
+        (code,) = tab.preview(id, otherMerchant, 1);
+        assertEq(code, 0, "an explicit clear reopens the session");
+        _charge(AGENT_PK, id, otherMerchant, 1, keccak256("free-again"));
+    }
+
+    /// @notice A session under a revoked ancestor cannot delegate, even if it is still flagged
+    ///         active itself (otherwise a revoked key could keep burning session ids).
+    function testDescendantOfRevokedChainCannotDelegate() public {
+        uint16 root = _openRootWithDelegate(AGENT_PK);
+        SpendTab.Policy memory p = _policy(200_000, 400_000, 400_000, EPOCH, uint64(T0 + 1 days));
+        p.allowDelegate = true;
+        vm.prank(agent);
+        uint16 child = tab.openSession(agent2, root, p, _noPayees());
+
+        vm.prank(owner);
+        tab.revokeSession(root);
+
+        vm.expectRevert(abi.encodeWithSelector(SpendTab.SessionInactive.selector, root));
+        vm.prank(agent2);
+        tab.openSession(address(0xF00D), child, p, _noPayees());
+    }
+
+    /// @notice The initial allowlist is bounded so one call cannot be arbitrarily expensive.
+    function testInitialAllowlistIsBounded() public {
+        address[] memory many = new address[](33);
+        for (uint256 i = 0; i < many.length; ++i) many[i] = address(uint160(0x5000 + i));
+        SpendTab.Policy memory p = _policy(PER_CHARGE, WINDOW_CAP, TOTAL_CAP, EPOCH, uint64(T0 + 1 days));
+        vm.expectRevert(SpendTab.InvalidPolicy.selector);
+        vm.prank(owner);
+        tab.openSession(agent, 0, p, many);
+    }
+
+    /// @notice The explicit toggle can freeze payees and refuses to enable an empty list.
+    function testAllowlistToggle() public {
+        uint16 id = _openRoot(AGENT_PK, false);
+        vm.expectRevert(abi.encodeWithSelector(SpendTab.AllowlistEmpty.selector, id));
+        vm.prank(owner);
+        tab.setAllowlistEnabled(id, true);
+
+        vm.startPrank(owner);
+        tab.setPayeeAllowed(id, merchant, true);
+        tab.setAllowlistEnabled(id, false);
+        vm.stopPrank();
+        assertFalse(tab.hasAllowlist(id));
+        (uint8 code,) = tab.preview(id, otherMerchant, 1);
+        assertEq(code, 0, "disabled allowlist accepts anyone");
+
+        vm.prank(owner);
+        tab.setAllowlistEnabled(id, true);
+        (code,) = tab.preview(id, otherMerchant, 1);
+        assertEq(code, 3, "re-enabled allowlist refuses a stranger");
+    }
+
+    /// @notice preview distinguishes the inputs charge rejects, and sees the tab balance.
+    function testPreviewMirrorsChargeForZeroInputsAndBalance() public {
+        uint16 id = _openRoot(AGENT_PK, false);
+
+        (uint8 code,) = tab.preview(id, address(0), 100_000);
+        assertEq(code, 8, "zero payee");
+        (code,) = tab.preview(id, merchant, 0);
+        assertEq(code, 9, "zero amount");
+
+        // drain the tab to 0.10 and ask for 0.20: charge would revert InsufficientBalance
+        vm.prank(owner);
+        tab.withdraw(4_900_000);
+        (code,) = tab.preview(id, merchant, 200_000);
+        assertEq(code, 10, "tab balance");
+        (code,) = tab.preview(id, merchant, 100_000);
+        assertEq(code, 0, "what the tab can still cover");
+    }
+
+    /// @notice A revoked session reports no budget left, and per-charge never exceeds the
+    ///         window, lifetime or balance still available.
+    function testRemainingAfterRevocationAndClamping() public {
+        uint16 id = _openRoot(AGENT_PK, false);
+        _charge(AGENT_PK, id, merchant, 500_000, keccak256("r1"));
+        _charge(AGENT_PK, id, merchant, 500_000, keccak256("r2"));
+
+        (uint256 w,, uint256 pc) = tab.remaining(id);
+        assertEq(w, WINDOW_CAP - 1_000_000);
+        assertEq(pc, 200_000, "per-charge clamped to the window left");
+
+        vm.prank(owner);
+        tab.revokeSession(id);
+        uint256 t;
+        (w, t, pc) = tab.remaining(id);
+        assertEq(w, 0);
+        assertEq(t, 0);
+        assertEq(pc, 0);
+    }
+
+    /// @notice A child may not outlive its parent, and the parent key may revoke the child.
+    function testChildCannotOutliveParentAndParentCanRevokeChild() public {
+        uint16 root = _openRootWithDelegate(AGENT_PK);
+        SpendTab.Policy memory p = _policy(100_000, 300_000, 300_000, EPOCH, uint64(T0 + 30 days));
+        vm.expectRevert(SpendTab.InvalidPolicy.selector);
+        vm.prank(agent);
+        tab.openSession(agent2, root, p, _noPayees());
+
+        p.expiresAt = uint64(T0 + 1 days);
+        vm.prank(agent);
+        uint16 child = tab.openSession(agent2, root, p, _noPayees());
+
+        vm.prank(agent);
+        tab.revokeSession(child);
+        assertFalse(tab.session(child).active);
+        // the sibling delegated by the same key is untouched
+        assertTrue(tab.session(root).active);
+    }
+
+    /// @notice status() is the cheap liveness probe the UI uses.
+    function testStatusView() public {
+        uint16 id = _openRoot(AGENT_PK, false);
+        (bool live, uint16 failing, uint8 code) = tab.status(id);
+        assertTrue(live);
+        assertEq(failing, 0);
+        assertEq(code, 0);
+
+        (live,, code) = tab.status(999);
+        assertFalse(live);
+        assertEq(code, 11);
     }
 }

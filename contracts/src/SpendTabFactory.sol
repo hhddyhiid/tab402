@@ -28,10 +28,11 @@ contract SpendTabFactory {
         return _create(msg.sender);
     }
 
-    /// @notice Create a tab for `owner`. Only that owner may create it, so nobody can squat a
-    ///         user's deterministic address with a tab the user does not control.
+    /// @notice Create `owner`'s tab on their behalf, e.g. for a relayer that wants the tab to
+    ///         exist before it settles a first payment. Safe for anyone to call: the CREATE2
+    ///         initcode embeds the owner, so the deployed tab is always controlled by `owner`
+    ///         and nobody else, and a second call reverts.
     function createTabFor(address owner) external returns (address tab) {
-        if (msg.sender != owner) revert NotOwner();
         return _create(owner);
     }
 

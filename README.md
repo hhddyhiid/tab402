@@ -19,12 +19,13 @@ Built for the **Aevum Builder Challenge #1** (QDay, stablecoin payments on Aevum
 
 ## 1. Live on QDay Aevum testnet (chain 44005)
 
-Everything below is real: real tUSD8, real transactions, real explorer pages.
+Everything below is real: real tUSD8, real transactions, real explorer pages. This deployment is
+the post-audit build described in [`docs/AUDIT_REPORT.md`](docs/AUDIT_REPORT.md).
 
 | Item | Address |
 |---|---|
-| `SpendTabFactory` | [`0x02ab78640b6203Bcd9d1b22974c13c38EbBe452e`](https://explorer-test.qday.info/address/0x02ab78640b6203Bcd9d1b22974c13c38EbBe452e) |
-| Owner's `SpendTab` (CREATE2) | [`0x238b9Ec92292D89d4b3C9AC7768c24BeC87A4572`](https://explorer-test.qday.info/address/0x238b9Ec92292D89d4b3C9AC7768c24BeC87A4572) |
+| `SpendTabFactory` | [`0x5dD71BbaFeB36CF99D221303D8509C75735081aC`](https://explorer-test.qday.info/address/0x5dD71BbaFeB36CF99D221303D8509C75735081aC) |
+| Owner's `SpendTab` (CREATE2) | [`0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5`](https://explorer-test.qday.info/address/0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5) |
 | tUSD8 (official) | [`0x456569838f1d43009A91ebA4263147Afd7233483`](https://explorer-test.qday.info/address/0x456569838f1d43009A91ebA4263147Afd7233483) |
 | Owner | `0xA903d243889f868D39b8C57dE309355F95ee9F11` |
 | Agent A (session 1, root) | `0x32926aBB5bbbbFeCFEdb2b49f7D9AC302378849D` |
@@ -35,37 +36,34 @@ Everything below is real: real tUSD8, real transactions, real explorer pages.
 
 | Step | Transaction |
 |---|---|
-| Faucet: 1 tQDAY (gas) | [`0xf770c056…d2098d17`](https://explorer-test.qday.info/tx/0xf770c056357b42c65ea8a9cdbb7c679b46821f59f033de4193a07612d2098d17) |
-| Faucet: 5 tUSD8 | [`0x145ffaa9…5dd88aeb`](https://explorer-test.qday.info/tx/0x145ffaa985f43e2c4abd0ba093767030625200a5b1f4c5311d5316f85dd88aeb) |
-| Create the owner's tab (CREATE2) | [`0x1c34ec01…71352082`](https://explorer-test.qday.info/tx/0x1c34ec01d2c0d4e334597238b6ae83d42dcbdcd65d5a685ac5b7866371352082) |
-| Fund agent A with 0.05 tQDAY (session admin only) | [`0x4b121f25…b920dad5`](https://explorer-test.qday.info/tx/0x4b121f25de71009553fe07f54df070f3b62f79524eddb5c079836a5db920dad5) |
-| Fund the merchant relayer (gas float) | [`0xd116b2b5…022e8a1f`](https://explorer-test.qday.info/tx/0xd116b2b553a7b405f8a36164f5c24e90edc17d318424084c3a74fcf4022e8a1f) |
-| Approve 3.00 tUSD8 | [`0x9cdb7ed4…b1e893458`](https://explorer-test.qday.info/tx/0x9cdb7ed4eb7854de09718d4b7228e2c1e1a59f36d7e989d0c861141b1e893458) |
-| **Deposit 3.00 tUSD8 into the tab** | [`0x4ae6973a…d2edf60`](https://explorer-test.qday.info/tx/0x4ae6973a2b3919c3e4cd355831e033206da6009ccbfefb5a13135f9a3d2edf60) |
-| Open root session for agent A (caps 0.50 / 1.50 / 2.00) | [`0xf95ebc57…d456c3`](https://explorer-test.qday.info/tx/0xf95ebc57e7c576293e76e22ffb118ab272dd71f775f41ce630c6650107d456c3) |
-| Agent A delegates a 0.20-per-charge sub-session to agent B | [`0x4f73f812…5d08f2`](https://explorer-test.qday.info/tx/0x4f73f812132928d3d292999eb48355d00cca171ac5503374ae000f461f5d08f2) |
-| **Charge** — agent A buys `/api/v1/market-signal` (0.25) | [`0x0a6160c8…b2264`](https://explorer-test.qday.info/tx/0x0a6160c8fa6bf9c505a773a994e44ce013516af87be38e8ef65970d1e6bb2264) |
-| **Charge** — agent A buys `/api/v1/sentiment` (0.20) | [`0x74748743…56011b`](https://explorer-test.qday.info/tx/0x747487432575f6a2c738fcc95b43df5ac6d86d17623d7d66c3391b8885d6011b) |
-| **Charge** — agent A buys `/api/v1/forecast` (0.35) | [`0x7ecb727d…bd1e61`](https://explorer-test.qday.info/tx/0x7ecb727da637e19133a9b29b7cd1b40c21457cc87e05cf7860a01a20b62d1e61) |
-| **Charge** — agent B buys `/api/v1/sentiment` (0.20, debits A's budget too) | [`0x583e1327…b33ca9`](https://explorer-test.qday.info/tx/0x583e1327e7dd4a43d9eac8f84d21e964ec9ba01916e7d85f1f2ae020beb33ca9) |
-| **Charge** — replay test, first settlement (0.25) | [`0x6291821f…913ef6`](https://explorer-test.qday.info/tx/0x6291821f1d42635dc6a2c4ee164533e1c349e5935a875136aa31209762913ef6) |
-| Owner revokes the root session | [`0xb22af1e3…a4a6490`](https://explorer-test.qday.info/tx/0xb22af1e3761b4bc546d5a6a5d5b507d4243695f20252a0694fcf248ffa4a6490) |
-| Owner withdraws 1.00 tUSD8 of unspent budget | [`0x52c6fac0…2e0f8571`](https://explorer-test.qday.info/tx/0x52c6fac0e9053b869fe008581cd5b9c395cbde4317d50403dea2fba52e0f8571) |
+| Create the owner's tab (CREATE2) | [`0x60118210…0531b`](https://explorer-test.qday.info/tx/0x60118210d1a08c86b507e6a85402a3fd729c59a9bcc75eb5e62a6d61ba70531b) |
+| Fund agent A with 0.05 tQDAY (session admin only) | [`0x1e9c6282…8ada5`](https://explorer-test.qday.info/tx/0x1e9c628217692c6236534abc0fa0659dc91ba8e982fff80fae6793c5d6e8ada5) |
+| Fund the merchant relayer (gas float) | [`0xcdeef3e3…a833f3f`](https://explorer-test.qday.info/tx/0xcdeef3e368b87705d46cdbcc780daefb500c1e062f867c5647f219a22a833f3f) |
+| Approve 1.75 tUSD8 | [`0x6f588263…d9fd5839`](https://explorer-test.qday.info/tx/0x6f588263e9d0d75c39ee020d9746d4cf3599c0e5417c3992785acc09b9fd5839) |
+| **Deposit 1.75 tUSD8 into the tab** | [`0xc49e0982…a894fa668`](https://explorer-test.qday.info/tx/0xc49e0982645b34adbdb3d3a663c14e68a844b6f3a43652a553743a9d894fa668) |
+| Open root session for agent A (caps 0.50 / 1.50 / 2.00) | [`0x3590cd8a…ad33e277`](https://explorer-test.qday.info/tx/0x3590cd8af5b57cb86a07f258dca19013cfcfd93ba57e3d442db86662ad33e277) |
+| Agent A delegates a 0.20-per-charge sub-session to agent B, allowlisted to the merchant in the same call | [`0xe6672367…39ccafbe`](https://explorer-test.qday.info/tx/0xe667236748017f096bea3c58d1bd227b6b070fa8b4e10ed0969073cd39ccafbe) |
+| **Charge** — agent A buys `/api/v1/market-signal` (0.25) | [`0xa44c630f…86402518`](https://explorer-test.qday.info/tx/0xa44c630f9c0657e664e6754a65955ae673ee1dcd7550cb87793dfb9986402518) |
+| **Charge** — agent A buys `/api/v1/sentiment` (0.20) | [`0x40026165…e2564662`](https://explorer-test.qday.info/tx/0x40026165fb423bbd8e79de06450d5a469f79d102d69074b54eac5d24e2564662) |
+| **Charge** — agent A buys `/api/v1/forecast` (0.35) | [`0xd397cb7e…2ce09d175b`](https://explorer-test.qday.info/tx/0xd397cb7ec8e156c92b15d2fec7a3cee1611a3568ae2cefb868c63e2ce09d175b) |
+| **Charge** — agent B buys `/api/v1/sentiment` (0.20, debits A's budget too) | [`0xeae66da7…a259079b9b`](https://explorer-test.qday.info/tx/0xeae66da7b0230d529613c6ff341119ebc10070034c96c397d2ab59a259079b9b) |
+| **Charge** — replay test, first settlement (0.25) | [`0x0d66dbb3…98c6e3df`](https://explorer-test.qday.info/tx/0x0d66dbb336edd5cc6cc9436ef0afd32b8649d5562f84dfe31c018dbd98c6e3df) |
+| Owner revokes the root session (constant cost) | [`0xed59dd33…d93540d`](https://explorer-test.qday.info/tx/0xed59dd335ef7b419d0c1f5402deab3ce6b0a64e2bb1829bd2263e9d55c93540d) |
+| Owner withdraws the 0.50 tUSD8 still unspent | [`0x3fa01dfc…a33c97816`](https://explorer-test.qday.info/tx/0x3fa01dfc3bec40e92bc6f7ba666e1091696e5bfa08cfe546b3efad2a33c97816) |
 
-Five charges settled on chain: **1.25 tUSD8** reached the merchant, the tab still holds
-**0.75 tUSD8**, and the owner has the rest. The refusals in the same run never reached the chain:
+Five charges settled on chain: **1.25 tUSD8** reached the merchant and the owner withdrew the
+**0.50 tUSD8** left in the tab, so nothing is stranded. The refusals in the same run never
+reached the chain:
 
 | Attempt | Result |
 |---|---|
 | Agent B buys a 0.25 call (child cap is 0.20) | refused before signing — `amount above the per-charge cap` |
-| Same signed payment sent twice | first settles, replay refused — `order already settled` |
+| Same signed payment sent twice | first settles; the retry returns the same receipt and tx hash, no second charge |
 | Agent A buys another 0.35 call (window at 1.25 of 1.50) | refused — `window budget exhausted` |
 | Agent A buys after the owner revoked | refused — `session revoked (inactive)` |
 
 14 transactions in total, 5 of them `Charged` receipts. Full machine-readable evidence: [`evidence/testnet-run.json`](evidence/testnet-run.json) ·
 readable log: [`evidence/ONCHAIN_RUN.md`](evidence/ONCHAIN_RUN.md).
-
----
 
 ## 2. Why this exists
 
@@ -189,7 +187,7 @@ Prerequisites: [Foundry](https://book.getfoundry.sh) and Python 3.10+ with
 make build test demo testnet serve
 
 # without make
-cd contracts && forge build && forge test          # compile + 44 tests
+cd contracts && forge build && forge test          # compile + 55 tests
 python3 ops/demo.py                                # end-to-end run on a local Aevum fork
 python3 ops/testnet_run.py                         # deploy to Aevum testnet and run the flow
 env $(grep -v '^#' .env.testnet | xargs) python3 server/app.py   # API + dashboard on :8402
@@ -211,7 +209,7 @@ receipts table.
 ## 6. Tests
 
 ```
-41 tests passed (unit, boundary, permission, failure-rollback, fuzz with 256 runs each)
+52 tests passed (unit, boundary, permission, failure-rollback, audit regressions, fuzz with 256 runs each)
  3 tests passed (fork of live Aevum: real tUSD8, real EntryPoint, real chain id)
 ```
 
@@ -230,7 +228,7 @@ See [`TEST_REPORT.md`](TEST_REPORT.md).
 | 2. Demo and verifiable on-chain activity | 14 real transactions above, 5 `Charged` receipts with explorer links; `evidence/` holds the machine-readable run |
 | 3. Documentation | this README, `docs/ARCHITECTURE.md` (sequence + state machine + failure table), `docs/DEMO_SCRIPT.md`, `docs/SUBMISSION.md`, environment spec, deploy block and addresses |
 | 4. Innovation | spending *mandates* with hierarchical delegation (agent sub-contracts part of its budget) instead of a plain checkout template |
-| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, agentic payment primitive, 44 tests, merchant relayer so the agent needs no gas |
+| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, agentic payment primitive, 55 tests, merchant relayer so the agent needs no gas |
 | 6. Real-world utility | metered API billing for agents: the buyer is a program, the seller is an API, the risk is a leaked key — exactly the product shape QDay is building for |
 | 7. Safety and controls | caps, expiry, allowlist, instant revocation, least privilege, audit events, no lock-up, documented limits |
 
