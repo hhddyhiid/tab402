@@ -25,7 +25,13 @@
   const $ = (id) => document.getElementById(id);
   const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
-  const formatUsd = (v) => (Number.isFinite(Number(v)) ? (Number(v) / 1e6).toFixed(2) + " tUSD8" : "—");
+  // tUSD8 has 6 decimals: show cents when there are cents, and four decimals for a 3% fee slice
+  const formatUsd = (v) => {
+    if (!Number.isFinite(Number(v))) return "—";
+    const n = Number(v) / 1e6;
+    const digits = Math.abs(n) >= 0.01 || n === 0 ? 2 : 4;
+    return n.toFixed(digits) + " tUSD8";
+  };
   const shortHex = (v, h = 6, t = 4) => (typeof v !== "string" || !v ? "—" : (/^0x[0-9a-fA-F]{12,}$/.test(v) ? v.slice(0, h) + "…" + v.slice(-t) : v));
   const toMs = (ts) => (Number.isFinite(Number(ts)) && Number(ts) > 0 ? (Number(ts) < 1e12 ? Number(ts) * 1000 : Number(ts)) : 0);
 
@@ -150,6 +156,42 @@
     $("stat-merchant-addr").replaceChildren("Merchant ", explorerNode(state.explorer, "address", state.merchant));
     const sym = typeof state.tokenSymbol === "string" && state.tokenSymbol ? state.tokenSymbol : "tUSD8";
     $("stat-token-meta").replaceChildren(sym + " · ", explorerNode(state.explorer, "address", state.token));
+    const fee = state.fee && typeof state.fee === "object" ? state.fee : {};
+    const feeEl = $("stat-fee-collected");
+    const feeText = formatUsd(num(fee.collected));
+    feeEl.textContent = feeText;
+    if (prevStats) flashIf(feeEl, prevStats.fee !== feeText);
+    if (prevStats) prevStats.fee = feeText;
+    $("stat-fee-meta").replaceChildren(
+      (num(fee.percent)).toFixed(0) + "% of " + num(fee.charges) + " charge" + (num(fee.charges) === 1 ? "" : "s") + " · ",
+      explorerNode(state.explorer, "address", fee.facilitator || "")
+    );
+  }
+
+  function renderEconomics(state) {
+    const fee = state.fee && typeof state.fee === "object" ? state.fee : {};
+    const pct = Number.isFinite(Number(fee.percent)) ? Number(fee.percent) : 3;
+    const net = Math.max(0, 100 - pct);
+    $("fee-badge").textContent = pct.toFixed(0) + "% facilitator fee · live on chain";
+    $("econ-merchant-share").textContent = net.toFixed(0) + "%";
+    $("econ-fee-share").textContent = pct.toFixed(0) + "%";
+    $("econ-net").textContent = net.toFixed(0) + "%";
+    $("econ-collected").textContent = formatUsd(num(fee.collected));
+    $("econ-collected-note").replaceChildren(
+      "read from the tab's FeePaid events (", String(num(fee.charges)), " charge" + (num(fee.charges) === 1 ? "" : "s"),
+      "); it goes to the facilitator ", explorerNode(state.explorer, "address", fee.facilitator || ""), " that relays and pays the gas."
+    );
+  }
+
+  function renderRegistry(state) {
+    const reg = state.registry && typeof state.registry === "object" ? state.registry : {};
+    const addr = reg.address && !/^0x0{40}$/i.test(reg.address) ? reg.address : "";
+    $("registry-badge").textContent = reg.enforced ? "enforced on chain · ERC-8004-compatible" : "ERC-8004-compatible registry";
+    $("registry-address").replaceChildren(addr ? explorerNode(state.explorer, "address", addr, shortHex(addr, 10, 6)) : "no registry set — any payee accepted");
+    const cell = $("registry-merchant");
+    if (reg.merchantRegistered === true) { cell.className = "badge badge-ok"; cell.textContent = "registered agent ✓"; }
+    else if (reg.merchantRegistered === false) { cell.className = "badge badge-err"; cell.textContent = "not registered"; }
+    else { cell.className = "badge badge-muted"; cell.textContent = reg.enforced ? "registry unreachable" : "gate off"; }
   }
 
   function updateCountdowns() {
@@ -326,7 +368,9 @@
     const rcBox = $("stepper-receipt"), pay = body && body.payment && typeof body.payment === "object" ? body.payment : null;
     if (ok && (pay || (body && body.data !== undefined))) {
       const items = [];
-      if (pay && pay.amount != null) items.push(el("div", { className: "receipt-kv" }, el("span", { text: "Amount" }), el("strong", { text: formatUsd(pay.amount) })));
+      if (pay && pay.amount != null) items.push(el("div", { className: "receipt-kv" }, el("span", { text: "Charged" }), el("strong", { text: formatUsd(pay.amount) })));
+      if (pay && pay.fee != null) items.push(el("div", { className: "receipt-kv" }, el("span", { text: "Fee (3%)" }), el("code", { className: "mono", text: formatUsd(pay.fee) })));
+      if (pay && pay.merchantAmount != null) items.push(el("div", { className: "receipt-kv" }, el("span", { text: "Merchant net" }), el("strong", { text: formatUsd(pay.merchantAmount) })));
       if (pay && pay.orderId) items.push(el("div", { className: "receipt-kv" }, el("span", { text: "Order" }), el("code", { className: "mono", text: String(pay.orderId) })));
       if (pay && pay.txHash) items.push(el("div", { className: "receipt-kv" }, el("span", { text: "Tx" }), explorerNode(explorer, "tx", String(pay.txHash))));
       if (body.data != null) {
@@ -344,7 +388,7 @@
     if (sig === sigReceipts) return;
     sigReceipts = sig;
     if (!receipts.length) {
-      tbody.replaceChildren(el("tr", null, el("td", { className: "empty-cell", text: "No settled charges yet. Trigger a Paid API call above to record an on-chain receipt.", attrs: { colspan: "4" } })));
+      tbody.replaceChildren(el("tr", null, el("td", { className: "empty-cell", text: "No settled charges yet. Trigger a Paid API call above to record an on-chain receipt.", attrs: { colspan: "6" } })));
       return;
     }
     const byId = sessionMap(Array.isArray(state.sessions) ? state.sessions : []);
@@ -352,7 +396,9 @@
     tbody.replaceChildren(...ordered.map((r) => el("tr", null,
       el("td", { text: sessionName(r.sessionId, byId) }),
       el("td", { className: "mono", text: formatUsd(r.amount) }),
-      el("td", { className: "mono", text: String(r.orderId || "—") }),
+      el("td", { className: "mono fee-cell", text: formatUsd(num(r.fee)) }),
+      el("td", { className: "mono", text: formatUsd(num(r.merchantAmount != null ? r.merchantAmount : r.amount)) }),
+      el("td", { className: "mono", text: shortHex(r.orderId, 10, 6), attrs: r.orderId ? { title: String(r.orderId) } : null }),
       el("td", null, explorerNode(state.explorer, "tx", r.txHash))
     )));
   }
@@ -362,6 +408,8 @@
     const srvMs = toMs(state.serverTime);
     if (srvMs) serverOffsetMs = srvMs - Date.now();
     renderHeader(state);
+    renderEconomics(state);
+    renderRegistry(state);
     renderSessions(state);
     renderResources(state);
     renderReceipts(state);
@@ -447,6 +495,35 @@
       if (!root || !root.id) { $("owner-feedback").hidden = false; $("owner-feedback").textContent = "No active root session to revoke."; return; }
       handleOwnerPost($("btn-revoke"), "/demo/revoke", { sessionId: root.id }, "Revoking root session…");
     });
+    $("registry-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const box = $("registry-result");
+      const addr = $("registry-payee").value.trim();
+      if (!/^0x[0-9a-fA-F]{40}$/.test(addr)) {
+        box.className = "registry-result bad";
+        box.textContent = "An address is 0x followed by 40 hex characters.";
+        return;
+      }
+      box.className = "registry-result muted";
+      box.textContent = "Asking the registry on chain…";
+      const res = await fetchJson("/api/registry?payee=" + encodeURIComponent(addr));
+      const d = res.data && typeof res.data === "object" ? res.data : null;
+      if (!res.ok || !d) {
+        box.className = "registry-result bad";
+        box.textContent = extractError(res, "Registry lookup failed.");
+        return;
+      }
+      if (d.registered === true) {
+        box.className = "registry-result ok";
+        box.textContent = "Registered agent — the tab will pay this address.";
+      } else if (d.registered === false) {
+        box.className = "registry-result bad";
+        box.textContent = "Not registered — the tab refuses every charge to this address (preview code 11).";
+      } else {
+        box.className = "registry-result muted";
+        box.textContent = "No payee registry is set, so any payee is accepted.";
+      }
+    });
     $("verify-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const box = $("verify-result"), btn = $("verify-btn");
@@ -480,6 +557,8 @@
               el("span", { text: "Charged" }), el("div", { text: "session " + c.sessionId + " paid " + formatUsd(Number(c.amount)) + " to " + c.payee }),
               el("span", { text: "Order" }), el("div", { className: "mono", text: c.orderId }),
               el("span", { text: "Signer key" }), el("div", { className: "mono", text: c.signer }),
+              el("span", { text: "Fee split" }), el("div", { className: "mono", text: "fee " + formatUsd(num(c.fee)) + " · merchant net " + formatUsd(Number(c.amount) - num(c.fee)) }),
+              el("span", { text: "On-chain receipt" }), el("div", { className: "mono", text: c.receiptOnChain && c.receiptOnChain.amount ? ("stored: " + formatUsd(Number(c.receiptOnChain.amount)) + " to " + shortHex(c.receiptOnChain.payee)) : "—" }),
               el("span", { text: "Memo" }), el("div", { className: "mono", text: c.memo })
             ));
           }

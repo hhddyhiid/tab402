@@ -45,7 +45,8 @@ REASON = {
     8: "zero payee",
     9: "zero amount",
     10: "tab balance too low",
-    11: "unknown session",
+    11: "payee is not a registered agent in the payee registry",
+    12: "unknown session",
 }
 
 
@@ -230,6 +231,74 @@ def preview(tab: Contract, session_id: int, payee: str, amount: int) -> tuple[in
     return int(code), int(failing)
 
 
+def preview_charge(tab: Contract, session_id: int, payee: str, amount: int) -> dict:
+    """Refusal code plus the exact split the contract would apply: gross, fee, merchant net."""
+    code, failing, gross, fee, net = tab.functions.previewCharge(
+        session_id, Web3.to_checksum_address(payee), amount
+    ).call()
+    return {
+        "code": int(code),
+        "failing": int(failing),
+        "reason": REASON.get(int(code), ""),
+        "gross": int(gross),
+        "fee": int(fee),
+        "merchantNet": int(net),
+    }
+
+
+def fee_info(tab: Contract) -> dict:
+    """The tab's live facilitator economics: rate, payee, and whether a registry gates payees."""
+    bps = int(tab.functions.feeBps().call())
+    return {
+        "feeBps": bps,
+        "feePercent": bps / 100,
+        "facilitator": tab.functions.facilitator().call(),
+        "payeeRegistry": tab.functions.payeeRegistry().call(),
+    }
+
+
+def receipt(tab: Contract, session_id: int, order_id: bytes) -> dict:
+    """Read the on-chain receipt of one settled charge (zeroed when it never settled)."""
+    r = tab.functions.receiptOf(int(session_id), order_id).call()
+    return {
+        "payee": r[0],
+        "signer": r[1],
+        "amount": int(r[2]),
+        "fee": int(r[3]),
+        "settledAt": int(r[4]),
+    }
+
+
+def fee_paid_events(tab: Contract, rc: dict) -> list[dict]:
+    """Decode the FeePaid events of one transaction receipt: merchant net and tab fee."""
+    out = []
+    event = tab.events.FeePaid()
+    topic = event.topic if hasattr(event, "topic") else event.abi_element_identifier
+    for log in rc.get("logs", []):
+        topics = log.get("topics") or []
+        if not topics:
+            continue
+        first = topics[0]
+        first_hex = "0x" + bytes(first).hex() if isinstance(first, (bytes, bytearray)) else str(first).lower()
+        if first_hex != str(topic).lower():
+            continue
+        if str(log.get("address", "")).lower() != tab.address.lower():
+            continue
+        ev = event.process_log(log)
+        a = dict(ev["args"])
+        out.append(
+            {
+                "sessionId": int(a["sessionId"]),
+                "payee": a["payee"],
+                "merchantAmount": int(a["merchantAmount"]),
+                "facilitator": a["facilitator"],
+                "fee": int(a["fee"]),
+                "txHash": ev["transactionHash"].to_0x_hex(),
+            }
+        )
+    return out
+
+
 def remaining(tab: Contract, session_id: int) -> tuple[int, int, int]:
     window_left, total_left, per_charge_left = tab.functions.remaining(session_id).call()
     return int(window_left), int(total_left), int(per_charge_left)
@@ -300,6 +369,25 @@ def charged_events(tab: Contract, from_block: int = 0, to_block: str = "latest")
                 "windowSpent": int(a["windowSpent"]),
                 "totalSpent": int(a["totalSpent"]),
                 "memo": "0x" + a["memo"].hex(),
+                "txHash": log["transactionHash"].to_0x_hex(),
+                "blockNumber": int(log["blockNumber"]),
+            }
+        )
+    return out
+
+
+def fee_paid_logs(tab: Contract, from_block: int = 0, to_block: str | int = "latest") -> list[dict]:
+    """All FeePaid events of a tab: the fee-collector side of every settled charge."""
+    out = []
+    for log in tab.events.FeePaid().get_logs(from_block=from_block, to_block=to_block):
+        a = log["args"]
+        out.append(
+            {
+                "sessionId": int(a["sessionId"]),
+                "payee": a["payee"],
+                "merchantAmount": int(a["merchantAmount"]),
+                "facilitator": a["facilitator"],
+                "fee": int(a["fee"]),
                 "txHash": log["transactionHash"].to_0x_hex(),
                 "blockNumber": int(log["blockNumber"]),
             }

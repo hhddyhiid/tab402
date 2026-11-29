@@ -3,8 +3,8 @@
 **Pay a per-request API from an AI agent without giving the agent money.**
 
 The agent signs with a *session key*. The money stays in the `SpendTab` contract, which enforces
-the per-charge cap, the window budget, the lifetime budget, the expiry and the payee allowlist
-before a single token moves. The merchant relays the settlement, so the agent needs no gas.
+the per-charge cap, the window budget, the lifetime budget, the expiry, the payee allowlist and the
+payee identity registry before a single token moves. The merchant relays the settlement, so the agent needs no gas.
 
 ```python
 from sdk.tab402_client import Tab402Client
@@ -36,7 +36,7 @@ client imports `lib.tab402` for the EIP-712 helpers and the checked-in ABI.
 | 3 | client calls the contract's `preview()` and signs only if it says yes | the **contract** — before a signature is spent |
 | 3b | client signs the EIP-712 `Charge`, memo = `keccak256(resource path)` | the merchant verifies, then the contract checks again |
 | 4 | `GET /resource` + `X-PAYMENT` → `200` + `X-PAYMENT-RESPONSE` | the merchant relays, pays gas, returns the data |
-| 5 | receipt: tx hash, amount, order id — replayable and auditable | `Charged` event on chain |
+| 5 | receipt: tx hash, gross amount, the tab's fee, the merchant net, order id | `Charged` + `FeePaid` events, and `receiptOf(sessionId, orderId)` on chain |
 
 ## API
 
@@ -47,6 +47,7 @@ Tab402Client(private_key, tab_address, session_id=None, *,
 client.address                  # the session key's address
 client.discover_session()       # session id from the key (read-only RPC), if you did not pass one
 client.remaining()              # (window left, lifetime left, per-charge left) in base units
+client.quote(payee, amount)     # {"code":0,"fee":…,"merchantNet":…} from the contract's previewCharge
 client.preflight = True         # default: ask preview() on chain before signing (refuse there)
 client.pay(url_or_path)         # -> Payment(body, receipt, amount, resource, steps)
 client.fetch(url_or_path)       # -> body dict, or raises
@@ -68,11 +69,12 @@ Exit code `0` paid, `2` refused by the client's own limits (nothing was signed),
 
 ## Economics
 
-A per-call price has to survive per-call fees. Settlement is one token transfer inside one
-transaction, so a facilitator can relay it and charge **3%** while the merchant keeps **97%** — no
-fixed per-transaction fee to eat a $0.25 call. On this testnet build the split is not in the
-contract: 100% of each charge goes to the merchant, which acts as its own facilitator. The 97/3
-model is what the mainnet v2 facilitator fee is designed to look like.
+A per-call price has to survive per-call fees. Settlement is one transaction with two transfers, so
+the facilitator can take **3%** while the merchant keeps **97%** — no fixed per-transaction fee to
+eat a $0.25 call. The split is a contract feature (`feeBps`, capped at 5%): the live tab on Aevum
+runs at 300 bps, the merchant receives `amount - fee` in the same transaction, and the receipt the
+client gets back carries both numbers (`receipt.fee`, `receipt.merchant_amount`). `client.quote(payee,
+amount)` shows the split before anything is signed.
 
 ## Tests
 

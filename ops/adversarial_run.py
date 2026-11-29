@@ -38,7 +38,9 @@ from lib import tab402  # noqa: E402
 
 RPC = os.environ.get("RPC_URL", tab402.AEVUM_RPC)
 TAB_ADDRESS = os.environ.get("TAB_ADDRESS", "")
-ATTACKER = "0x000000000000000000000000000000000000dEaD"
+ATTACKER = "0x000000000000000000000000000000000000dEaD"  # no registry entry: refused by the identity gate
+# a registered agent that this session's allowlist does not list (checksummed, as web3 requires)
+NOT_ALLOWLISTED = "0x000000000000000000000000000000000000bEEF"
 
 DEPOSIT = 500_000  # 0.50 tUSD8
 ROOT_POLICY = {"perChargeCap": 250_000, "windowCap": 400_000, "totalCap": 500_000, "expiryDays": 30}
@@ -279,6 +281,22 @@ class Runner:
             raise RuntimeError("the owner wallet holds no tUSD8; claim from the QDay faucet first")
         self.step("owner tUSD8", f"{tab402.fmt(deposit)} available for the adversarial run")
 
+        # v2: the tab only pays registered agents. Register a second *legitimate* payee so the
+        # allowlist refusal can still be proven separately from the identity refusal.
+        registry_address = self.tab.functions.payeeRegistry().call()
+        if int(registry_address, 16) != 0:
+            self.registry = self.w3.eth.contract(
+                address=tab402.Web3.to_checksum_address(registry_address), abi=tab402.artifact("PayeeRegistry").abi
+            )
+            self.send(
+                "register a second legitimate payee in the registry",
+                self.owner,
+                self.registry.functions.setPayee(NOT_ALLOWLISTED, True, bytes(32)),
+                120_000,
+            )
+        else:
+            self.registry = None
+
         self.send("approve tUSD8 to the tab", self.owner, self.token.functions.approve(self.tab.address, deposit), 120_000)
         self.send("deposit tUSD8 into the tab", self.owner, self.tab.functions.deposit(deposit), 200_000, amount=deposit)
 
@@ -336,8 +354,12 @@ class Runner:
             self.keys["agentB"], child_id, self.merchant.address, 250_000, "PerChargeCapExceeded",
         )
         self._sign_and_attempt(
-            "agent A signs a payment to an address that is not on the allowlist",
-            self.keys["agentA"], root_id, ATTACKER, 100_000, "PayeeNotAllowed",
+            "agent A signs a payment to a registered agent that is not on the allowlist",
+            self.keys["agentA"], root_id, NOT_ALLOWLISTED, 100_000, "PayeeNotAllowed",
+        )
+        self._sign_and_attempt(
+            "agent A signs a payment to an address the payee registry does not know",
+            self.keys["agentA"], root_id, ATTACKER, 100_000, "PayeeNotRegistered",
         )
 
         # 3. the owner revokes the root; the child is dead with it
@@ -355,8 +377,9 @@ class Runner:
 
         # 4. the owner takes back what is left
         left = int(self.tab.functions.balance().call())
-        if left > 0:
-            self.send("owner withdraws the unspent balance", self.owner, self.tab.functions.withdraw(left), 200_000, amount=left)
+        take = min(deposit, left)  # only this run's own deposit: the tab keeps its demo balance
+        if take > 0:
+            self.send("owner withdraws the unspent balance of this run", self.owner, self.tab.functions.withdraw(take), 200_000, amount=take)
         self.write_evidence(root_id, child_id, deposit)
 
     # ------------------------------------------------------------------ report

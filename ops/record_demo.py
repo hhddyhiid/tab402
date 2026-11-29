@@ -144,8 +144,8 @@ def main() -> int:
             "client = Tab402Client(private_key, tab_address)   <span class=c># finds the live session</span>\n"
             "body  = client.fetch(<span class=s>\"https://tab402.amerb.com/api/v1/market-signal\"</span>)</pre>"
         ),
-        row="<div>planned v2 split: <b>97%</b> merchant · <b>3%</b> facilitator</div>"
-            "<div>github.com/hhddyhiid/tab402</div><div>59 contract tests · 52 off-chain tests</div>",
+        row="<div>live split: <b>97%</b> merchant · <b>3%</b> facilitator</div>"
+            "<div>github.com/hhddyhiid/tab402</div><div>78 contract · 56 off-chain tests</div>",
     ))
 
     with sync_playwright() as p:
@@ -215,7 +215,7 @@ def main() -> int:
         cap("402 challenge → policy check → EIP-712 signature → the merchant relays settlement → receipt.", 4.5)
         page.wait_for_selector("#stepper-receipt:not([hidden])", timeout=120_000)
         page.wait_for_timeout(1200)
-        cap("Settled on chain. The receipt carries the tx hash, and the data comes back with it.", 8.5)
+        cap("Settled on chain: the receipt shows the tx, the gross charge, the 3% fee and what the merchant netted.", 8.5)
 
         # both bars must *show* the change before we claim it
         try:
@@ -259,8 +259,16 @@ def main() -> int:
 
         # 1:36 — economics
         scroll("#economics-section")
-        cap("Economics that survive a per-call price: the merchant keeps 97%, the facilitator earns 3%.", 8.0)
-        cap("A $0.25 call costs about $0.0077 — a card's fixed fee alone is $0.30.", 7.5)
+        cap("The fee is live, not a plan: 3% is split inside the same transaction that pays the merchant.", 8.0)
+        cap("A $0.25 call: merchant nets 0.2425, the tab earns 0.0075 — a card's fixed fee alone is $0.30.", 7.5)
+
+        # 1:56 — the payee identity gate
+        scroll("#trust-section")
+        cap("v2: the tab only pays agents the payee registry knows — the same lookup an ERC-8004 identity registry answers.", 7.0)
+        page.fill("#registry-payee", "0x32926aBB5bbbbFeCFEdb2b49f7D9AC302378849D")
+        page.click("#registry-form button")
+        page.wait_for_timeout(1800)
+        cap("An address the registry does not list: the contract refuses every charge to it (preview code 11).", 7.0)
 
         # 1:50 — closing card
         page.goto(close_card.as_uri(), wait_until="load")

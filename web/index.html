@@ -6,8 +6,8 @@
   <title>Tab402 — Agent Spending Tabs</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23070d13'/%3E%3Crect x='5' y='8' width='22' height='16' rx='4' fill='none' stroke='%2322d3ee' stroke-width='2'/%3E%3Cpath d='M5 14h22' stroke='%2322d3ee' stroke-width='2'/%3E%3Crect x='9' y='18' width='7' height='3' rx='1.5' fill='%2322d3ee'/%3E%3C/svg%3E">
   <meta name="description" content="Tab402 — give an AI agent a budget, not your wallet. Scoped, delegable spending sessions on QDay Aevum.">
-  <link rel="stylesheet" href="/static/style.css">
-  <script defer src="/static/app.js"></script>
+  <link rel="stylesheet" href="/static/style.css?v=2.2">
+  <script defer src="/static/app.js?v=2.2"></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -57,6 +57,11 @@
           <strong id="stat-charges-count" class="stat-value">—</strong>
           <div id="stat-token-meta" class="stat-meta">—</div>
         </div>
+        <div class="stat-tile">
+          <span class="stat-label">Facilitator fee earned</span>
+          <strong id="stat-fee-collected" class="stat-value">—</strong>
+          <div id="stat-fee-meta" class="stat-meta">—</div>
+        </div>
       </div>
       <div id="global-error" class="alert alert-error" role="status" aria-live="polite" hidden></div>
     </div>
@@ -98,20 +103,20 @@
 
 <section id="economics-section" class="section" aria-labelledby="economics-heading">
       <div class="section-head">
-        <h2 id="economics-heading" class="section-title">Economics <span class="badge badge-muted">planned v2 facilitator fee</span></h2>
+        <h2 id="economics-heading" class="section-title">Economics <span class="badge badge-ok" id="fee-badge">3% facilitator fee · live on chain</span></h2>
       </div>
       <div class="panel econ-panel">
-        <p class="econ-lead">A per-call price has to survive per-call fees. Tab402 settles a call for the gas of one token transfer, so the facilitator fee can stay at <strong>3%</strong> while the merchant keeps <strong>97%</strong> — with no fixed per-transaction charge eating a small payment.</p>
+        <p class="econ-lead">Every settled charge is split inside the contract, in one transaction: the merchant receives <strong id="econ-merchant-share">97%</strong> and the tab's facilitator receives <strong id="econ-fee-share">3%</strong>. The merchant pays no fixed per-call fee, so a $0.25 call is still worth settling.</p>
         <div class="econ-grid">
           <div class="econ-card">
             <span class="econ-label">Merchant keeps</span>
-            <strong class="econ-value">97%</strong>
-            <p class="econ-note">of every settled charge, paid from the tab to the merchant's address in the same transaction that moves the money.</p>
+            <strong class="econ-value" id="econ-net">97%</strong>
+            <p class="econ-note" id="econ-net-note">of every settled charge, paid straight from the tab to the merchant's address in the same transaction that moves the money.</p>
           </div>
           <div class="econ-card">
-            <span class="econ-label">Facilitator earns</span>
-            <strong class="econ-value">3%</strong>
-            <p class="econ-note">for relaying the settlement and paying the gas — the party that makes the agent gasless. A merchant can be its own facilitator and keep 100% net of gas.</p>
+            <span class="econ-label">Tab fee collected</span>
+            <strong class="econ-value" id="econ-collected">—</strong>
+            <p class="econ-note" id="econ-collected-note">read from the tab's <span class="mono">FeePaid</span> events; it goes to the facilitator address that relays and pays the gas.</p>
           </div>
           <div class="econ-card">
             <span class="econ-label">A $0.25 call costs</span>
@@ -119,7 +124,35 @@
             <p class="econ-note">3% facilitator fee plus ~0.00014 tQDAY of gas — versus a card processor's $0.30 fixed fee, which is larger than the payment itself.</p>
           </div>
         </div>
-        <p class="econ-fine">The split is the planned mainnet v2 facilitator model. This testnet build (v1.2) has no fee in the contract: 100% of each charge goes to the merchant, which relays its own settlement.</p>
+        <p class="econ-fine" id="econ-fine">The fee is enforced by <span class="mono">SpendTab</span>: capped at 5%, charged on the gross amount (so it can never hide spend from a budget), and switched off by setting it to 0.</p>
+      </div>
+    </section>
+
+<section id="trust-section" class="section" aria-labelledby="trust-heading">
+      <div class="section-head">
+        <h2 id="trust-heading" class="section-title">Payee identity <span class="badge badge-muted" id="registry-badge">ERC-8004-compatible registry</span></h2>
+      </div>
+      <div class="panel registry-panel">
+        <p class="registry-lead">The tab refuses every charge to a payee its <strong>payee registry</strong> does not list. The registry answers one question — <span class="mono">isRegistered(address)</span> — which is the same lookup an <strong>ERC-8004</strong> identity registry exposes (<span class="mono">agentId → agentWallet</span>), so the adapter in <span class="mono">contracts/src/ERC8004IdentityAdapter.sol</span> plugs a real ERC-8004 registry in without touching the tab.</p>
+        <div class="registry-grid">
+          <div class="registry-cell">
+            <span class="muted">Registry contract</span>
+            <div id="registry-address" class="mono">—</div>
+          </div>
+          <div class="registry-cell">
+            <span class="muted">This merchant</span>
+            <div id="registry-merchant" class="badge">—</div>
+          </div>
+          <div class="registry-cell">
+            <span class="muted">Try any address</span>
+            <form id="registry-form" class="registry-form">
+              <label class="sr-only" for="registry-payee">Address to look up</label>
+              <input id="registry-payee" type="text" spellcheck="false" autocomplete="off" placeholder="0x… payee address">
+              <button class="btn btn-secondary" type="submit">Look up</button>
+            </form>
+            <div id="registry-result" class="registry-result muted" aria-live="polite"></div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -142,7 +175,7 @@
       <div class="panel table-wrap">
         <table class="receipts-table">
           <thead>
-            <tr><th scope="col">Session</th><th scope="col">Amount</th><th scope="col">Order</th><th scope="col">Tx</th></tr>
+            <tr><th scope="col">Session</th><th scope="col">Charged</th><th scope="col">Fee</th><th scope="col">Merchant net</th><th scope="col">Order</th><th scope="col">Tx</th></tr>
           </thead>
           <tbody id="receipts-body"></tbody>
         </table>

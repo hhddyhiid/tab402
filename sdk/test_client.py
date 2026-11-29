@@ -287,6 +287,26 @@ class PreflightTest(unittest.TestCase):
         self.assertTrue(header)
 
 
+class QuoteSplitTest(unittest.TestCase):
+    """An agent can show the fee split before it signs anything."""
+
+    def test_quote_reports_the_split(self):
+        import types
+
+        client = Tab402Client(SESSION_KEY, TAB, session_id=SESSION_ID, network="http://127.0.0.1:1",
+                              chain_id=CHAIN_ID, preflight=False)
+        client._tab = types.SimpleNamespace()
+        orig = tab402.preview_charge
+        tab402.preview_charge = lambda _tab, sid, payee, amount: {
+            "code": 0, "failing": 0, "reason": "ok", "gross": amount, "fee": amount * 3 // 100, "merchantNet": amount - amount * 3 // 100,
+        }
+        self.addCleanup(setattr, tab402, "preview_charge", orig)
+        q = client.quote("0x" + "44" * 20, PRICE)
+        self.assertEqual(q["code"], 0)
+        self.assertEqual(q["gross"], PRICE)
+        self.assertEqual(q["fee"] + q["merchantNet"], PRICE)
+
+
 class FailClosedTest(unittest.TestCase):
     """A client that cannot prove the policy must not sign."""
 

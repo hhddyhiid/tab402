@@ -212,15 +212,15 @@ class Agent:
 
         receipt_raw = headers.get("X-PAYMENT-RESPONSE") or headers.get("x-payment-response")
         payment = json.loads(base64.b64decode(receipt_raw)) if receipt_raw else None
-        steps.append(
-            Step(
-                6,
-                "receipt",
-                f"settled in tx {payment['txHash'][:18]}… , {tab402.fmt(price)} tUSD8 moved to the merchant"
-                if payment
-                else "paid, no receipt header",
-            )
-        )
+        if payment:
+            fee = int(payment.get("fee", 0))
+            net = int(payment.get("merchantAmount", price - fee))
+            split = f"{tab402.fmt(price)} tUSD8 settled: merchant {tab402.fmt(net)}, tab fee {tab402.fmt(fee)}"
+            # a tab without a facilitator fee reports the same numbers with a zero fee
+            detail = f"settled in tx {payment['txHash'][:18]}… , {split}"
+        else:
+            detail = "paid, no receipt header"
+        steps.append(Step(6, "receipt", detail))
         return BuyResult(True, 200, steps, data=body, payment=payment)
 
 

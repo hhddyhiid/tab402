@@ -6,8 +6,9 @@ reader can make: the address the factory registered must equal
 
     keccak256(0xff ++ factory ++ salt ++ keccak256(creationCode ++ abi.encode(token, owner)))
 
-with `salt = keccak256("tab402.spendtab.v1" ++ owner)`. Build the contracts first
-(`cd contracts && forge build`).
+with `salt = keccak256("tab402.spendtab.v1" ++ owner)`. The factory, tab and owner are read
+from `secrets/testnet-state.json`, so this checks the deployment actually in use. Build the
+contracts first (`cd contracts && forge build`).
 
     python3 ops/verify_create2.py
 """
@@ -25,9 +26,11 @@ from eth_abi import encode as abi_encode  # noqa: E402
 from eth_utils import keccak  # noqa: E402
 from lib import tab402  # noqa: E402
 
-FACTORY = "0x5dD71BbaFeB36CF99D221303D8509C75735081aC"
-OWNER = "0xA903d243889f868D39b8C57dE309355F95ee9F11"
-EXPECTED_TAB = "0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5"
+STATE = ROOT / "secrets" / "testnet-state.json"
+_state = json.loads(STATE.read_text()) if STATE.exists() else {}
+FACTORY = _state.get("factory", "0x5dD71BbaFeB36CF99D221303D8509C75735081aC")
+OWNER = _state.get("owner", "0xA903d243889f868D39b8C57dE309355F95ee9F11")
+EXPECTED_TAB = _state.get("tab", "0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5")
 
 
 def create2(factory: str, salt: bytes, init_code_hash: bytes) -> str:

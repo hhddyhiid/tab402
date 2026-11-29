@@ -74,6 +74,8 @@ class Receipt:
     order_id: str = ""
     session_id: int = 0
     explorer: str = ""
+    fee: str = "0"  # the tab's facilitator fee, taken from `amount` in the same transaction
+    merchant_amount: str = ""  # what the payee netted after the fee
 
     @classmethod
     def from_payload(cls, payload: dict) -> "Receipt":
@@ -85,6 +87,8 @@ class Receipt:
             order_id=str(payload.get("orderId", "")),
             session_id=int(payload.get("sessionId", 0) or 0),
             explorer=str(payload.get("explorer", "")),
+            fee=str(payload.get("fee", "0")),
+            merchant_amount=str(payload.get("merchantAmount", "")),
         )
 
 
@@ -191,6 +195,16 @@ class Tab402Client:
             )
         raise Tab402Error(f"no session in {self.tab_address} is keyed by {self.address}")
 
+    def quote(self, payee: str, amount: int) -> dict:
+        """What a charge would do right now: refusal code, gross, the tab's fee and the merchant net.
+
+        Read from the contract's `previewCharge`, so an agent can show its user the split before
+        signing anything.
+        """
+        if self.session_id is None:
+            self.discover_session()
+        return tab402.preview_charge(self.tab, int(self.session_id or 0), payee, int(amount))
+
     def remaining(self) -> tuple[int, int, int]:
         """(window left, lifetime left, per-charge left) in tUSD8 base units."""
         if self.session_id is None:
@@ -243,6 +257,15 @@ class Tab402Client:
                 reason = tab402.REASON.get(code, "refused")
                 raise PaymentRequired(
                     f"the tab's policy would refuse this charge: session {failing} — {reason}", terms
+                )
+            try:
+                split = tab402.preview_charge(self.tab, int(self.session_id), payee, amount)
+            except Exception:
+                split = None  # an older tab may not expose the split; the payment itself is unchanged
+            if split:
+                self.steps.append(
+                    "preflight: merchant nets %s, tab fee %s of %s tUSD8"
+                    % (tab402.fmt(split["merchantNet"]), tab402.fmt(split["fee"]), tab402.fmt(split["gross"]))
                 )
         order_id = bytes.fromhex(str(terms["orderId"]).removeprefix("0x"))
         deadline = int(terms["deadline"]) if terms.get("deadline") else int(time.time()) + int(terms.get("expiresIn", 240))

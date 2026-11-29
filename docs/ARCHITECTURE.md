@@ -7,6 +7,7 @@
 | Owner (user) | tUSD8, owner key | deposit, withdraw, open root sessions, edit allowlists, revoke anything | spend another user's tab |
 | Agent session key | only its private key | sign `Charge` for its own session (and open children if allowed) | move funds outside its policy, touch the tab balance, change its own caps |
 | Merchant | relayer key + gas | submit signed charges, price its own resources, refuse to settle | change an amount, a payee or a deadline inside a signature |
+| Payee registry (owner-curated, or an ERC-8004 adapter) | a list of agent addresses | decide which payees the tab may pay at all | move funds, change a policy, bypass an allowlist |
 | Contract | the tUSD8 balance | enforce policy, move funds on a passing charge | be upgraded, paused or drained by anyone else |
 
 The trust boundary is the contract. The merchant and the agent's local guard are conveniences
@@ -84,6 +85,7 @@ on charge(sessionId, payee, amount, orderId, deadline, memo, sig):
   assert !orderUsed[sessionId][orderId]
   assert isValidSignature(sessions[sessionId].key, digest(sessionId, payee, amount,
                                 orderId, deadline, memo), sig)   # EOA or ERC-1271 wallet
+  assert payeeRegistry == 0 or payeeRegistry.isRegistered(payee)   # identity gate
   for s in chain(sessionId):                    # s = session .. root, at most MAX_DEPTH
       assert s.active
       assert now <= s.expiresAt
@@ -94,8 +96,11 @@ on charge(sessionId, payee, amount, orderId, deadline, memo, sig):
       assert s.totalSpent  + amount <= s.totalCap
   for s in chain(sessionId): s.windowSpent += amount; s.totalSpent += amount
   orderUsed[sessionId][orderId] = true
-  token.transfer(payee, amount)
-  emit Charged(...)
+  fee = amount * feeBps / 10_000                  # 0 when the tab takes no fee
+  receipts[sessionId][orderId] = Receipt(payee, signer, amount, fee, now)
+  token.transfer(payee, amount - fee)
+  token.transfer(facilitator, fee)                # only when fee > 0
+  emit Charged(...); emit FeePaid(sessionId, payee, amount - fee, facilitator, fee)
 ```
 
 The two passes are deliberate: the first pass is pure checking (and mirrors `preview`, which the
@@ -114,12 +119,13 @@ tests assert agrees with `charge` for every failure mode), the second pass only 
 | Window budget exhausted | `WindowCapExceeded(id, amount, cap)` | 402 | "session 1: window budget exhausted" |
 | Lifetime budget exhausted | `TotalCapExceeded(id, amount, cap)` | 402 | "session 1: lifetime budget exhausted" |
 | Session expired / revoked | `SessionExpired` / `SessionInactive` | 402 | "session 1: session revoked (inactive)" |
+| Payee not in the payee registry | `PayeeNotRegistered(payee)` | 402 | "session 1: payee is not a registered agent in the payee registry" |
 | Tab balance below the amount | `InsufficientBalance` | 402 | "settlement failed" + the revert reason |
 | Transaction reverted during settlement | — | 402 | the tx hash for inspection |
 
-`preview()` returns the same outcomes as result codes — 0 ok, 1 inactive, 2 expired, 3 payee,
-4 per-charge cap, 5 window cap, 6 lifetime cap, 7 depth, 8 zero payee, 9 zero amount, 10 tab
-balance, 11 unknown session — with the id of the level that refused, which is how the dashboard
+`preview()` returns the same outcomes as result codes — 0 ok, 1 inactive, 2 expired, 3 payee
+(allowlist), 4 per-charge cap, 5 window cap, 6 lifetime cap, 7 depth, 8 zero payee, 9 zero amount,
+10 tab balance, 11 payee not registered, 12 unknown session — with the id of the level that refused, which is how the dashboard
 can point at *which* session in a delegation chain ran out. `remaining()` reports zero for a
 session whose chain is not fully live and clamps the per-charge figure to what the window,
 lifetime budget and tab balance still allow, so an agent never signs a charge that cannot settle.
@@ -133,12 +139,48 @@ lifetime budget and tab balance still allow, so an agent never signs a charge th
 | Deposit | ~74 k | ~0.00007 |
 | Open session (with allowlist) | ~219 k | ~0.00022 |
 | Delegated session | ~229 k | ~0.00023 |
-| Charge (merchant pays) | ~124–164 k | ~0.00013–0.00016 |
+| Charge (merchant pays), fee split included | ~130–165 k | ~0.00013–0.00017 |
+| Set the fee / point at a registry | ~30–35 k | ~0.00003 |
 | Revoke (constant, any subtree) | ~31 k | ~0.00003 |
 | Withdraw | 65,975 | ~0.00007 |
 
 The merchant pays the charge gas; the user pays the tab's administration. A thousand agent
 purchases cost the merchant about 0.14 tQDAY on this testnet.
+
+## 5b. The fee split and the payee gate
+
+```
+settle(amount):
+  fee       = amount * feeBps / 10_000        # feeBps <= 500, set by the owner
+  merchant  = amount - fee
+  transfer(payee, merchant)
+  transfer(facilitator, fee)                  # skipped when fee == 0
+  receipt[session][order] = (payee, signer, amount, fee, now)
+  emit Charged(...)                           # `amount` is the gross figure budgets see
+  emit FeePaid(session, payee, merchant, facilitator, fee)
+```
+
+Why this shape:
+
+* **One transaction, two transfers.** The split costs the gas of an extra `transfer`, not of an
+  extra settlement, so a 3% fee on a $0.25 call stays cheaper than a card's fixed fee.
+* **Gross accounting.** Every cap, window and `remaining()` figure counts the gross amount, so a fee
+  can never be used to sneak spend past a limit.
+* **Bounded and reversible.** `feeBps > 500` reverts (`FeeTooHigh`); a non-zero fee requires a
+  facilitator address; `feeBps = 0` returns settlement to a plain transfer.
+* **A receipt on chain.** `receiptOf(sessionId, orderId)` lets anyone — the buyer, the merchant, a
+  judge — compare the stored receipt with the `Charged` and `FeePaid` events of the transaction.
+
+The payee gate is deliberately one lookup, `isRegistered(payee)`, so the tab does not depend on any
+registry's storage layout:
+
+| Registry | What it answers | Where it runs |
+|---|---|---|
+| `PayeeRegistry` | owner-curated set + per-agent metadata hash | live on Aevum (this deployment) |
+| `ERC8004IdentityAdapter` | `ownerOf(agentId) != 0 && getAgentWallet(agentId) == payee` on an ERC-8004 identity registry | any chain that hosts one; unit-tested against a spec-shaped mock |
+
+An address that is not registered is refused with `PayeeNotRegistered` at charge time and with code
+11 from `preview()`, which is what the dashboard's lookup box shows.
 
 ## 6. Design decisions and their reasons
 
@@ -160,6 +202,9 @@ purchases cost the merchant about 0.14 tQDAY on this testnet.
   not eat each other's budget; a delegated child's budget is additionally bounded by its parent.
 * **No admin pause.** The owner's only powers are over their own tab. A pause switch would be a
   centralisation risk with no benefit for a self-custodied product.
+* **Identity as a pluggable lookup, not a hard dependency.** The tab knows only
+  `isRegistered(address)`, so the operator can run its own curated list today (as this deployment
+  does) and move to an ERC-8004 identity registry later without redeploying the tab or the sessions.
 
 ## 7. Developer integration (the SDK)
 

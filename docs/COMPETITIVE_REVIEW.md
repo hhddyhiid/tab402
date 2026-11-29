@@ -36,7 +36,7 @@ builds land on ground near Tab402, and each of them does one thing better than w
 | **AevumGuard** | on-chain spending firewall for x402 agents, session caps, human approval | a compact, legible "firewall" story |
 | **Pay402** | 402 → on-chain policy check → EIP-3009 → relayer, and the agent may refuse | the simplest telling of the same flow |
 | **AgentMeter** | x402 pay-per-request with an on-chain receipt proving delivery, npm SDK and a public playground | developer packaging |
-| **Aveify** | Stripe-style checkout for stores and agents, 97/3 split, signed webhooks, React/Node SDKs | a business model and distribution |
+| **Aveify** | Stripe-style checkout for stores and agents, 97/3 split, signed webhooks, React/Node SDKs | a business model and distribution — until v2, its 97/3 split was implemented on chain while ours was a slide |
 | **AEVUM NEXUS** | a "post-quantum spatial payment OS": 48 functions, 19 events, 7/7 Hardhat tests, an animated node-graph UI | first-glance presentation |
 
 ## Where Tab402 actually differs
@@ -50,14 +50,23 @@ builds land on ground near Tab402, and each of them does one thing better than w
    agent A has 0.25 left in its window" instead of "execution reverted".
 3. **Constant-cost revocation of a whole subtree.** One flag; descendants are refused at charge
    time because their chain contains an inactive session (30,764 gas in the recorded run).
-4. **Evidence a judge can open.** 14 transactions in the main run, 3 more in the adversarial run
-   that are *mined refusals* (`PerChargeCapExceeded`, `PayeeNotAllowed`, `SessionInactive`), 59
-   Foundry tests including fork tests against the real tUSD8, and a documented review.
+4. **Evidence a judge can open.** 12 transactions in the main run (deployment, 5 settled charges,
+   revoke, withdraw), 4 more in the adversarial run that are *mined refusals*
+   (`PerChargeCapExceeded`, `PayeeNotAllowed`, `PayeeNotRegistered`, `SessionInactive`), 78 Foundry
+   tests including fork tests against the real tUSD8, and a documented review.
+5. **Revenue and identity are on chain, not in the pitch.** Since v2 the tab splits every settlement
+   97/3 (`feeBps`, `FeePaid`, a separate facilitator address) and refuses any payee its identity
+   registry does not know (`PayeeNotRegistered`, an `ERC8004IdentityAdapter` for a real ERC-8004
+   registry). That answers the two strongest competitor claims — Aveify's 97/3 business model and
+   Quire's ERC-8004 payee registry — inside the settlement path, where a judge can check them.
 
 ## What this changed in the submission
 
 - The pitch moved from "capped, expiring, revocable session keys" (Leash, AevumGuard and Pay402
   already own that sentence) to **hierarchical delegation and cascade revocation**.
+- v2 closed the two gaps this scan named as "what they do better": the 97/3 split is now a contract
+  feature with a live fee-earned figure, and payee identity is enforced at settlement through a
+  registry plus an ERC-8004 adapter.
 - We added a public `Dockerfile` and `.env.example` because a judge has to be able to run it.
 - Server fixes T11–T15 in [`AUDIT_REPORT.md`](AUDIT_REPORT.md) came out of this scan.
 - `ops/adversarial_run.py` now proves on chain what the polite local guard used to assert.

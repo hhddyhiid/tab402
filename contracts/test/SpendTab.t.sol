@@ -677,9 +677,9 @@ contract SpendTabTest is Test {
         assertEq(code, 3, "payee");
 
         (code,) = tab.preview(999, merchant, 100_000);
-        assertEq(code, 11, "unknown session");
+        assertEq(code, 12, "unknown session");
         (code,) = tab.preview(0, merchant, 100_000);
-        assertEq(code, 11, "root is not a session");
+        assertEq(code, 12, "root is not a session");
 
         vm.prank(owner);
         tab.revokeSession(root);
@@ -1039,7 +1039,7 @@ contract SpendTabTest is Test {
 
         (live,, code) = tab.status(999);
         assertFalse(live);
-        assertEq(code, 11);
+        assertEq(code, 12, "unknown session");
     }
 
     // -----------------------------------------------------------------

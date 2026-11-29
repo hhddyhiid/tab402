@@ -44,10 +44,14 @@ KEYS_FILE = SECRETS / "testnet-keys.json"
 PORT = int(os.environ.get("PORT", "8403"))
 RPC = os.environ.get("RPC_URL", tab402.AEVUM_RPC)
 
-ROOT_POLICY = dict(perChargeCap=500_000, windowCap=1_500_000, totalCap=2_000_000, epochLength=3600, expiryDays=7)
-CHILD_POLICY = dict(perChargeCap=200_000, windowCap=400_000, totalCap=400_000, epochLength=3600, expiryDays=1)
+# Sessions are sized to outlive the judging window (12-14 Dec): 30 days of life, enough budget
+# for a jury to buy every resource several times, and a 3% facilitator fee taken on each charge.
+ROOT_POLICY = dict(perChargeCap=500_000, windowCap=1_500_000, totalCap=5_000_000, epochLength=3600, expiryDays=30)
+CHILD_POLICY = dict(perChargeCap=200_000, windowCap=600_000, totalCap=1_200_000, epochLength=3600, expiryDays=28)
 DEPOSIT = int(os.environ.get("TAB402_DEPOSIT", "3000000"))
-WITHDRAW = int(os.environ.get("TAB402_WITHDRAW", "1000000"))
+WITHDRAW = int(os.environ.get("TAB402_WITHDRAW", "500000"))
+FEE_BPS = int(os.environ.get("TAB402_FEE_BPS", "300"))
+MERCHANT_FLOAT = 250_000  # tUSD8 kept on the merchant for its own demo purchases
 
 TOKEN_ABI = [
     {
@@ -91,17 +95,23 @@ class Runner:
         self.agent_a = Account.from_key(self.keys["agentA"])
         self.agent_b = Account.from_key(self.keys["agentB"])
         self.merchant = Account.from_key(self.keys["merchant"])
+        self.fee_collector = Account.from_key(self.keys["feeCollector"])
         self.token = self.w3.eth.contract(address=tab402.Web3.to_checksum_address(tab402.TUSD8), abi=TOKEN_ABI)
         self.state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
         self.run_only = run_only or bool(self.state.get("tab")) and not fresh
         self.txs: list[dict] = []
+        self.v2: dict = {}
         self.steps: list[dict] = []
         self.server: subprocess.Popen | None = None
 
     def _keys(self) -> dict:
         if KEYS_FILE.exists():
-            return json.loads(KEYS_FILE.read_text())
-        keys = {name: Account.create().key.to_0x_hex() for name in ("agentA", "agentB", "merchant")}
+            keys = json.loads(KEYS_FILE.read_text())
+            if "feeCollector" not in keys:
+                keys["feeCollector"] = Account.create().key.to_0x_hex()
+                KEYS_FILE.write_text(json.dumps(keys, indent=2))
+            return keys
+        keys = {name: Account.create().key.to_0x_hex() for name in ("agentA", "agentB", "merchant", "feeCollector")}
         KEYS_FILE.write_text(json.dumps(keys, indent=2))
         KEYS_FILE.chmod(0o600)
         return keys
@@ -131,6 +141,23 @@ class Runner:
         assert tab402.TUSD8
         print(f"owner {self.owner.address}  tQDAY {self.w3.eth.get_balance(self.owner.address) / 1e18:.4f}"
               f"  tUSD8 {tab402.fmt(self.token.functions.balanceOf(self.owner.address).call())}")
+
+        # A fresh deployment recycles the test funds already on this run: withdraw whatever the old
+        # tab still holds and pull the merchant's test earnings back, so a clean v2 needs no faucet.
+        self.recycle()
+
+        # 1. The payee identity registry: only agents listed here may be paid by this tab.
+        registry = tab402.deploy(self.w3, self.owner, tab402.artifact("PayeeRegistry"), self.owner.address)
+        self.step("deploy PayeeRegistry", registry.address)
+        rc = tab402.send(
+            self.w3,
+            self.owner,
+            registry.functions.setPayee(self.merchant.address, True, tab402.Web3.keccak(text="merchant:tab402.market-data")),
+            gas=120_000,
+        )
+        self.tx("register the merchant as an agent payee", rc, registry=registry.address, payee=self.merchant.address)
+
+        # 2. Factory + the owner's tab (CREATE2, so the address is derivable before deployment).
         factory = tab402.deploy(self.w3, self.owner, tab402.artifact("SpendTabFactory"), tab402.TUSD8)
         self.step("deploy SpendTabFactory", factory.address)
         rc = tab402.send(self.w3, self.owner, factory.functions.createTab(), gas=3_500_000)
@@ -140,6 +167,13 @@ class Runner:
             raise RuntimeError("factory did not register the tab")
         tab = self.w3.eth.contract(address=tab_addr, abi=tab402.artifact("SpendTab").abi)
         self.step("tab", tab_addr)
+
+        # 3. The tab's own economics: a 3% facilitator fee to a separate collector, and the
+        #    registry gate that decides who may be paid at all.
+        rc = tab402.send(self.w3, self.owner, tab.functions.setFacilitator(FEE_BPS, self.fee_collector.address), gas=120_000)
+        self.tx(f"set a {FEE_BPS / 100:.0f}% facilitator fee to {self.fee_collector.address}", rc, feeBps=FEE_BPS)
+        rc = tab402.send(self.w3, self.owner, tab.functions.setPayeeRegistry(registry.address), gas=120_000)
+        self.tx("point the tab at the payee registry", rc, registry=registry.address)
 
         # Delegating is an administration step the agent signs itself, so agent A needs a
         # little native gas. Purchases never do: the merchant relays those.
@@ -165,7 +199,7 @@ class Runner:
             _label("research-agent"),
         )
         rc = tab402.send(self.w3, self.owner, tab.functions.openSession(self.agent_a.address, 0, policy, [self.merchant.address]), gas=600_000)
-        self.tx("open root session for agent A", rc, sessionId=1, policy=ROOT_POLICY)
+        self.tx("open root session for agent A (30 days)", rc, sessionId=1, policy=ROOT_POLICY)
 
         child_policy = (
             CHILD_POLICY["perChargeCap"],
@@ -177,7 +211,7 @@ class Runner:
             _label("subcontractor-agent"),
         )
         rc = tab402.send(self.w3, self.agent_a, tab.functions.openSession(self.agent_b.address, 1, child_policy, [self.merchant.address]), gas=600_000)
-        self.tx("agent A delegates a sub-session to agent B", rc, sessionId=2, parent=1, policy=CHILD_POLICY)
+        self.tx("agent A delegates a sub-session to agent B (28 days)", rc, sessionId=2, parent=1, policy=CHILD_POLICY)
 
         env_path = ROOT / ".env.testnet"
         env_path.write_text(
@@ -207,8 +241,12 @@ class Runner:
             "rpc": RPC,
             "factory": factory.address,
             "tab": tab_addr,
+            "registry": registry.address,
+            "token": tab402.TUSD8,
             "owner": self.owner.address,
             "merchant": self.merchant.address,
+            "feeCollector": self.fee_collector.address,
+            "feeBps": FEE_BPS,
             "agentA": {"address": self.agent_a.address, "sessionId": 1},
             "agentB": {"address": self.agent_b.address, "sessionId": 2, "parent": 1},
             "deposit": DEPOSIT,
@@ -217,6 +255,33 @@ class Runner:
         }
         STATE_FILE.write_text(json.dumps(self.state, indent=2))
         self.step("state saved", str(STATE_FILE.relative_to(ROOT)))
+
+    def recycle(self) -> None:
+        """Move test funds from the previous deployment onto the owner, so --fresh needs no faucet."""
+        previous = {}
+        if STATE_FILE.exists():
+            try:
+                previous = json.loads(STATE_FILE.read_text())
+            except json.JSONDecodeError:
+                previous = {}
+        if previous.get("tab"):
+            try:
+                old = self.w3.eth.contract(address=previous["tab"], abi=tab402.artifact("SpendTab").abi)
+                held = int(old.functions.balance().call())
+                if held > 0:
+                    rc = tab402.send(self.w3, self.owner, old.functions.withdraw(held), gas=200_000)
+                    self.tx(f"recycle {tab402.fmt(held)} tUSD8 out of the previous tab", rc, amount=held)
+            except Exception as exc:  # the old deployment may not be ours anymore; never block a fresh run
+                self.step("recycle previous tab", f"skipped: {exc}", ok=True)
+        # The merchant's balance is test money it earned from earlier runs; keep a small float so
+        # its own demo purchases still work.
+        try:
+            held = int(self.token.functions.balanceOf(self.merchant.address).call())
+            if held > MERCHANT_FLOAT:
+                rc = tab402.send(self.w3, self.merchant, self.token.functions.transfer(self.owner.address, held - MERCHANT_FLOAT), gas=120_000)
+                self.tx(f"recycle {tab402.fmt(held - MERCHANT_FLOAT)} tUSD8 from the merchant", rc, amount=held - MERCHANT_FLOAT)
+        except Exception as exc:
+            self.step("recycle merchant balance", f"skipped: {exc}", ok=True)
 
     # -- the flow -------------------------------------------------------
     def server_env(self) -> dict:
@@ -228,9 +293,9 @@ class Runner:
                 "TAB_ADDRESS": self.state["tab"],
                 "MERCHANT_KEY": self.keys["merchant"],
                 "AGENT_A_KEY": self.keys["agentA"],
-                "AGENT_A_SESSION": "1",
+                "AGENT_A_SESSION": str(self.state["agentA"]["sessionId"]),
                 "AGENT_B_KEY": self.keys["agentB"],
-                "AGENT_B_SESSION": "2",
+                "AGENT_B_SESSION": str(self.state["agentB"]["sessionId"]),
                 "DEMO_MODE": "1",
                 "PORT": str(PORT),
                 "DEPLOY_BLOCK": str(max(0, int(self.state["deployBlock"]) - 1)),
@@ -280,8 +345,10 @@ class Runner:
 
         from agent.agent import Agent
 
-        agent_a = Agent("a", self.keys["agentA"], 1, RPC, self.state["tab"])
-        agent_b = Agent("b", self.keys["agentB"], 2, RPC, self.state["tab"])
+        root_id = int(self.state["agentA"]["sessionId"])
+        child_id = int(self.state["agentB"]["sessionId"])
+        agent_a = Agent("a", self.keys["agentA"], root_id, RPC, self.state["tab"])
+        agent_b = Agent("b", self.keys["agentB"], child_id, RPC, self.state["tab"])
         script = [
             ("A", agent_a, "/api/v1/market-signal", True),
             ("A", agent_a, "/api/v1/sentiment", True),
@@ -353,9 +420,12 @@ class Runner:
         self.step("agent A buys forecast again (window budget)", f"refused: {res.reason}" if not res.ok else "SETTLED", not res.ok)
         purchases.append({"agent": "A", "resource": "/api/v1/forecast", "expectedOk": False, **res.as_dict()})
 
+        # -- v2: the fee split, the payee identity gate and the on-chain receipt ---------------
+        v2 = self.check_v2(tab, purchases, root_id, child_id)
+
         # owner revokes instantly, from the owner key, not from the server
-        rc = tab402.send(self.w3, self.owner, tab.functions.revokeSession(1), gas=300_000)
-        self.tx("owner revokes the root session", rc, sessionId=1)
+        rc = tab402.send(self.w3, self.owner, tab.functions.revokeSession(root_id), gas=300_000)
+        self.tx("owner revokes the root session", rc, sessionId=root_id)
         res = agent_a.buy(base, "/api/v1/sentiment")
         self.step("agent A after revocation", f"refused: {res.reason}" if not res.ok else "SETTLED", not res.ok)
         purchases.append({"agent": "A", "resource": "/api/v1/sentiment", "expectedOk": False, **res.as_dict()})
@@ -377,11 +447,118 @@ class Runner:
             "challenge": challenge,
             "purchases": purchases,
             "receipts": receipts,
-            "sessions": [tab402.session(tab, i) for i in (1, 2)],
+            "sessions": [tab402.session(tab, i) for i in (root_id, child_id)],
+            "v2": self.v2,
             "tabBalance": int(tab.functions.balance().call()),
             "merchantBalance": int(self.token.functions.balanceOf(self.merchant.address).call()),
             "ownerBalance": int(self.token.functions.balanceOf(self.owner.address).call()),
         }
+
+    def check_v2(self, tab, purchases: list[dict], root_id: int, child_id: int) -> dict:
+        """Prove the v2 additions on chain: the 3% split, the registry gate, and the receipt."""
+        out: dict = {"fee": {}, "registry": {}, "receipts": []}
+        self.v2 = out
+        registry = self.w3.eth.contract(address=self.state["registry"], abi=tab402.artifact("PayeeRegistry").abi)
+        info = tab402.fee_info(tab)
+        out["fee"]["feeBps"] = info["feeBps"]
+        out["fee"]["facilitator"] = info["facilitator"]
+        out["fee"]["collector"] = self.fee_collector.address
+        self.step(
+            "tab charges a facilitator fee",
+            f"{info['feeBps'] / 100:.0f}% to {info['facilitator']}",
+            info["feeBps"] == FEE_BPS and info["facilitator"].lower() == self.fee_collector.address.lower(),
+        )
+
+        gross_total = fee_total = net_total = 0
+        for p in purchases:
+            pay = p.get("payment") or {}
+            if not pay.get("txHash") or not pay.get("orderId"):
+                continue
+            rc = self.w3.eth.get_transaction_receipt(pay["txHash"])
+            fees = tab402.fee_paid_events(tab, rc)
+            session_id = int(pay["sessionId"])
+            order_id = bytes.fromhex(str(pay["orderId"]).removeprefix("0x"))
+            gross = int(pay["amount"])
+            fee = int(fees[0]["fee"]) if fees else 0
+            net = int(fees[0]["merchantAmount"]) if fees else gross
+            on_chain = tab402.receipt(tab, session_id, order_id)
+            receipt_ok = (
+                on_chain["amount"] == gross
+                and on_chain["fee"] == fee
+                and on_chain["payee"].lower() == self.merchant.address.lower()
+                and on_chain["signer"].lower() == (self.agent_a.address if p["agent"] == "A" else self.agent_b.address).lower()
+            )
+            gross_total += gross
+            fee_total += fee
+            net_total += net
+            out["receipts"].append(
+                {
+                    "sessionId": session_id,
+                    "orderId": pay["orderId"],
+                    "txHash": pay["txHash"],
+                    "gross": gross,
+                    "fee": fee,
+                    "merchantNet": net,
+                    "receiptOnChain": on_chain,
+                    "tx": tab402.explorer_tx(pay["txHash"]),
+                }
+            )
+            self.step(
+                f"charge {pay['txHash'][:12]} receipt",
+                f"gross {tab402.fmt(gross)}, fee {tab402.fmt(fee)}, merchant {tab402.fmt(net)}"
+                + ("" if receipt_ok else " — RECEIPT MISMATCH"),
+                receipt_ok and fee == gross * FEE_BPS // 10_000 and net + fee == gross,
+            )
+
+        out["fee"].update({"gross": gross_total, "fee": fee_total, "merchantNet": net_total})
+        collector_balance = int(self.token.functions.balanceOf(self.fee_collector.address).call())
+        out["fee"]["collectorBalance"] = collector_balance
+        self.step(
+            "fee collector holds exactly the fees",
+            f"{tab402.fmt(collector_balance)} tUSD8 of {tab402.fmt(fee_total)} charged",
+            collector_balance == fee_total and fee_total > 0,
+        )
+
+        registered = bool(registry.functions.isRegistered(self.merchant.address).call())
+        unmapped = bool(registry.functions.isRegistered(self.agent_a.address).call())
+        code, failing = tab402.preview(tab, root_id, self.agent_a.address, 1_000)
+        order_id = tab402.Web3.keccak(text="registry-refusal-demo")
+        deadline = int(time.time()) + 300
+        sig = tab402.sign_charge(
+            self.keys["agentA"], self.state["tab"], self.w3.eth.chain_id, root_id,
+            self.agent_a.address, 1_000, order_id, deadline, tab402.resource_memo("/api/v1/market-signal"),
+        )
+        would_settle = True
+        revert_text = ""
+        try:
+            tab.functions.charge(
+                root_id, self.agent_a.address, 1_000, order_id, deadline,
+                tab402.resource_memo("/api/v1/market-signal"), sig,
+            ).call({"from": self.merchant.address})
+        except Exception as exc:
+            would_settle = False
+            revert_text = str(exc)[:160]
+        out["registry"].update(
+            {
+                "address": self.state["registry"],
+                "merchantRegistered": registered,
+                "agentAAddressRegistered": unmapped,
+                "previewCodeForUnregisteredPayee": code,
+                "refusedByContract": not would_settle,
+                "revert": revert_text,
+            }
+        )
+        self.step(
+            "registry: the merchant is a payee, an unregistered address is not",
+            f"merchant={registered}, agent A address={unmapped}, preview code={code}",
+            registered and not unmapped and code == 11,
+        )
+        self.step(
+            "registry: a signed charge to an unregistered payee is refused",
+            "contract reverted" if not would_settle else "THE CHARGE WOULD SETTLE",
+            not would_settle,
+        )
+        return out
 
     # -- helpers --------------------------------------------------------
     def _http(self, url: str, payment: str | None = None) -> tuple[int, dict, dict]:
@@ -486,6 +663,47 @@ class Runner:
                 f"window {tab402.fmt(sess['windowSpent'])}/{tab402.fmt(sess['windowCap'])}, "
                 f"lifetime {tab402.fmt(sess['totalSpent'])}/{tab402.fmt(sess['totalCap'])}, active={sess['active']}"
             )
+
+        v2 = e["flows"].get("v2") or {}
+        fee = v2.get("fee") or {}
+        if fee:
+            lines += [
+                "",
+                "## Facilitator fee (v2)",
+                "",
+                f"- rate: {fee.get('feeBps', 0) / 100:.0f}% of every settled charge, paid to `{fee.get('facilitator')}` in the same transaction",
+                f"- this run: gross {tab402.fmt(fee.get('gross', 0))} tUSD8, fee {tab402.fmt(fee.get('fee', 0))} tUSD8, "
+                f"merchant net {tab402.fmt(fee.get('merchantNet', 0))} tUSD8",
+                f"- fee collector balance: {tab402.fmt(fee.get('collectorBalance', 0))} tUSD8 (equal to the fees charged)",
+            ]
+        reg = v2.get("registry") or {}
+        if reg:
+            lines += [
+                "",
+                "## Payee identity gate (v2)",
+                "",
+                f"- registry: [`{reg.get('address')}`]({tab402.explorer_address(reg.get('address'))})",
+                f"- merchant registered: {reg.get('merchantRegistered')}; agent A's own address registered: {reg.get('agentAAddressRegistered')}",
+                f"- `preview` for an unregistered payee: code {reg.get('previewCodeForUnregisteredPayee')} (payee not registered)",
+                f"- a correctly signed charge to that unregistered payee: refused by the contract ({'yes' if reg.get('refusedByContract') else 'NO'})",
+            ]
+            if reg.get("revert"):
+                lines.append(f"  - node answer: `{reg['revert']}`")
+        receipts = v2.get("receipts") or []
+        if receipts:
+            lines += [
+                "",
+                "## On-chain receipt per charge (v2 `receiptOf`)",
+                "",
+                "| session | gross | fee | merchant net | receipt matches the event | tx |",
+                "|---|---|---|---|---|---|",
+            ]
+            for r in receipts:
+                ok = r.get("receiptOnChain", {}).get("amount") == r.get("gross") and r.get("receiptOnChain", {}).get("fee") == r.get("fee")
+                lines.append(
+                    f"| {r['sessionId']} | {tab402.fmt(r['gross'])} | {tab402.fmt(r['fee'])} | {tab402.fmt(r['merchantNet'])} "
+                    f"| {'yes' if ok else 'NO'} | [{r['txHash'][:18]}…]({r['tx']}) |"
+                )
 
         lines += ["", "## On-chain receipts (Charged events)", ""]
         for r in e["flows"]["receipts"]:

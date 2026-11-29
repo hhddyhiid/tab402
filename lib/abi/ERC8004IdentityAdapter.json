@@ -1,0 +1,164 @@
+{
+ "abi": [
+  {
+   "type": "constructor",
+   "inputs": [
+    {
+     "name": "registry_",
+     "type": "address",
+     "internalType": "address"
+    },
+    {
+     "name": "owner_",
+     "type": "address",
+     "internalType": "address"
+    }
+   ],
+   "stateMutability": "nonpayable"
+  },
+  {
+   "type": "function",
+   "name": "agentIdOf",
+   "inputs": [
+    {
+     "name": "payee",
+     "type": "address",
+     "internalType": "address"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "agentId",
+     "type": "uint256",
+     "internalType": "uint256"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "isRegistered",
+   "inputs": [
+    {
+     "name": "payee",
+     "type": "address",
+     "internalType": "address"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "",
+     "type": "bool",
+     "internalType": "bool"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "owner",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "",
+     "type": "address",
+     "internalType": "address"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "registry",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "",
+     "type": "address",
+     "internalType": "contract IERC8004IdentityRegistry"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "setAgent",
+   "inputs": [
+    {
+     "name": "payee",
+     "type": "address",
+     "internalType": "address"
+    },
+    {
+     "name": "agentId",
+     "type": "uint256",
+     "internalType": "uint256"
+    }
+   ],
+   "outputs": [],
+   "stateMutability": "nonpayable"
+  },
+  {
+   "type": "function",
+   "name": "transferOwnership",
+   "inputs": [
+    {
+     "name": "to",
+     "type": "address",
+     "internalType": "address"
+    }
+   ],
+   "outputs": [],
+   "stateMutability": "nonpayable"
+  },
+  {
+   "type": "event",
+   "name": "AgentMapped",
+   "inputs": [
+    {
+     "name": "payee",
+     "type": "address",
+     "indexed": true,
+     "internalType": "address"
+    },
+    {
+     "name": "agentId",
+     "type": "uint256",
+     "indexed": false,
+     "internalType": "uint256"
+    }
+   ],
+   "anonymous": false
+  },
+  {
+   "type": "event",
+   "name": "OwnershipTransferred",
+   "inputs": [
+    {
+     "name": "from",
+     "type": "address",
+     "indexed": true,
+     "internalType": "address"
+    },
+    {
+     "name": "to",
+     "type": "address",
+     "indexed": true,
+     "internalType": "address"
+    }
+   ],
+   "anonymous": false
+  },
+  {
+   "type": "error",
+   "name": "NotOwner",
+   "inputs": []
+  },
+  {
+   "type": "error",
+   "name": "ZeroAddress",
+   "inputs": []
+  }
+ ],
+ "bytecode": "0x60a0346100de57601f61051638819003918201601f19168301916001600160401b038311848410176100e25780849260409485528339810103126100de57610052602061004b836100f6565b92016100f6565b6001600160a01b03918216801580156100d4575b6100c257608052168060018060a01b03195f5416175f55604051905f7f8be0079c531659141344cd1fd0a4f28419497f9722a3daafe3b4186f6b6457e08180a361040b908161010b823960805181818161021701526102d40152f35b60405163d92e233d60e01b8152600490fd5b5082821615610066565b5f80fd5b634e487b7160e01b5f52604160045260245ffd5b51906001600160a01b03821682036100de5756fe60806040908082526004361015610014575f80fd5b5f3560e01c9081637b10399914610205575080638da5cb5b146101de578063a9aa177a1461015e578063c3c5a54714610130578063e9c9ec73146100f95763f2fde38b14610060575f80fd5b346100f55760203660031901126100f557610079610246565b5f54906001600160a01b039081831633036100e457169081156100d35781906bffffffffffffffffffffffff60a01b16175f55337f8be0079c531659141344cd1fd0a4f28419497f9722a3daafe3b4186f6b6457e05f80a3005b825163d92e233d60e01b8152600490fd5b83516330cd747160e01b8152600490fd5b5f80fd5b50346100f55760203660031901126100f5576020906001600160a01b0361011e610246565b165f5260018252805f20549051908152f35b50346100f55760203660031901126100f557602090610155610150610246565b6102b1565b90519015158152f35b50346100f557806003193601126100f557610177610246565b5f54602435916001600160a01b0391821633036100e457169182156101ce577f7d89f4ef2dbc7660cbfff91b5c8c2d640ac620eeca8f1974d3199a5dd1dd964091602091845f526001835281815f205551908152a2005b5163d92e233d60e01b8152600490fd5b50346100f5575f3660031901126100f5575f5490516001600160a01b039091168152602090f35b346100f5575f3660031901126100f5577f00000000000000000000000000000000000000000000000000000000000000006001600160a01b03168152602090f35b600435906001600160a01b03821682036100f557565b90601f8019910116810190811067ffffffffffffffff82111761027e57604052565b634e487b7160e01b5f52604160045260245ffd5b908160209103126100f557516001600160a01b03811681036100f55790565b60018060a01b0380911690815f5260206001815260405f20549081156103cd57827f000000000000000000000000000000000000000000000000000000000000000016916040516331a9108f60e11b81528160048201528281602481875afa5f91816103ae575b50610327575050505050505f90565b8416156103a55781906024604051809581936233950960e01b835260048301525afa9182915f93610376575b5050610360575050505f90565b1690811515918261037057505090565b14919050565b610396929350803d1061039e575b61038e818361025c565b810190610292565b905f80610353565b503d610384565b50505050505f90565b6103c6919250843d861161039e5761038e818361025c565b905f610318565b505050505f9056fea26469706673582212205dfd02e1f206e63b9c5d4985ca7809a6afd3ea79634bf77aad7f927c01dd406a64736f6c63430008180033"
+}

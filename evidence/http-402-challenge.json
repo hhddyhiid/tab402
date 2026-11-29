@@ -1,49 +1,40 @@
 {
-  "httpStatus": 402,
-  "body": {
-    "x402Version": 1,
-    "error": "payment required",
-    "detail": "",
-    "accepts": [
-      {
-        "scheme": "tab402-exact",
-        "network": "qday-aevum-44005",
-        "chainId": 44005,
-        "tab": "0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5",
-        "asset": "0x456569838f1d43009A91ebA4263147Afd7233483",
-        "assetSymbol": "tUSD8",
-        "payTo": "0x9fc008E16F826Db6dA94671925C4412231277720",
-        "maxAmountRequired": "250000",
-        "resource": "/api/v1/market-signal",
-        "description": "Live tUSD8 transfer count, volume, unique senders and block cadence from chain 44005.",
-        "orderId": "0xa36661d7beeeae9abaa937d452a6a7116de54fd2c7f296b868e2eb7e6f5ea78e",
-        "expiresIn": 240,
-        "settlement": "merchant relays an EIP-712 Charge signed by your session key",
-        "memo": "must equal keccak256(resource path), the signature covers it"
-      }
-    ]
-  },
-  "xPaymentRequired": {
-    "x402Version": 1,
-    "error": "payment required",
-    "detail": "",
-    "accepts": [
-      {
-        "scheme": "tab402-exact",
-        "network": "qday-aevum-44005",
-        "chainId": 44005,
-        "tab": "0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5",
-        "asset": "0x456569838f1d43009A91ebA4263147Afd7233483",
-        "assetSymbol": "tUSD8",
-        "payTo": "0x9fc008E16F826Db6dA94671925C4412231277720",
-        "maxAmountRequired": "250000",
-        "resource": "/api/v1/market-signal",
-        "description": "Live tUSD8 transfer count, volume, unique senders and block cadence from chain 44005.",
-        "orderId": "0xa36661d7beeeae9abaa937d452a6a7116de54fd2c7f296b868e2eb7e6f5ea78e",
-        "expiresIn": 240,
-        "settlement": "merchant relays an EIP-712 Charge signed by your session key",
-        "memo": "must equal keccak256(resource path), the signature covers it"
-      }
-    ]
+ "request": {
+  "method": "GET",
+  "url": "https://tab402.amerb.com/api/v1/market-signal",
+  "paymentHeader": null
+ },
+ "response": {
+  "status": 402,
+  "headers": {
+   "content-type": "application/json; charset=utf-8",
+   "cache-control": "no-store",
+   "x-content-type-options": "nosniff",
+   "referrer-policy": "no-referrer",
+   "x-payment-required": "eyJ4NDAyVmVyc2lvbiI6IDEsICJlcnJvciI6ICJwYXltZW50IHJlcXVpcmVkIiwgImRldGFpbCI6ICIiLCAiYWNjZXB0cyI6IFt7InNjaGVtZSI6ICJ0YWI0MDItZXhhY3QiLCAibmV0d29yayI6ICJxZGF5LWFldnVtLTQ0MDA1IiwgImNoYWluSWQiOiA0NDAwNSwgInRhYiI6ICIweDY0YjY1NDlkNjREZTZCNTFDQzc1OTQ4OTMyMTM1ZjlDNDIwM0U0QUQiLCAiYXNzZXQiOiAiMHg0NTY1Njk4MzhmMWQ0MzAwOUE5MWViQTQyNjMxNDdBZmQ3MjMzNDgzIiwgImFzc2V0U3ltYm9sIjogInRVU0Q4IiwgInBheVRvIjogIjB4OWZjMDA4RTE2RjgyNkRiNmRBOTQ2NzE5MjVDNDQxMjIzMTI3NzcyMCIsICJtYXhBbW91bnRSZXF1aXJlZCI6ICIyNTAwMDAiLCAicmVzb3VyY2UiOiAiL2FwaS92MS9tYXJrZXQtc2lnbmFsIiwgImRlc2NyaXB0aW9uIjogIkxpdmUgdFVTRDggdHJhbnNmZXIgY291bnQsIHZvbHVtZSwgdW5pcXVlIHNlbmRlcnMgYW5kIGJsb2NrIGNhZGVuY2UgZnJvbSBjaGFpbiA0NDAwNS4iLCAib3JkZXJJZCI6ICIweDM0MzU4NDU2ZTI2NDU0ZDc5NWZlYzZhYzc5MDUxNDViNmRkNWVlZjE2NjgwNmE0MjY5MGY0ZTU5YzRkYmZiNDUiLCAiZXhwaXJlc0luIjogMjQwLCAic2V0dGxlbWVudCI6ICJtZXJjaGFudCByZWxheXMgYW4gRUlQLTcxMiBDaGFyZ2Ugc2lnbmVkIGJ5IHlvdXIgc2Vzc2lvbiBrZXkiLCAibWVtbyI6ICJtdXN0IGVxdWFsIGtlY2NhazI1NihyZXNvdXJjZSBwYXRoKSwgdGhlIHNpZ25hdHVyZSBjb3ZlcnMgaXQifV19"
   }
+ },
+ "body": {
+  "x402Version": 1,
+  "error": "payment required",
+  "detail": "",
+  "accepts": [
+   {
+    "scheme": "tab402-exact",
+    "network": "qday-aevum-44005",
+    "chainId": 44005,
+    "tab": "0x64b6549d64De6B51CC75948932135f9C4203E4AD",
+    "asset": "0x456569838f1d43009A91ebA4263147Afd7233483",
+    "assetSymbol": "tUSD8",
+    "payTo": "0x9fc008E16F826Db6dA94671925C4412231277720",
+    "maxAmountRequired": "250000",
+    "resource": "/api/v1/market-signal",
+    "description": "Live tUSD8 transfer count, volume, unique senders and block cadence from chain 44005.",
+    "orderId": "0x34358456e26454d795fec6ac7905145b6dd5eef166806a42690f4e59c4dbfb45",
+    "expiresIn": 240,
+    "settlement": "merchant relays an EIP-712 Charge signed by your session key",
+    "memo": "must equal keccak256(resource path), the signature covers it"
+   }
+  ]
+ }
 }

@@ -3,20 +3,23 @@
 **A stablecoin account you can hand to an AI agent without handing it your money.**
 
 > A boss funds one tab → a director agent gets a capped budget → the director hands a smaller budget
-> to a helper agent. Nobody can overspend what they were given, nobody can pay outside the allowlist,
-> and one switch cuts the whole tree — enforced by the contract, not by the agents' good behaviour.
+> to a helper agent. Nobody can overspend what they were given, nobody can pay a payee the operator
+> has not verified, and one switch cuts the whole tree — enforced by the contract, not by the agents'
+> good behaviour. Every settled charge is split inside the contract (97% merchant / 3% facilitator),
+> so the tab itself earns.
 
 Tab402 lets a user deposit tUSD8 once into a `SpendTab` contract and give an agent a *scoped
 session key* instead of the balance. Every payment the agent makes is an EIP-712 signed
 "charge" that the contract checks against the session's policy — per-charge cap, per-window
-budget, lifetime budget, expiry and payee allowlist — before a single token moves. A session can
-delegate a narrower sub-session to another agent, and a child can never outspend the key that
-delegated to it. The owner can revoke any session instantly; unspent money is always withdrawable.
+budget, lifetime budget, expiry, a payee allowlist **and an optional payee identity registry** —
+before a single token moves. A session can delegate a narrower sub-session to another agent, and a
+child can never outspend the key that delegated to it. The owner can revoke any session instantly;
+unspent money is always withdrawable.
 
 The merchant side is an **x402-style pay-per-request API**: an unpaid call returns
 `402 Payment Required` with the accepted terms, the agent answers with a signed charge, the
-merchant relays it on chain (so the agent needs no gas) and returns the data with a receipt.
-The three paid resources sell **real chain analytics**, not placeholder data: tUSD8 flow over recent
+merchant relays it on chain (so the agent needs no gas) and returns the data with a receipt. The
+three paid resources sell **real chain analytics**, not placeholder data: tUSD8 flow over recent
 blocks, the network's settlement cadence plus this tab's own charges, and the paying session's
 budget runway at its current burn rate — a judge can compare them against the explorer.
 
@@ -25,8 +28,8 @@ Built for the **Aevum Builder Challenge #1** (QDay, stablecoin payments on Aevum
 | | |
 |---|---|
 | **Live demo** | <https://tab402.amerb.com> — dashboard + 402 merchant API on chain 44005, funded and live; anyone can press "Agent A / Agent B", the owner switches need the demo token |
-| **Demo video** (2:41, 1080p, captioned) | <https://tab402.amerb.com/demo.mp4> · [`docs/tab402-demo.mp4`](docs/tab402-demo.mp4) |
-| **Python SDK** | `Tab402Client(private_key, tab_address, session_id=None).fetch(url)` — it finds the key's live session — [§5](#python-sdk) |
+| **Demo video** (3:00, 1080p, captioned, no narration) | <https://tab402.amerb.com/demo.mp4> · [`docs/tab402-demo.mp4`](docs/tab402-demo.mp4) |
+| **Python SDK** | `Tab402Client(private_key, tab_address, session_id=None).fetch(url)` — it finds the key's live session and quotes the fee split before signing — [§5](#python-sdk) |
 | **Repository** | <https://github.com/hhddyhiid/tab402> |
 
 ---
@@ -38,36 +41,54 @@ the reviewed build described in [`docs/AUDIT_REPORT.md`](docs/AUDIT_REPORT.md).
 
 | Item | Address |
 |---|---|
-| `SpendTabFactory` | [`0x5dD71BbaFeB36CF99D221303D8509C75735081aC`](https://explorer-test.qday.info/address/0x5dD71BbaFeB36CF99D221303D8509C75735081aC) |
-| Owner's `SpendTab` (CREATE2) | [`0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5`](https://explorer-test.qday.info/address/0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5) |
+| `SpendTabFactory` | [`0xecC6c2Bfcc589F8F8Dc2dcF1BDE90e796845f446`](https://explorer-test.qday.info/address/0xecC6c2Bfcc589F8F8Dc2dcF1BDE90e796845f446) |
+| Owner's `SpendTab` (CREATE2) | [`0x64b6549d64De6B51CC75948932135f9C4203E4AD`](https://explorer-test.qday.info/address/0x64b6549d64De6B51CC75948932135f9C4203E4AD) |
+| `PayeeRegistry` (payee identity gate) | [`0xc662A004c9AaaE0cb6a0Aaea1f0e70f0201df65D`](https://explorer-test.qday.info/address/0xc662A004c9AaaE0cb6a0Aaea1f0e70f0201df65D) |
+| Facilitator / fee collector (3%) | [`0xdF84dAFd7a574472223Efd84C2D64B0c0be83e28`](https://explorer-test.qday.info/address/0xdF84dAFd7a574472223Efd84C2D64B0c0be83e28) |
 | tUSD8 (official) | [`0x456569838f1d43009A91ebA4263147Afd7233483`](https://explorer-test.qday.info/address/0x456569838f1d43009A91ebA4263147Afd7233483) |
 | Owner | `0xA903d243889f868D39b8C57dE309355F95ee9F11` |
-| Agent A (session 1, root) | `0x32926aBB5bbbbFeCFEdb2b49f7D9AC302378849D` |
-| Agent B (session 2, delegated by A) | `0xE2C04086a2688bae81f9f528CD273632362130e9` |
+| Agent A (root session #10, 30 days) | `0x32926aBB5bbbbFeCFEdb2b49f7D9AC302378849D` |
+| Agent B (session #11, delegated by A, 28 days) | `0xE2C04086a2688bae81f9f528CD273632362130e9` |
 | Merchant (relayer + payee) | `0x9fc008E16F826Db6dA94671925C4412231277720` |
+
+The tab held **2.95 tUSD8** when the judging sessions were opened, with a **3% (300 bps)**
+facilitator fee set on chain and the registry gating payees. Sessions are re-issued by
+`ops/top_up.py` so the ids in the dashboard and in the video differ: the video was recorded on
+29 Nov against root #8 / child #9, and the ids above are the live pair for the 12–14 Dec judging
+window. Older ids stay on chain (revoked, exhausted or blocked) and appear under
+"History — N closed sessions".
+
+### Deployment of the v2 stack
+
+| Step | Transaction |
+|---|---|
+| Deploy `PayeeRegistry` | [`0x686715e4…0be3a`](https://explorer-test.qday.info/tx/0x686715e435b6f3ac60040b82767f8fd1ab9150e51ff0b6f03cb191d9f250be3a) |
+| Register the merchant as a payee (with a metadata hash) | [`0x9e4561f2…47879`](https://explorer-test.qday.info/tx/0x9e4561f2196991b26eaee2a3f980302deff6e43387943364054e8017a2547879) |
+| Deploy `SpendTabFactory` | [`0xd7c0c67f…614a`](https://explorer-test.qday.info/tx/0xd7c0c67fe422585705adf143deb29ddc0427d98c9149efd1550f98bfacb7614a) |
+| Create the owner's tab (CREATE2) | [`0x408f3bf5…506a`](https://explorer-test.qday.info/tx/0x408f3bf58eefc13d0b05585c48e4fa5167ad656052fb10f828d1e5037036506a) |
+| **Set the 3% facilitator fee** → `0xdF84…3e28` | [`0x1741ff44…5be2a`](https://explorer-test.qday.info/tx/0x1741ff442c2c3836805b11f5a742a76a9dc4445e3fbf8f396454e4fc4ac5be2a) |
+| **Point the tab at the payee registry** | [`0x23b81ce5…4dcb6`](https://explorer-test.qday.info/tx/0x23b81ce5053b1ebdd63b7b727a62cdbe4979c49d697c569131f5ec5316a4dcb6) |
+| Approve 3.00 tUSD8 | [`0xf47068e8…513be`](https://explorer-test.qday.info/tx/0xf47068e809e2f90bfee1b884cabd5199ad7f54c626191190059f25217a4513be) |
+| **Deposit 3.00 tUSD8 into the tab** | [`0x5f6b5aed…25144`](https://explorer-test.qday.info/tx/0x5f6b5aedcd0ce533b3b4888184d9f3ad53a08d734b51eb3fd769b48168325144) |
+| Open root session #1 for agent A (0.50 / 1.50 / 2.00, allowlisted to the merchant) | [`0x6af33759…d61a8`](https://explorer-test.qday.info/tx/0x6af337597c34b8ccee0c37622a7f735e7a3b0d3b3a06841ae8b0e1fc496d61a8) |
+| Agent A delegates sub-session #2 to agent B | [`0x15731e82…3d6211`](https://explorer-test.qday.info/tx/0x15731e82c310995a8ca779c52269fc25aa3127ab780abcf2826c4124773d6211) |
 
 ### The end-to-end run
 
 | Step | Transaction |
 |---|---|
-| Create the owner's tab (CREATE2) | [`0x60118210…0531b`](https://explorer-test.qday.info/tx/0x60118210d1a08c86b507e6a85402a3fd729c59a9bcc75eb5e62a6d61ba70531b) |
-| Fund agent A with 0.05 tQDAY (session admin only) | [`0x1e9c6282…8ada5`](https://explorer-test.qday.info/tx/0x1e9c628217692c6236534abc0fa0659dc91ba8e982fff80fae6793c5d6e8ada5) |
-| Fund the merchant relayer (gas float) | [`0xcdeef3e3…a833f3f`](https://explorer-test.qday.info/tx/0xcdeef3e368b87705d46cdbcc780daefb500c1e062f867c5647f219a22a833f3f) |
-| Approve 1.75 tUSD8 | [`0x6f588263…d9fd5839`](https://explorer-test.qday.info/tx/0x6f588263e9d0d75c39ee020d9746d4cf3599c0e5417c3992785acc09b9fd5839) |
-| **Deposit 1.75 tUSD8 into the tab** | [`0xc49e0982…a894fa668`](https://explorer-test.qday.info/tx/0xc49e0982645b34adbdb3d3a663c14e68a844b6f3a43652a553743a9d894fa668) |
-| Open root session for agent A (caps 0.50 / 1.50 / 2.00) | [`0x3590cd8a…ad33e277`](https://explorer-test.qday.info/tx/0x3590cd8af5b57cb86a07f258dca19013cfcfd93ba57e3d442db86662ad33e277) |
-| Agent A delegates a 0.20-per-charge sub-session to agent B, allowlisted to the merchant in the same call | [`0xe6672367…39ccafbe`](https://explorer-test.qday.info/tx/0xe667236748017f096bea3c58d1bd227b6b070fa8b4e10ed0969073cd39ccafbe) |
-| **Charge** — agent A buys `/api/v1/market-signal` (0.25) | [`0xa44c630f…86402518`](https://explorer-test.qday.info/tx/0xa44c630f9c0657e664e6754a65955ae673ee1dcd7550cb87793dfb9986402518) |
-| **Charge** — agent A buys `/api/v1/sentiment` (0.20) | [`0x40026165…e2564662`](https://explorer-test.qday.info/tx/0x40026165fb423bbd8e79de06450d5a469f79d102d69074b54eac5d24e2564662) |
-| **Charge** — agent A buys `/api/v1/forecast` (0.35) | [`0xd397cb7e…2ce09d175b`](https://explorer-test.qday.info/tx/0xd397cb7ec8e156c92b15d2fec7a3cee1611a3568ae2cefb868c63e2ce09d175b) |
-| **Charge** — agent B buys `/api/v1/sentiment` (0.20, debits A's budget too) | [`0xeae66da7…a259079b9b`](https://explorer-test.qday.info/tx/0xeae66da7b0230d529613c6ff341119ebc10070034c96c397d2ab59a259079b9b) |
-| **Charge** — replay test, first settlement (0.25) | [`0x0d66dbb3…98c6e3df`](https://explorer-test.qday.info/tx/0x0d66dbb336edd5cc6cc9436ef0afd32b8649d5562f84dfe31c018dbd98c6e3df) |
-| Owner revokes the root session (constant cost) | [`0xed59dd33…d93540d`](https://explorer-test.qday.info/tx/0xed59dd335ef7b419d0c1f5402deab3ce6b0a64e2bb1829bd2263e9d55c93540d) |
-| Owner withdraws the 0.50 tUSD8 still unspent | [`0x3fa01dfc…a33c97816`](https://explorer-test.qday.info/tx/0x3fa01dfc3bec40e92bc6f7ba666e1091696e5bfa08cfe546b3efad2a33c97816) |
+| **Charge** — agent A buys `/api/v1/market-signal` (0.25 gross → merchant 0.2425, fee 0.0075) | [`0x26481b4d…f574473f`](https://explorer-test.qday.info/tx/0x26481b4d0035c2958e80a7c3b53ad3b34e8bb64ec889eef467a53aa4f574473f) |
+| **Charge** — agent A buys `/api/v1/sentiment` (0.20 → 0.194 / 0.006) | [`0xcd19bf05…ab010f26`](https://explorer-test.qday.info/tx/0xcd19bf051590e6cca27941e3e03c4f82427dbddb2e60943f48b31ff1ab010f26) |
+| **Charge** — agent A buys `/api/v1/forecast` (0.35 → 0.3395 / 0.0105) | [`0xd224267e…521947a9`](https://explorer-test.qday.info/tx/0xd224267e7d80797482564c0846fff9efbf9227f29b12bfb510a251d7521947a9) |
+| **Charge** — agent B buys `/api/v1/sentiment` (0.20, debits A's budget too) | [`0xb1d3b5fd…cec40835af`](https://explorer-test.qday.info/tx/0xb1d3b5fdd30edf4c0bdc384485e2d626207db2b36fc18d0c2b7a24cec40835af) |
+| **Charge** — replay test, first settlement (0.25) | [`0x7c3381b8…645d01464`](https://explorer-test.qday.info/tx/0x7c3381b8f2633b37e765475b1b634c7363a379e1fd06820cfcd1170645d01464) |
+| Owner revokes the root session (constant cost) | [`0xe73e0e4f…44aede5f0b`](https://explorer-test.qday.info/tx/0xe73e0e4fd3646f12039f69da2d2892ff39b5e99312b7d8f968b71944aede5f0b) |
+| Owner withdraws 0.50 tUSD8 of unspent budget | [`0xd1959e04…becee493f`](https://explorer-test.qday.info/tx/0xd1959e0422c8ccade25b0262a261d3319e16d75acbc9538a5d64666becee493f) |
 
-Five charges settled on chain: **1.25 tUSD8** reached the merchant and the owner withdrew the
-**0.50 tUSD8** left in the tab, so nothing is stranded. The refusals in the same run never
-reached the chain:
+Five charges settled on chain: **1.25 tUSD8 gross** left the tab — **1.2125 to the merchant and
+0.0375 to the fee collector**, and the collector's balance equalled the sum of the `FeePaid` events
+exactly (`evidence/testnet-run.json → flows.v2.fee`). The refusals in the same run never reached the
+chain:
 
 | Attempt | Result |
 |---|---|
@@ -76,46 +97,60 @@ reached the chain:
 | Agent A buys another 0.35 call (window at 1.25 of 1.50) | refused — `window budget exhausted` |
 | Agent A buys after the owner revoked | refused — `session revoked (inactive)` |
 
-14 transactions in total, 5 of them `Charged` receipts. Full machine-readable evidence: [`evidence/testnet-run.json`](evidence/testnet-run.json) ·
-readable log: [`evidence/ONCHAIN_RUN.md`](evidence/ONCHAIN_RUN.md).
+Full machine-readable evidence: [`evidence/testnet-run.json`](evidence/testnet-run.json) ·
+readable log: [`evidence/ONCHAIN_RUN.md`](evidence/ONCHAIN_RUN.md) ·
+deployment transactions recovered from chain: [`evidence/deploy-txs.json`](evidence/deploy-txs.json).
 
 ### 1b. The same refusals, made by the contract (adversarial run)
 
-The run above is the polite path: the agent checks first and does not sign, so those refusals never
-reach the chain. A judge should not have to take that on trust, so [`ops/adversarial_run.py`](ops/adversarial_run.py)
-plays a **rogue key that ignores its guard** and has the merchant relay the charges anyway. Every
-refusal below is a mined transaction with `status 0` and a named contract error:
+The run above is the polite path: the agent checks first and does not sign. A judge should not have
+to take that on trust, so [`ops/adversarial_run.py`](ops/adversarial_run.py) plays a **rogue key that
+ignores its guard** and has the merchant relay the charges anyway. Every refusal below is a mined
+transaction with `status 0` and a named contract error:
 
 | rogue attempt | contract error | gas | transaction |
 |---|---|---|---|
-| agent B signs 0.25 against a 0.10 per-charge cap | `PerChargeCapExceeded(4, 250000, 100000)` | 51,234 | [`0xabd829c8…`](https://explorer-test.qday.info/tx/0xabd829c80f5ccebd3c692d30cf2c6d6293e003784e06b7b37936b7bdf163fea3) |
-| agent A pays an address that is not on the allowlist | `PayeeNotAllowed(3, 0x…dEaD)` | 48,815 | [`0x2b441d12…`](https://explorer-test.qday.info/tx/0x2b441d1266d42e77f5b7459068c4af30381b5be3b7c21c9b2f3c9fade3601552) |
-| agent B keeps spending after its parent was revoked | `SessionInactive(3)` | 60,472 | [`0x75434909…`](https://explorer-test.qday.info/tx/0x7543490972f98d80ba9311e458d64c244337546e21bc8a8ab88a76ee771d094d) |
+| agent B signs 0.25 against a 0.10 per-charge cap | `PerChargeCapExceeded(7, 250000, 100000)` | 59,034 | [`0x02aec10b…693603c2`](https://explorer-test.qday.info/tx/0x02aec10b5e64a93733a34c5db4a33b2d221ebb9b32c11f8aa58a2c17693603c2) |
+| agent A pays a registered agent that is not on the session's allowlist | `PayeeNotAllowed(6, 0x…bEEf)` | 56,612 | [`0x78204b17…c2b0d1cc`](https://explorer-test.qday.info/tx/0x78204b177b7b5a8565c81c8e8d47fe144381b56c92df5c4d9c779975c2b0d1cc) |
+| agent A pays an address the **payee registry does not know** | `PayeeNotRegistered(0x…dEaD)` | 49,636 | [`0xab8c8d16…afba63c2`](https://explorer-test.qday.info/tx/0xab8c8d162022bfab5724196dffeb0cb46ed2b1504806baedfe3cc3fbafba63c2) |
+| agent B keeps spending after its parent was revoked | `SessionInactive(6)` | 68,257 | [`0x73d2300f…5dc4eacc838`](https://explorer-test.qday.info/tx/0x73d2300f8f4f12aaa35317a26fa7a5898360e870b48513068cdff5dc4eacc838) |
 
-The same run opens its root session **with** a payee allowlist (the main run opened one without,
-which is the correct criticism of it), proves a legitimate child payment debits both levels
-(`root 0.10/0.40`, `child 0.10/0.20`), and shows `status()` naming session 3 as the ancestor that
-killed session 4. Readable log: [`evidence/ADVERSARIAL_RUN.md`](evidence/ADVERSARIAL_RUN.md).
+The same run opens its root session **with** a payee allowlist, registers a second legitimate payee
+so the allowlist refusal is provably separate from the identity refusal, proves a legitimate child
+payment debits both levels (`root 0.10/0.40`, `child 0.10/0.20`), and shows `status()` naming
+session 6 as the ancestor that killed session 7. Readable log:
+[`evidence/ADVERSARIAL_RUN.md`](evidence/ADVERSARIAL_RUN.md).
 
 ### The dashboard
 
 ![Tab402 dashboard](evidence/ui-dashboard.png)
 
 Both screenshots are of the **live deployment** (<https://tab402.amerb.com>) on chain 44005, taken by
-`ops/capture_ui.py` — the payment screenshot is a real 0.20 tUSD8 settlement, not a mock.
+`ops/capture_ui.py` — the payment screenshot is a real settlement, not a mock.
 
 Sessions show what is *left* (newest first), a revoked session names the session in its chain that
-refused it, and every purchase animates through the five stages of the payment:
+refused it, every purchase animates through the five stages of the payment, and the receipt states
+the gross charge, the 3% fee and what the merchant actually netted:
 
 ![Payment flow](evidence/ui-payment-flow.png)
 
 ### Verify it without trusting the merchant
 
-<https://tab402.amerb.com/api/verify?tx=0x742d99dc749a25695225da855054f97068fdc68dced8aefa6be63ea2085e7085>
-re-reads that transaction from chain 44005 and decodes its `Charged` event — chain, block, status,
-`from`/`to`, gas, the paying session, the amount, the order id and the signer key. The dashboard has
-the same box above the receipt table, so a judge can paste any hash they saw in this README, in the
-video, or on the explorer and get the raw chain answer instead of our word for it.
+<https://tab402.amerb.com/api/verify?tx=0x9177>/… — paste any hash from this README, the video or the
+explorer into that box. `GET /api/verify?tx=<hash>` re-reads the transaction from chain 44005,
+decodes its `Charged` events (chain, block, status, `from`/`to`, gas, session, amount, order id,
+signer) **and** its `FeePaid` events, then re-reads the receipt the tab stored
+(`receiptOf(sessionId, orderId)`) and returns all three side by side. Nothing comes from the
+merchant's cache.
+
+`GET /api/registry?payee=<address>` asks the payee registry the same question the contract asks at
+charge time, so an address can be checked without sending a transaction:
+
+```
+$ curl -s 'https://tab402.amerb.com/api/registry?payee=0x9fc008E16F826Db6dA94671925C4412231277720'
+{"payee":"0x9fc008E16F826Db6dA94671925C4412231277720","registered":true,"enforced":true,
+ "registry":"0xc662A004c9AaaE0cb6a0Aaea1f0e70f0201df65D", …}
+```
 
 ## 2. Why this exists
 
@@ -127,37 +162,46 @@ Tab402 makes the *budget* the object instead of the key:
 
 * the agent holds a session key that can only ever produce charges inside its policy;
 * the money never leaves the tab until a charge passes every check;
+* the payee is verified: with a registry set, the tab pays **only** addresses the operator has
+  registered as agents, so a compromised agent cannot redirect money to its own address;
 * the user keeps one switch — revoke — that works instantly and needs no cooperation from the
   agent;
 * an agent can subcontract part of its budget to another agent and still stay liable for it,
-  because the child's charges are bounded by the parent's remaining budget on chain.
+  because the child's charges are bounded by the parent's remaining budget on chain;
+* the operator earns: a 3% facilitator fee is split out of every settlement, in the same
+  transaction, capped at 5% and switchable off.
 
 ## 3. Architecture
 
 ```
- owner (user)                 agent A (session 1)             agent B (session 2)
+ owner (user)                 agent A (session 10)              agent B (session 11)
       │                              │                              │
       │ deposit tUSD8                │ sign Charge                  │ sign Charge
       ▼                              │                              │
  ┌─────────────────────────────┐     │                              │
  │ SpendTab (chain 44005)      │◄────┘  EIP-712 signature over       │
  │  balance: tUSD8             │        (sessionId, payee, amount,   │
- │  sessions[1] caps & expiry  │         orderId, deadline)          │
- │  sessions[2] child of 1     │◄─────────────────────────────────── ┘
+ │  sessions[10] caps & expiry │         orderId, deadline, memo)    │
+ │  sessions[11] child of 10   │◄─────────────────────────────────── ┘
  │  orderUsed[session][order]  │
+ │  receipts[session][order]   │──► receiptOf(): on-chain proof of a settled charge
+ │  feeBps 300 → facilitator   │──► 97/3 split inside the same transfer
+ │  payeeRegistry ─────────────┼──► PayeeRegistry / ERC-8004 adapter: is this payee an agent?
  └──────────────┬──────────────┘
                 │ charge(...) called by the merchant, who pays the gas
                 ▼
  ┌─────────────────────────────┐         ┌──────────────────────────────┐
  │ Merchant API (x402-style)   │◄────────│ Agent budget guard (local)   │
- │ 402 challenge → verify sig  │         │ preview()/remaining() reads  │
+ │ 402 challenge → verify sig  │         │ preview()/previewCharge()    │
  │ preview() → settle → 200    │         │ for a friendly refusal first │
  │ data + X-PAYMENT-RESPONSE   │         └──────────────────────────────┘
  └─────────────────────────────┘
 ```
 
-**On chain (the trust boundary):** `SpendTab` + `SpendTabFactory`. All policy enforcement,
-signature verification, replay protection and fund movement happen here.
+**On chain (the trust boundary):** `SpendTab` + `SpendTabFactory`, plus `PayeeRegistry` (or an
+`ERC8004IdentityAdapter` pointed at any ERC-8004 identity registry). All policy enforcement,
+signature verification, replay protection, payee verification, fee splitting and fund movement
+happen here.
 
 **Off chain (convenience only):** the merchant server (price list, 402 challenges, signature
 pre-checks, relaying) and the agent's local budget guard. Neither can override the contract;
@@ -172,25 +216,59 @@ Charge(uint256 sessionId, address payee, uint256 amount, bytes32 orderId, uint25
 signed with EIP-712 (`name: "Tab402 SpendTab"`, `version: "1"`, `chainId`, `verifyingContract`) by
 an EOA or an ERC-1271 contract wallet. `orderId` is issued by the merchant in the 402 challenge and
 the contract stores it per session, so a signature can be settled exactly once; `memo` must hash to
-the resource the payment is for, so a charge cannot be moved to another endpoint.
+the resource the payment is for, so a charge cannot be moved to another endpoint. On settlement the
+contract writes a `Receipt` under `(sessionId, orderId)` — payee, signer, gross, fee, timestamp —
+and emits `Charged` and `FeePaid`.
 
 ### The policy
 
 | Field | Meaning |
 |---|---|
 | `perChargeCap` | largest amount a single charge may move |
-| `windowCap` + `epochLength` | budget inside one fixed window (e.g. 1.50 per hour); the window opens at `openSession` and resets every `epochLength` |
+| `windowCap` + `epochLength` | budget inside one fixed window (e.g. 2.00 per hour); the window opens at `openSession` and resets every `epochLength` |
 | `totalCap` | budget over the whole life of the session |
 | `expiresAt` | after this timestamp the session is dead |
 | `allowDelegate` | may this session open sub-sessions? |
 | `label` | free-form purpose tag, emitted with every event |
 | payee allowlist (optional) | if set, the session may only pay listed addresses |
+| payee registry (tab-wide, optional) | if set, **no** charge may pay an address the registry does not recognise |
 
 `preview(sessionId, payee, amount)` returns a code (0 ok, 1 inactive, 2 expired, 3 payee,
 4 per-charge, 5 window, 6 lifetime, 7 depth, 8 zero payee, 9 zero amount, 10 tab balance,
-11 unknown) pointing at the exact session that refused — which
-is what lets the UI say *"agent B is fine, but agent A already spent 1.25 of its 1.50 window"*
-instead of "execution reverted".
+**11 payee not registered**, 12 unknown session) pointing at the exact session that refused —
+which is what lets the UI say *"agent B is fine, but agent A already spent 1.25 of its 1.50
+window"* instead of "execution reverted".
+
+`previewCharge(sessionId, payee, amount)` returns that same code plus **gross, fee and merchant
+net**, so an agent can show its user the split before signing anything.
+
+### The fee split
+
+`feeBps` (≤ 500, i.e. 5%) and `facilitator` are set by the owner. On settlement:
+
+```solidity
+uint256 fee = feeFor(amount);            // amount * feeBps / 10_000, 0 when unset
+token.safeTransfer(payee, amount - fee); // 97% at 300 bps
+token.safeTransfer(facilitator, fee);    // 3%
+```
+
+The **gross** amount is what counts against every budget, so a fee can never be used to hide spend
+from a cap. The fee cannot exceed the payment, the rate is capped in the contract, and setting
+`feeBps = 0` turns settlement into a plain transfer again.
+
+### The payee identity gate
+
+`SpendTab` consults one lookup, `isRegistered(address)`, on whatever registry the owner set:
+
+* [`PayeeRegistry`](contracts/src/PayeeRegistry.sol) — the reference implementation live on
+  Aevum: an owner-curated set of agent addresses with an optional `metadataHash` per agent.
+* [`ERC8004IdentityAdapter`](contracts/src/ERC8004IdentityAdapter.sol) — the bridge to **ERC-8004**.
+  It maps a payee wallet to an `agentId`, then asks the identity registry for
+  `ownerOf(agentId)` and `getAgentWallet(agentId)`: a payee counts only when the identity NFT is
+  still owned (not burned) **and** the registry's published agent wallet is exactly that address.
+  A registry that reverts or a rotated wallet therefore fails closed. QDay's Aevum testnet does not
+  host an ERC-8004 registry today, which is why the live tab points at `PayeeRegistry`; on a chain
+  that has one, deploy the adapter and call `setPayeeRegistry(adapter)` — the tab does not change.
 
 ### Delegation as a budget tree
 
@@ -211,6 +289,8 @@ settlement time, checking and debiting **every** level. So:
 |---|---|
 | Agent cannot exceed its mandate | every charge checks per-charge, window and lifetime caps on the whole ancestor chain before transferring |
 | Agent cannot drain the tab | funds stay in the contract; only a passing charge moves them, and only to a payee the policy allows |
+| Agent cannot pay an arbitrary address | with a registry set, `PayeeNotRegistered` is a contract-level refusal; the allowlist still applies on top of it |
+| Fee cannot be abused | capped at 500 bps in the contract, charged on the gross amount, and `facilitator` must be non-zero whenever the rate is |
 | Signature cannot be replayed | `orderUsed[sessionId][orderId]`; the merchant also issues and remembers each order id and answers an identical retry with the stored receipt instead of charging again |
 | Signature cannot be re-targeted | payee, amount, session and deadline are all inside the EIP-712 struct |
 | Malleable signatures rejected | OpenZeppelin `ECDSA.recover` |
@@ -221,21 +301,23 @@ settlement time, checking and debiting **every** level. So:
 | Fee-on-transfer tokens | `deposit` credits the measured balance delta, not the requested amount |
 | No approvals from the tab | the tab holds its own balance and pays with `transfer`, so there is no allowance for a malicious payee to abuse |
 | Least privilege off chain | a production merchant server holds only the relayer key. The **hosted demo** also holds the owner key so the revoke/withdraw buttons work, and those routes refuse anything without `DEMO_ADMIN_TOKEN`; the server will not start in demo mode with an owner key and no token. Set `DEMO_MODE=0` and drop `OWNER_KEY` to run it the way a merchant would |
-| Audit trail | `Charged(sessionId, payee, amount, orderId, signer, windowSpent, totalSpent, memo)` plus `SessionOpened`, `SessionRevoked`, `PayeeAllowlisted` |
+| Origin exposure | the public host accepts traffic only through Cloudflare: nginx keys a `geo` map on the socket peer (`$realip_remote_addr`) and answers 403 to anything else, so forging `CF-Connecting-IP` does not pass; the service runs as the unprivileged `tab402` user on loopback |
+| Audit trail | `Charged(sessionId, payee, amount, orderId, signer, windowSpent, totalSpent, memo)`, `FeePaid(sessionId, payee, merchantAmount, facilitator, fee)`, `PayeeRegistryUpdated`, `SessionOpened`, `SessionRevoked`, `PayeeAllowlisted`, plus `receiptOf(sessionId, orderId)` |
 
-**Known limits.** The payee list is per session and optional; a session with no allowlist can pay
-anyone within its caps (the main run below opened its root session that way; the adversarial run
-opens one properly allowlisted). Window accounting is per session, a **fixed window** that opens
-at the session's `openSession` timestamp and resets every `epochLength` — two charges around a
-boundary can therefore touch `windowCap` twice, still bounded by `totalCap`. Session keys are EOAs
-by default; the contract accepts any ERC-1271 wallet (Safe, ERC-4337 account, a post-quantum
-wallet) as the key today — see `testContractWalletKeyCanCharge` and the merchant's
-`isValidSignature` check, which is gas-bounded and requires the ABI-padded magic like
-OpenZeppelin's `SignatureChecker` — and the design deliberately does not require ERC-4337, so any
-wallet or script can be the agent.
-Contracts are not verified on the Aevum explorer yet (its verifier is offline — QDay's own
-starter kit says the same); the exact source and commit are linked in
-[`docs/SUBMISSION.md`](docs/SUBMISSION.md).
+**Known limits.** The registry gate is only as good as the registry the owner points at: on this
+testnet it is the operator-curated `PayeeRegistry`, not a decentralised ERC-8004 registry (the
+adapter for one ships here and is unit-tested against a spec-shaped mock). The payee allowlist is
+per session and optional. Window accounting is per session, a **fixed window** that opens at the
+session's `openSession` timestamp and resets every `epochLength` — two charges around a boundary can
+therefore touch `windowCap` twice, still bounded by `totalCap`. Session keys are EOAs by default;
+the contract accepts any ERC-1271 wallet (Safe, ERC-4337 account, a post-quantum wallet) as the key
+today — see `testContractWalletKeyCanCharge` and the merchant's `isValidSignature` check, which is
+gas-bounded and requires the ABI-padded magic like OpenZeppelin's `SignatureChecker` — and the
+design deliberately does not require ERC-4337, so any wallet or script can be the agent.
+Contracts are not verified on the Aevum explorer yet (its verifier is offline — QDay's own starter
+kit says the same); the exact source and commit are linked in
+[`docs/SUBMISSION.md`](docs/SUBMISSION.md) and `ops/verify_create2.py` reproduces the deployed
+address from this source (`MATCH`).
 
 ## 5. Run it
 
@@ -247,10 +329,12 @@ Prerequisites: [Foundry](https://book.getfoundry.sh) and Python 3.10+ with
 make build test demo testnet serve
 
 # without make
-cd contracts && forge build && forge test          # compile + 59 tests
+cd contracts && forge build && forge test          # compile + 78 tests
 python3 ops/demo.py                                # end-to-end run on a local Aevum fork
-python3 ops/testnet_run.py                         # deploy to Aevum testnet and run the flow
+python3 ops/testnet_run.py --fresh                 # deploy the v2 stack to Aevum testnet and run the flow
 python3 ops/adversarial_run.py                     # rogue keys, refused on chain (see §1b)
+python3 ops/top_up.py                              # rotate sessions / top up without redeploying
+python3 ops/verify_create2.py                      # deployed tab == this source?
 env $(grep -v '^#' .env.testnet | xargs) python3 server/app.py   # API + dashboard on :8402
 ```
 
@@ -262,12 +346,13 @@ Any agent framework that already talks to an EVM chain can pay a Tab402 resource
 from sdk.tab402_client import Tab402Client
 
 client = Tab402Client(private_key, tab_address)   # finds this key's live session
+quote = client.quote(payee, 250_000)               # {"code": 0, "fee": 7500, "merchantNet": 242500, …}
 body = client.fetch("https://tab402.amerb.com/api/v1/market-signal")   # pays, returns the data
 ```
 
-`client.pay(url)` also returns the receipt and every step of the exchange; `max_price` is a local
-ceiling checked before anything is signed, and `PaymentRequired` carries the refused terms. See
-[`sdk/README.md`](sdk/README.md).
+`client.pay(url)` also returns the receipt and every step of the exchange (including the fee split
+the contract will apply); `max_price` is a local ceiling checked before anything is signed, and
+`PaymentRequired` carries the refused terms. See [`sdk/README.md`](sdk/README.md).
 
 ### Docker
 
@@ -289,8 +374,8 @@ the token up from `?token=...`.
 `ops/deploy_public.py` is what runs <https://tab402.amerb.com>: it uploads `server/ web/ lib/ agent/`
 to a host, creates a venv, installs the three dependencies, writes a root-only env file (keys included,
 `DEMO_ADMIN_TOKEN` generated once into `secrets/public-demo.json`), and installs a systemd unit plus an
-nginx server block in front of `127.0.0.1:8402`. `ops/top_up.py` funds the tab and opens a fresh root +
-child session pair without redeploying any contract.
+nginx server block (Cloudflare-only origin) in front of `127.0.0.1:8402`. `ops/top_up.py` funds the tab
+and opens a fresh root + child session pair without redeploying any contract.
 
 Two operational notes from running it:
 
@@ -312,28 +397,34 @@ Two operational notes from running it:
 | `OWNER_KEY` | server (optional) | only for the demo revoke / withdraw buttons; never needed for payments |
 | `HOST`, `PORT`, `NETWORK_NAME` | server | bind address, port, label shown in the dashboard |
 
+The fee rate and the registry are **not** environment variables: they are read from the tab
+(`feeBps()`, `facilitator()`, `payeeRegistry()`), so the dashboard cannot disagree with the chain.
+
 `ops/testnet_run.py` needs `secrets/deployer.txt` (a funded test key) and writes
 `secrets/testnet-keys.json`, `secrets/testnet-state.json` and `.env.testnet`; all three are
 git-ignored. `secrets/deployer.txt` here is the throw-away test wallet funded from the QDay
-Discord faucet — it controls the deployed tab, so it is never committed either.
+Discord faucet — it controls the deployed tab, so it is never committed either. The fee collector
+key is generated into `secrets/testnet-keys.json` on first run.
 
 The dashboard (`web/`) is a zero-dependency page served by the merchant API: tab balance, the
 session tree with live budget bars, the paid catalogue with "agent A buys / agent B buys"
 buttons, the animated payment stepper (challenge → policy → sign → settle → receipt) with the
-plain-language refusal and the on-chain
-receipts table.
+plain-language refusal and the on-chain receipt, live **economics** (fee collected, read from
+`FeePaid`), the **payee identity** panel with an address lookup against the registry, and the
+receipts table with the per-charge split.
 
 `make demo` writes `evidence/demo-run.json` and `evidence/DEMO_RUN.md`;
 `make testnet` writes `evidence/testnet-run.json` and `evidence/ONCHAIN_RUN.md`;
-`ops/adversarial_run.py` writes `evidence/adversarial-run.json` and `evidence/ADVERSARIAL_RUN.md`.
+`ops/adversarial_run.py` writes `evidence/adversarial-run.json` and `evidence/ADVERSARIAL_RUN.md`;
+`ops/capture_ui.py` refreshes the screenshots in `evidence/`.
 
 ## 6. Tests
 
 ```
-56 tests passed (unit, boundary, permission, failure-rollback, audit regressions, fuzz with 256 runs each)
+75 tests passed (unit, boundary, permission, failure-rollback, audit regressions, fuzz with 256 runs each)
  3 tests passed (fork of live Aevum: real tUSD8, real EntryPoint, real chain id)
-33 tests passed (merchant server: quote binding, replay, pending-tx revert release, ERC-1271, HTTP, verifier)
-19 tests passed (Python SDK: strict terms, live-session discovery, preflight)
+36 tests passed (merchant server: quote binding, replay, pending-tx revert release, ERC-1271, HTTP, verifier, fee split)
+20 tests passed (Python SDK: strict terms, live-session discovery, preflight, quote split)
 ```
 
 `tests/test_server.py` and `sdk/test_client.py` need no chain and no network beyond localhost:
@@ -347,26 +438,31 @@ python3 sdk/test_client.py          # SDK: strict terms, discovery, what the mer
 rollover, replay, signature binding, revocation cascades, delegation limits, the depth cap,
 preview-vs-charge agreement, factory determinism, ERC-1271 contract-wallet keys (accepted with the
 wallet's signer, rejected with anyone else's) and three fuzz invariants (accounting, lifetime cap,
-child never exceeds parent). `contracts/test/fork/AevumFork.t.sol` proves the same contracts
-work against the **real tUSD8** on Aevum state, including the merchant-relayed gasless path.
-See [`TEST_REPORT.md`](TEST_REPORT.md).
+child never exceeds parent). `contracts/test/Tab402V2.t.sol` covers the v2 surface: the fee split
+paid to merchant and facilitator, the fee counting gross against every budget, one fee per settled
+chain, the 5% cap and owner-only setters, the fee fuzz invariant, the on-chain receipt,
+`previewCharge`, the registry gate (refused / allowed / cleared, EOA registry rejected), and the
+ERC-8004 adapter (owned identity + matching wallet, rotated wallet, burned identity, registry that
+reverts, adapter plugged into a live tab). `contracts/test/fork/AevumFork.t.sol` proves the same
+contracts work against the **real tUSD8** on Aevum state, including the merchant-relayed gasless
+path. See [`TEST_REPORT.md`](TEST_REPORT.md).
 
 ## 7. How it maps to the judging criteria
 
 | Criterion | Where it shows |
 |---|---|
-| 1. UX and presentation | dashboard with budget bars and plain-language refusals; agent log shows every step of a payment |
-| 2. Demo and verifiable on-chain activity | 14 real transactions in the main run, 5 `Charged` receipts, plus 3 **mined refusals** in the adversarial run (§1b), all with explorer links; `evidence/` holds the machine-readable runs |
+| 1. UX and presentation | dashboard with budget bars and plain-language refusals; a receipt that states gross, fee and merchant net; a payee-registry lookup a visitor can run; the agent log shows every step of a payment |
+| 2. Demo and verifiable on-chain activity | 5 settled charges (1.25 tUSD8 gross, 0.0375 fee) plus deployment, revoke and withdraw in the main run; 4 **mined refusals** in the adversarial run; every hash links to the explorer; `/api/verify` re-reads the receipt, the `Charged` and the `FeePaid` events from chain |
 | 3. Documentation | this README, `docs/ARCHITECTURE.md` (sequence + state machine + failure table), `docs/AUDIT_REPORT.md`, `docs/COMPETITIVE_REVIEW.md`, `docs/DEMO_SCRIPT.md`, `docs/SUBMISSION.md`, the env-var table in §5 and `ops/verify_create2.py` (source ↔ deployment check) |
-| 4. Innovation | spending *mandates* with hierarchical delegation (agent sub-contracts part of its budget) instead of a plain checkout template |
-| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, agentic payment primitive, 59 contract tests plus 52 off-chain tests (merchant server + Python SDK), merchant relayer so the agent needs no gas |
-| 6. Real-world utility | metered API billing for agents: the buyer is a program, the seller is an API, the risk is a leaked key — exactly the product shape QDay is building for. Economics: the merchant keeps 97% and a facilitator earns 3% for relaying, so a $0.25 call costs ~$0.0077 instead of a card's $0.30 fixed fee; a three-line Python **buyer** SDK lets any agent pay for a resource; a merchant-side SDK that turns an endpoint into a paid one is roadmap item 4 (§9) |
-| 7. Safety and controls | caps, expiry, allowlist, instant revocation, least privilege, audit events, no lock-up, documented limits |
+| 4. Innovation | spending *mandates* with hierarchical delegation (agent sub-contracts part of its budget), an identity-verified payee set, and a facilitator fee split inside the settlement — not a plain checkout template |
+| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, ERC-1271, an ERC-8004 identity adapter, on-chain receipts, merchant relayer so the agent needs no gas, 78 contract tests plus 56 off-chain tests |
+| 6. Real-world utility | metered API billing for agents: the buyer is a program, the seller is an API, the risk is a leaked key. The 97/3 split is **live**, not a slide: the collector holds exactly the fees of the recorded run, so the operator's revenue is on chain and auditable. A three-line Python **buyer** SDK lets any agent pay; a merchant-side SDK that turns an endpoint into a paid one is roadmap item 4 (§9) |
+| 7. Safety and controls | caps, expiry, allowlist, payee identity registry, instant revocation, least privilege, audit events + on-chain receipts, no lock-up, documented limits |
 
 ## 8. Economics: who pays whom
 
-A per-call price has to survive per-call fees. A settled charge is one token transfer inside one
-transaction, so the whole payment costs the gas of a `charge` (~0.00014 tQDAY here) instead of a
+A per-call price has to survive per-call fees. A settled charge is one transaction that moves two
+transfers, so the whole payment costs the gas of a `charge` (~0.00014 tQDAY here) instead of a
 percentage plus a fixed fee.
 
 | Party | Gets | Pays |
@@ -376,17 +472,18 @@ percentage plus a fixed fee.
 | Owner | everything unspent, withdrawable at any time | tab administration (deposit, open session) |
 
 With that split a $0.25 API call costs about $0.0077 in fees — against a card processor's
-$0.30 fixed fee, which is larger than the payment itself. A merchant can also act as its own
-facilitator and keep 100% net of gas, which is exactly what this testnet deployment does: **v1.2
-has no fee in the contract** and each charge pays the merchant in full. The 97/3 split is the
-facilitator fee model the mainnet v2 settlement wrapper is designed around, not a claim about the
-deployed testnet contract.
+$0.30 fixed fee, which is larger than the payment itself. This is not a plan: the live tab has
+`feeBps = 300`, the facilitator exists as its own address, `FeePaid` is emitted for every charge,
+and the collector's balance equals the sum of those events (see
+`evidence/testnet-run.json → flows.v2.fee`). A merchant can still be its own facilitator and keep
+100% net of gas, or set the fee to 0.
 
 ## 9. Roadmap
 
 1. Session keys as ERC-4337 smart accounts (EntryPoint v0.7 is already deployed on Aevum) so a
    session can be rotated without a new key file.
-2. ERC-8004 agent identity attached to sessions, so a merchant can price by agent reputation.
+2. Point the identity gate at a production ERC-8004 identity registry (the adapter is already in
+   this repository and tested); add reputation reads so a merchant can price by agent reputation.
 3. x402 facilitator compatibility: settle through QDay's facilitator instead of the merchant's
    own relayer, keeping this contract as the policy layer.
 4. A merchant SDK (Node/Python) that turns any HTTP endpoint into a paid resource in ~10 lines.
@@ -394,17 +491,39 @@ deployed testnet contract.
 ## 10. Repository layout
 
 ```
-contracts/          Foundry project: SpendTab.sol, SpendTabFactory.sol, tests, fork tests
+contracts/          Foundry project: SpendTab.sol, SpendTabFactory.sol, PayeeRegistry.sol,
+                    ERC8004IdentityAdapter.sol, tests, fork tests
 server/             merchant API: 402 challenges, verification, settlement, dashboard API
 agent/              agent client: reads the challenge, guards locally, signs, pays
 sdk/                Python SDK: Tab402Client(private_key, tab, session_id).fetch(url)
 web/                dashboard (no build step)
 ops/                demo.py (local fork run), testnet_run.py (live run), adversarial_run.py
-                    (rogue keys refused on chain), verify_create2.py (source ↔ deployment)
-lib/                shared chain helpers (web3, EIP-712 signing, receipts) + the checked-in ABI
+                    (rogue keys refused on chain), top_up.py (rotate sessions), verify_create2.py,
+                    deploy_public.py, capture_ui.py, record_demo.py
+lib/                shared chain helpers (web3, EIP-712 signing, receipts) + the checked-in ABIs
 tests/              off-chain tests: merchant quote/replay/ERC-1271 behaviour over real HTTP
-evidence/           recorded runs (json + markdown) for both the fork and the testnet
+evidence/           recorded runs (json + markdown), screenshots, deployment txs, verify output
 docs/               architecture, audit report, competitive review, demo script, submission checklist
 ```
+
+## 11. What changed in v2 (29 Nov 2026)
+
+The first submitted build was a working v1. Two gaps decided the v2 work:
+
+1. **No revenue in the contract.** 97/3 was described on the site but not implemented — a judge
+   could fairly say the business model was a slide. v2 implements it on chain: `feeBps` (capped at
+   5%), `facilitator`, `FeePaid`, the split inside the settlement, a live "fee earned" figure and a
+   per-charge fee column in the dashboard.
+2. **No payee identity.** Anyone could be paid within the caps. v2 adds the payee registry gate
+   (`PayeeNotRegistered`, preview code 11), the `PayeeRegistry` deployed here, and the
+   `ERC8004IdentityAdapter` that reads an ERC-8004 identity registry (`ownerOf` +
+   `getAgentWallet`) without changing the tab.
+
+Also in v2: `receiptOf(sessionId, orderId)` — a settled charge leaves a receipt on chain, so
+`/api/verify` can compare the event, the split and the stored receipt; `previewCharge` for a
+split-aware quote; the `UNKNOWN` refusal code moved from 11 to 12 so it no longer collides with
+`NOT_REGISTERED`; sessions re-issued with 30-day / 28-day lifetimes so the judging window
+(12–14 Dec) is covered; the origin is Cloudflare-only again (the earlier nginx rule had been
+overwritten by a redeploy, which is why it is now generated by `ops/deploy_public.py`).
 
 MIT licensed. Built during the Aevum Builder Challenge #1 build window.

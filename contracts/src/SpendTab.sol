@@ -7,6 +7,13 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 
+/// @notice The identity surface a payee registry has to offer: is this address a registered agent?
+/// @dev Matches the shape of an ERC-8004 identity registry lookup, so a real registry can be
+///      plugged in unchanged; `PayeeRegistry.sol` is the reference implementation used here.
+interface IPayeeRegistry {
+    function isRegistered(address agent) external view returns (bool);
+}
+
 /// @title SpendTab
 /// @notice A stablecoin account for AI agents: the owner deposits tUSD8 once and hands an
 ///         agent a *scoped session key* instead of the money. Every debit is a signed
@@ -45,6 +52,16 @@ contract SpendTab is EIP712, ReentrancyGuard {
         bytes32 label; // free-form tag (purpose of the session), emitted in events
     }
 
+    /// @notice What one settled charge left behind: who was paid, how much, how it was split
+    ///         and when. Written on-chain, so a receipt can be proved without trusting a server.
+    struct Receipt {
+        address payee;
+        address signer;
+        uint128 amount; // gross amount debited from the session
+        uint128 fee; // facilitator share of `amount` (0 when the tab takes no fee)
+        uint64 settledAt;
+    }
+
     /// @notice Policy parameters supplied when a session is opened.
     struct Policy {
         uint128 perChargeCap;
@@ -69,9 +86,12 @@ contract SpendTab is EIP712, ReentrancyGuard {
     uint8 internal constant ZERO_PAYEE = 8;
     uint8 internal constant ZERO_AMOUNT = 9;
     uint8 internal constant BALANCE = 10;
-    uint8 internal constant UNKNOWN = 11;
+    uint8 internal constant NOT_REGISTERED = 11;
+    uint8 internal constant UNKNOWN = 12;
 
     uint8 public constant MAX_DEPTH = 4;
+    /// @notice Hard ceiling on the facilitator fee: 5% of a settled charge.
+    uint16 public constant MAX_FEE_BPS = 500;
     uint16 public constant ROOT = 0;
     /// @notice Bound on the allowlist a session can be opened with, so one call cannot be made
     ///         arbitrarily expensive.
@@ -88,6 +108,15 @@ contract SpendTab is EIP712, ReentrancyGuard {
     mapping(uint16 => Session) private _sessions;
     /// @notice Payee allowlist per session. Only consulted while `hasAllowlist` is true.
     mapping(uint16 => mapping(address => bool)) public payeeAllowed;
+
+    /// @notice Facilitator fee in basis points, taken from each settled charge. Capped at 5%.
+    uint16 public feeBps;
+    /// @notice Who receives the facilitator fee. Zero means every charge pays the merchant in full.
+    address public facilitator;
+    /// @notice Optional payee registry (the ERC-8004 identity surface this tab needs). Zero disables.
+    address public payeeRegistry;
+    /// @notice One on-chain receipt per settled charge, keyed like `orderUsed`.
+    mapping(uint16 => mapping(bytes32 => Receipt)) private _receipts;
     /// @notice Number of payees currently on the allowlist; 0 means the list can be disabled.
     mapping(uint16 => uint32) public allowlistCount;
     /// @notice True while the session's payee allowlist is enforced.
@@ -120,6 +149,9 @@ contract SpendTab is EIP712, ReentrancyGuard {
     );
     event SessionRevoked(uint16 indexed sessionId, address indexed by);
     event PayeeAllowlisted(uint16 indexed sessionId, address indexed payee, bool allowed);
+    event FeeUpdated(uint16 feeBps, address indexed facilitator);
+    event FeePaid(uint16 indexed sessionId, address indexed payee, uint256 merchantAmount, address indexed facilitator, uint256 fee);
+    event PayeeRegistryUpdated(address indexed registry);
     event AllowlistToggled(uint16 indexed sessionId, bool enabled);
     event Charged(
         uint16 indexed sessionId,
@@ -158,6 +190,9 @@ contract SpendTab is EIP712, ReentrancyGuard {
     error NotRevocable();
     error TooManySessions();
     error AllowlistEmpty(uint16 sessionId);
+    error FeeTooHigh(uint16 feeBps);
+    error PayeeNotRegistered(address payee);
+    error RegistryNotContract(address registry);
 
     // ---------------------------------------------------------------------
     // Construction
@@ -343,6 +378,10 @@ contract SpendTab is EIP712, ReentrancyGuard {
             revert BadSignature();
         }
 
+        // Optional identity gate, checked once and before any budget is touched: when a payee
+        // registry is set, only a registered agent address can be paid at all.
+        _requireRegisteredPayee(payee);
+
         _applyPolicy(sessionId, payee, amount);
 
         // Effects before the external call (checks-effects-interactions).
@@ -350,23 +389,94 @@ contract SpendTab is EIP712, ReentrancyGuard {
 
         uint256 available = token.balanceOf(address(this));
         if (amount > available) revert InsufficientBalance(amount, available);
-        token.safeTransfer(payee, amount);
+
+        // The merchant keeps 97% and the facilitator 3% (configurable, capped) in the same
+        // transaction, so one signature still settles one call for one gas cost.
+        uint256 fee = feeFor(amount);
+        _receipts[sessionId][orderId] = Receipt({
+            payee: payee,
+            signer: s.key,
+            amount: amount,
+            fee: uint128(fee),
+            settledAt: uint64(block.timestamp)
+        });
+        token.safeTransfer(payee, amount - fee);
+        if (fee > 0) token.safeTransfer(facilitator, fee);
 
         emit Charged(sessionId, payee, amount, orderId, s.key, s.windowSpent, s.totalSpent, memo);
+        emit FeePaid(sessionId, payee, amount - fee, facilitator, fee);
+    }
+
+    /// @notice Set the facilitator fee and who receives it (owner only). A fee above 5% is
+    ///         refused so a tab can never be turned into a fee trap; 0 makes settlement free.
+    function setFacilitator(uint16 feeBps_, address facilitator_) external onlyOwner {
+        if (feeBps_ > MAX_FEE_BPS) revert FeeTooHigh(feeBps_);
+        if (feeBps_ > 0 && facilitator_ == address(0)) revert ZeroAddress();
+        feeBps = feeBps_;
+        facilitator = facilitator_;
+        emit FeeUpdated(feeBps_, facilitator_);
+    }
+
+    /// @notice Point the tab at a payee registry, or zero to accept any payee (owner only).
+    /// @dev Only a contract is accepted: an EOA "registry" would answer nothing and every
+    ///      payment would revert with a low-level call failure.
+    function setPayeeRegistry(address registry_) external onlyOwner {
+        if (registry_ != address(0) && registry_.code.length == 0) revert RegistryNotContract(registry_);
+        payeeRegistry = registry_;
+        emit PayeeRegistryUpdated(registry_);
+    }
+
+    /// @notice The fee this tab would take from `amount` right now.
+    function feeFor(uint256 amount) public view returns (uint256) {
+        if (feeBps == 0 || facilitator == address(0)) return 0;
+        return (amount * feeBps) / 10_000;
     }
 
     /// @notice Dry-run a charge without changing state, with the same checks and order as
     ///         `charge`. Codes: 0 ok, 1 inactive, 2 expired, 3 payee, 4 per-charge cap,
     ///         5 window cap, 6 total cap, 7 depth, 8 zero payee, 9 zero amount, 10 tab balance,
-    ///         11 unknown session. Signature, deadline and replay are up to the caller.
+    ///         11 payee not registered in the payee registry, 12 unknown session.
+    ///         Signature, deadline and replay are up to the caller.
     function preview(uint16 sessionId, address payee, uint128 amount)
         external
+        view
+        returns (uint8 code, uint16 failingSessionId)
+    {
+        return _preview(sessionId, payee, amount);
+    }
+
+    /// @notice What a charge would cost both sides right now: the same refusal code as
+    ///         `preview`, the gross amount debited from the session, the fee the tab keeps and
+    ///         what the merchant would actually receive. One call quotes a price.
+    function previewCharge(uint16 sessionId, address payee, uint128 amount)
+        external
+        view
+        returns (uint8 code, uint16 failingSessionId, uint256 gross, uint256 fee, uint256 merchantNet)
+    {
+        (code, failingSessionId) = _preview(sessionId, payee, amount);
+        gross = amount;
+        if (code == OK) fee = feeFor(amount);
+        merchantNet = gross - fee;
+    }
+
+    /// @notice The receipt of a settled charge, or a zeroed struct when the order was never
+    ///         settled under that session. Anyone can read it: it is the on-chain proof of who
+    ///         was paid, how much, how it was split, and when.
+    function receiptOf(uint16 sessionId, bytes32 orderId) external view returns (Receipt memory) {
+        return _receipts[sessionId][orderId];
+    }
+
+    function _preview(uint16 sessionId, address payee, uint128 amount)
+        internal
         view
         returns (uint8 code, uint16 failingSessionId)
     {
         if (payee == address(0)) return (ZERO_PAYEE, sessionId);
         if (amount == 0) return (ZERO_AMOUNT, sessionId);
         if (sessionId == ROOT || _sessions[sessionId].key == address(0)) return (UNKNOWN, sessionId);
+        if (payeeRegistry != address(0) && !IPayeeRegistry(payeeRegistry).isRegistered(payee)) {
+            return (NOT_REGISTERED, sessionId);
+        }
         (code, failingSessionId) = _checkPolicy(sessionId, payee, amount);
         if (code != OK) return (code, failingSessionId);
         if (amount > token.balanceOf(address(this))) return (BALANCE, sessionId);
@@ -532,6 +642,14 @@ contract SpendTab is EIP712, ReentrancyGuard {
             s.windowSpent += amount;
             s.totalSpent += amount;
             id = s.parent;
+        }
+    }
+
+    /// @dev Reverts unless the tab has no payee registry (anyone may be paid) or the registry
+    ///      knows `payee` as a registered agent.
+    function _requireRegisteredPayee(address payee) internal view {
+        if (payeeRegistry != address(0) && !IPayeeRegistry(payeeRegistry).isRegistered(payee)) {
+            revert PayeeNotRegistered(payee);
         }
     }
 

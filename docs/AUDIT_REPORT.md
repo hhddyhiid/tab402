@@ -10,7 +10,8 @@ Foundry test reproduced it. What a reader should take from it is the reproductio
 the reviewer's name.
 
 **Result in one line:** no way was found to move funds outside a session's policy, to replay a
-settlement, or to forge a charge. Twelve contract issues (four of them able to hurt an owner who
+settlement, to forge a charge, to take more than the capped fee, or to pay an address the operator
+did not verify. Twelve contract issues (four of them able to hurt an owner who
 trusted a session key) and twenty-four off-chain issues were reproduced, fixed and re-verified; the
 residual risks are listed in §5. The fixed build is what is deployed on QDay Aevum testnet and
 what every command in this repository points at.
@@ -63,7 +64,23 @@ is in this build and pinned by a test.
 | B7 | Low | A session could be opened at depth 5, where it can never charge | v1 probe: preview code 7 | rejected at open time with `DepthExceeded` |
 | B8 | Low | Dead code, a dangling solhint directive, and a factory `createTabFor` only the owner could call (useless for a relayer even though the CREATE2 initcode already binds the owner) | reading | dead code removed; `createTabFor` is open to anyone and the owner is bound by the initcode (`testFactoryRejectsDoubleCreateAndAllowsRelayedCreate`) |
 
-### 2.3 Hardening beyond the findings
+### 2.3 v2 review: fee split, on-chain receipt, payee identity (fixed)
+
+The v2 surface was reviewed with the same rule: a finding enters this report only when the code
+shows it or a test reproduces it.
+
+| # | Severity | Issue | Verification | Fix |
+|---|---|---|---|---|
+| C1 | **High** | `UNKNOWN` and `NOT_REGISTERED` were both result code 11, so `preview()` could not tell "no such session" from "payee not registered" — the two failures a UI must distinguish | `testPreviewCodes` failed on the first cut (12 != 11) | `NOT_REGISTERED = 11`, `UNKNOWN = 12`; both old tests and a new one pin the map |
+| C2 | **High** | the registry lookup sat inside the per-level loop of `_applyPolicy`, so a charge to an unregistered payee would have reverted with `PayeeNotRegistered` *after* some levels' checks — and `preview` reported it at a different point than `charge` | code reading + the preview/charge agreement test | the gate is checked once, before any budget is touched, in both paths; a new test asserts preview code 11 and the `PayeeNotRegistered` revert agree |
+| C3 | Medium | a fee taken from `amount` while budgets recorded the net would let an agent hide spend from a cap | `testFeeIsCountedGrossAgainstEveryBudget` | caps, windows and `remaining()` all use the gross amount; the merchant receives `amount - fee` |
+| C4 | Medium | `setFacilitator` accepted any rate, so an owner (or a compromised owner key) could turn a tab into a 90% fee trap | `testFeeCanBeTurnedOffAndIsCapped` | `MAX_FEE_BPS = 500`, `FeeTooHigh`, and a non-zero fee requires a facilitator address |
+| C5 | Medium | `setPayeeRegistry` accepted an EOA: `isRegistered` on an address with no code reverts inside the transfer path, which would brick every charge | `testSetPayeeRegistryRejectsAnEOA` | the setter requires `registry.code.length > 0` (`RegistryNotContract`) |
+| C6 | Medium | an ERC-8004 wallet rotation or a burned identity could keep passing if the adapter trusted its own mapping | `testAdapterRequiresOwnedIdentityAndMatchingWallet`, `testAdapterRefusesBurnedIdentity` | the adapter re-reads `ownerOf` **and** `getAgentWallet` on every lookup and fails closed on any registry error (`testAdapterFailsClosedWhenTheRegistryErrors`) |
+| C7 | Low | the split emitted only `Charged`, so a fee could not be audited from events alone | `testReceiptIsWrittenOnChain` | `FeePaid(sessionId, payee, merchantAmount, facilitator, fee)` + `receiptOf(sessionId, orderId)`; `/api/verify` cross-checks event, split and stored receipt |
+| C8 | Low | `feeFor` rounded down, so a 1-base-unit charge pays 0 fee — worth stating rather than discovering | `testFuzzFeeNeverExceedsAmount` | documented: the fee never exceeds the amount and is zero below `10_000/feeBps` base units |
+
+### 2.4 Hardening beyond the findings
 
 * **EIP-1271.** `ECDSA.recover` limited session keys to EOAs; `SignatureChecker.isValidSignatureNow`
   now accepts contract wallets (Safe, smart accounts), which is the realistic holder of an agent key.
@@ -148,11 +165,11 @@ Kept for honesty; none of these changed code.
 
 | Check | Result |
 |---|---|
-| `forge test` (unit, boundary, permission, fuzz, live fork) | **59 passed, 0 failed** (`TEST_REPORT.md`, `evidence/forge-test.log`) |
-| Off-chain suites (`tests/test_server.py`, `sdk/test_client.py`) | **33 + 19 passed, 0 failed**, no chain and no network beyond localhost |
+| `forge test` (unit, boundary, permission, fuzz, v2 fee/registry/adapter, live fork) | **78 passed, 0 failed** (`TEST_REPORT.md`, `evidence/forge-test.log`) |
+| Off-chain suites (`tests/test_server.py`, `sdk/test_client.py`) | **36 + 20 passed, 0 failed**, no chain and no network beyond localhost |
 | Local fork demo (`ops/demo.py`) | 22 steps, **0 unexpected**: 5 settlements, per-charge refusal, idempotent replay, forged-replay refusal, window refusal, revocation, withdrawal |
-| Adversarial run (`ops/adversarial_run.py`) | 13 steps, 3 mined refusals: `PerChargeCapExceeded(4, 250000, 100000)`, `PayeeNotAllowed(3, 0x…dEaD)`, `SessionInactive(3)` after the parent was revoked (`evidence/ADVERSARIAL_RUN.md`) |
-| Live testnet deployment and flow (`ops/testnet_run.py --fresh`) | 23 steps, **0 unexpected**: 5 `Charged` receipts, 1.25 tUSD8 to the merchant, 0.50 withdrawn, nothing stranded (`evidence/ONCHAIN_RUN.md`) |
+| Adversarial run (`ops/adversarial_run.py`) | 15 steps, **4 mined refusals**: `PerChargeCapExceeded(7, 250000, 100000)`, `PayeeNotAllowed(6, 0x…bEEf)`, `PayeeNotRegistered(0x…dEaD)`, `SessionInactive(6)` after the parent was revoked (`evidence/ADVERSARIAL_RUN.md`) |
+| Live testnet deployment and flow (`ops/testnet_run.py --fresh`) | 23 steps, **0 unexpected**: 5 `Charged` receipts, 1.25 tUSD8 gross (1.2125 merchant + 0.0375 fee, collector balance equal to the sum of `FeePaid`), registry refusal, 0.50 withdrawn, nothing stranded (`evidence/ONCHAIN_RUN.md`) |
 | Source ↔ deployment | the repository compiles to exactly the CREATE2 address deployed by the factory (checked for the deployed build: `keccak(0xff ++ factory ++ salt ++ keccak(initcode))` = the tab address) |
 | Event accounting | 5 `Charged`, 2 `SessionOpened`, 1 `SessionRevoked`, 1 `Withdrawn` in the main run (the adversarial run adds 2 opens, 1 revoke and 1 more `Charged`) |
 | Dashboard | reviewed against a frozen `/api/state` snapshot in a real browser: sessions (live / delegated / revoked with the refusing ancestor), resources, stepper with a refusal, receipts, owner controls |
@@ -166,10 +183,14 @@ new build cannot be dropped into an older tab. Three builds exist on chain 44005
 |---|---|---|---|
 | v1 (pre-audit) | `0x02ab78640b6203Bcd9d1b22974c13c38EbBe452e` | `0x238b9Ec92292D89d4b3C9AC7768c24BeC87A4572` | the original submission run; superseded |
 | v1.1 | `0x09D84edd87A8b528EA7A2016B8eE7AeB0a86277f` | `0xC1Fa4BE4aA3ca323B5A804E556b3098E187363C7` | first fixed build; superseded by round-7 fixes |
-| **v1.2 (this build)** | **`0x5dD71BbaFeB36CF99D221303D8509C75735081aC`** | **`0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5`** | deployed 2026-11-29 03:34 UTC; README, SUBMISSION and evidence point here |
+| v1.2 | `0x5dD71BbaFeB36CF99D221303D8509C75735081aC` | `0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5` | deployed 2026-11-29 03:34 UTC; superseded by v2 (its 2.15 tUSD8 was withdrawn and recycled into the v2 tab) |
+| **v2 (this build)** | **`0xecC6c2Bfcc589F8F8Dc2dcF1BDE90e796845f446`** | **`0x64b6549d64De6B51CC75948932135f9C4203E4AD`** | deployed 2026-11-29 09:21 UTC; adds `feeBps`/`facilitator`/`FeePaid`/`receiptOf`/`previewCharge` and the payee registry; `PayeeRegistry` at `0xc662A004c9AaaE0cb6a0Aaea1f0e70f0201df65D`; README, SUBMISSION and evidence point here |
 
 Nothing was migrated or destroyed: each older tab is still owned by the same owner key and its
-balance was withdrawn in full, so no test tUSD8 is stranded.
+balance was withdrawn in full, so no test tUSD8 is stranded. v2 changed the storage layout again
+(new mappings and a receipt struct), which is why it is a fresh factory + tab rather than an
+upgrade; the v1.2 tab's remaining 2.15 tUSD8 was withdrawn by its owner and re-deposited into the
+v2 tab (tx `0xfa93b3f7…` then `0x5f6b5aed…`).
 
 ## 8. Reproducing the review
 

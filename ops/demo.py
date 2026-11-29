@@ -82,6 +82,9 @@ class Demo:
     def __init__(self, port: int, keep: bool) -> None:
         self.port = port
         self.keep = keep
+        # the local merchant server requires this token for the owner routes, and the demo's own
+        # POSTs have to send the same value it starts the server with
+        self.admin_token = "local-demo"
         self.anvil: subprocess.Popen | None = None
         self.server: subprocess.Popen | None = None
         self.steps: list[dict] = []
@@ -293,7 +296,7 @@ class Demo:
                 "AGENT_B_KEY": KEYS["agentB"],
                 "AGENT_B_SESSION": "2",
                 "DEMO_MODE": "1",
-                "DEMO_ADMIN_TOKEN": "local-demo",
+                "DEMO_ADMIN_TOKEN": self.admin_token,
                 "PORT": str(self.port),
                 "DEPLOY_BLOCK": str(max(0, deploy_block)),
                 "NETWORK_NAME": f"qday-aevum-fork-{FORK_CHAIN_ID}",
@@ -476,7 +479,7 @@ class Demo:
     def _post(self, url: str, payload: dict) -> tuple[int, dict, dict]:
         data = json.dumps(payload).encode()
         headers = {"content-type": "application/json"}
-        token = os.environ.get("DEMO_ADMIN_TOKEN")
+        token = os.environ.get("DEMO_ADMIN_TOKEN") or getattr(self, "admin_token", "")
         if token:
             headers["X-Demo-Token"] = token
         req = urllib.request.Request(url, data=data, headers=headers, method="POST")

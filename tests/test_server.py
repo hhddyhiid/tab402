@@ -91,6 +91,18 @@ def _charged_log(session_id: int, payee: str, amount: int, order_id: bytes) -> d
     }
 
 
+def _fake_tab(fee: int = 0, amount: int = PRICE, payee: str = PAYEE) -> SimpleNamespace:
+    """A tab stand-in with the v2 read surface: FeePaid events and the stored receipt."""
+    row = (payee, "0x" + "33" * 20, amount, fee, 11)
+    return SimpleNamespace(
+        address=merchant.TAB_ADDRESS,
+        events=SimpleNamespace(
+            FeePaid=lambda: SimpleNamespace(topic="0x" + "00" * 32, process_receipt=lambda rc: []),
+          ),
+        functions=SimpleNamespace(receiptOf=lambda session_id, order_id: SimpleNamespace(call=lambda: row)),
+    )
+
+
 class QuotesTest(unittest.TestCase):
     def setUp(self):
         self.q = merchant.Quotes()
@@ -210,7 +222,7 @@ class DeliverSettledTest(unittest.TestCase):
         merchant.QUOTES = merchant.Quotes()
         merchant.CHAIN = SimpleNamespace(
             w3=SimpleNamespace(eth=SimpleNamespace(chain_id=44005)), invalidate=lambda: None,
-            balance=lambda: 1_000_000, receipts=lambda: [],
+            balance=lambda: 1_000_000, receipts=lambda: [], tab=_fake_tab(fee=7_500),
         )
         self.order = "0x" + "77" * 32
         self.order_bytes = bytes.fromhex(self.order[2:])
@@ -254,6 +266,40 @@ class DeliverSettledTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(body["paid"]["txHash"], "0x" + "55" * 32)
         self.assertIn("X-PAYMENT-RESPONSE", headers)
+
+
+class ReceiptSplitTest(unittest.TestCase):
+    """The receipt header must state the split the chain applied, not a recomputed guess."""
+
+    def _split(self, rc, fee_row=None, amount=PRICE, session_id=SESSION_ID, order_id=b"\x22" * 32):
+        original = merchant.tab402.fee_paid_events
+        merchant.tab402.fee_paid_events = lambda tab, receipt: ([fee_row] if fee_row else [])
+        try:
+            return merchant.receipt_split(_fake_tab(fee=(fee_row or {}).get("fee", 0), amount=amount),
+                                          rc, session_id, order_id, amount)
+        finally:
+            merchant.tab402.fee_paid_events = original
+
+    def test_three_percent_split_is_reported(self):
+        out = self._split({"logs": []}, fee_row={"fee": 7_500, "merchantAmount": 242_500,
+                                                 "facilitator": "0x" + "44" * 20})
+        self.assertEqual(out["fee"], "7500")
+        self.assertEqual(out["merchantAmount"], "242500")
+        self.assertEqual(out["facilitator"], "0x" + "44" * 20)
+        self.assertEqual(int(out["fee"]) + int(out["merchantAmount"]), PRICE)
+
+    def test_tab_without_a_fee_reports_none(self):
+        out = self._split({"logs": []})
+        self.assertEqual(out["fee"], "0")
+        self.assertEqual(out["merchantAmount"], str(PRICE))
+        self.assertIsNone(out["facilitator"])
+
+    def test_the_stored_receipt_is_read_back(self):
+        out = self._split({"logs": []}, fee_row={"fee": 7_500, "merchantAmount": 242_500,
+                                                 "facilitator": "0x" + "44" * 20})
+        self.assertEqual(out["receiptOnChain"]["amount"], str(PRICE))
+        self.assertEqual(out["receiptOnChain"]["fee"], "7500")
+        self.assertEqual(out["receiptOnChain"]["payee"], PAYEE)
 
 
 class PaymentRequestTest(unittest.TestCase):
@@ -456,13 +502,16 @@ class VerifyLogFilterTest(unittest.TestCase):
         def Charged(self):
             return SimpleNamespace(process_receipt=lambda rc: self.rows)
 
+        def FeePaid(self):
+            return SimpleNamespace(process_receipt=lambda rc: [])
+
     def _chain(self, rows):
         return SimpleNamespace(
             w3=SimpleNamespace(eth=SimpleNamespace(chain_id=44005, get_transaction_receipt=lambda h: {
                 "blockNumber": 11, "status": 1, "from": "0x" + "11" * 20, "to": merchant.TAB_ADDRESS,
                 "gasUsed": 130000, "logs": [],
             })),
-            tab=SimpleNamespace(events=self._Events(rows)),
+            tab=SimpleNamespace(events=self._Events(rows), functions=_fake_tab().functions),
             invalidate=lambda: None,
         )
 

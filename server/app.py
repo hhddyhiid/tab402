@@ -462,6 +462,8 @@ class Chain:
         self.lock = threading.Lock()
         self._receipts: list[dict] = []
         self._receipts_at = 0.0
+        self._fees: list[dict] = []
+        self._fees_at = 0.0
         self._receipts_lock = threading.Lock()
         self._snapshot: dict | None = None
         self._snapshot_at = 0.0
@@ -473,6 +475,7 @@ class Chain:
         """Drop the cached snapshot and receipt log: a settlement just changed both."""
         with self._receipts_lock:
             self._receipts_at = 0.0
+            self._fees_at = 0.0
         with self._snapshot_lock:
             self._snapshot = None
             self._snapshot_at = 0.0
@@ -523,6 +526,71 @@ class Chain:
             self._receipts = rows
             self._receipts_at = now
         return rows
+
+    def fees(self, ttl: float = 5.0) -> list[dict]:
+        """Cached FeePaid log: what the tab earned, charge by charge."""
+        now = time.time()
+        with self._receipts_lock:
+            if self._fees_at and now - self._fees_at < ttl:
+                return self._fees
+        from_block = DEPLOY_BLOCK if DEPLOY_BLOCK > 0 else max(0, self.w3.eth.block_number - 20_000)
+        rows: list[dict] = []
+        try:
+            rows = tab402.fee_paid_logs(self.tab, from_block=from_block)
+        except Exception:
+            latest = self.w3.eth.block_number
+            start = max(0, from_block)
+            while start <= latest:
+                end = min(start + 900, latest)
+                try:
+                    rows.extend(tab402.fee_paid_logs(self.tab, from_block=start, to_block=end))
+                except Exception:
+                    pass
+                start = end + 1
+        with self._receipts_lock:
+            self._fees = rows
+            self._fees_at = now
+        return rows
+
+    def fee_view(self) -> dict:
+        """Rate, payee and what has been collected so far, read from the contract and its logs."""
+        tab = self.tab
+        bps = int(tab.functions.feeBps().call())
+        facilitator = tab.functions.facilitator().call()
+        rows = self.fees()
+        collected = sum(int(r["fee"]) for r in rows)
+        return {
+            "bps": bps,
+            "percent": bps / 100,
+            "facilitator": facilitator,
+            "collected": collected,
+            "collectedTusd8": tab402.fmt(collected),
+            "charges": len(rows),
+        }
+
+    def is_registered(self, payee: str) -> bool | None:
+        """Ask the tab's payee registry whether an address is a registered agent (None if no registry)."""
+        address = self.tab.functions.payeeRegistry().call()
+        if int(address, 16) == 0:
+            return None
+        registry = self.w3.eth.contract(
+            address=tab402.Web3.to_checksum_address(address), abi=tab402.artifact("PayeeRegistry").abi
+        )
+        return bool(registry.functions.isRegistered(tab402.Web3.to_checksum_address(payee)).call())
+
+    def registry_view(self) -> dict:
+        """The payee registry the tab consults, and whether the merchant itself is registered."""
+        address = self.tab.functions.payeeRegistry().call()
+        out = {"address": address, "enforced": int(address, 16) != 0, "merchantRegistered": None}
+        if out["enforced"]:
+            registry = self.w3.eth.contract(
+                address=tab402.Web3.to_checksum_address(address), abi=tab402.artifact("PayeeRegistry").abi
+            )
+            try:
+                out["merchantRegistered"] = bool(registry.functions.isRegistered(MERCHANT_ADDRESS).call())
+            except Exception as exc:
+                out["error"] = _short(exc)
+        return out
 
     def _scan_receipts(self) -> list[dict]:
         from_block = DEPLOY_BLOCK if DEPLOY_BLOCK > 0 else max(0, self.w3.eth.block_number - 20_000)
@@ -583,6 +651,15 @@ def _build_state() -> dict:
     sessions = []
     for sid in range(1, CHAIN.session_count() + 1):
         sessions.append(CHAIN.session_row(sid))
+    fee = CHAIN.fee_view()
+    receipts = CHAIN.receipts()
+    by_tx = {str(f["txHash"]).lower(): f for f in CHAIN.fees()}
+    receipts = [
+        {**r, **{k: by_tx[str(r["txHash"]).lower()][k] for k in ("fee", "merchantAmount", "facilitator")}}
+        if str(r["txHash"]).lower() in by_tx
+        else {**r, "fee": 0, "merchantAmount": int(r.get("amount", 0))}
+        for r in receipts
+    ]
     return {
         "network": NETWORK,
         "chainId": CHAIN.w3.eth.chain_id,
@@ -611,12 +688,42 @@ def _build_state() -> dict:
             {"path": p, **{k: v for k, v in r.items() if k != "price"}, "price": r["price"]} for p, r in RESOURCES.items()
         ],
         "sessions": sessions,
-        "receipts": CHAIN.receipts()[-50:],
-        "receiptCount": len(CHAIN.receipts()),
-        "tabReceived": sum(int(r.get("amount", 0)) for r in CHAIN.receipts()),
+        "receipts": receipts[-50:],
+        "receiptCount": len(receipts),
+        "tabReceived": sum(int(r.get("merchantAmount", r.get("amount", 0))) for r in receipts),
+        "fee": fee,
+        "registry": CHAIN.registry_view(),
         "publicBuy": bool(DEMO_MODE and PUBLIC_BUY),
         "serverTime": int(time.time()),
         "demoMode": DEMO_MODE,
+    }
+
+
+def receipt_split(tab, rc: dict, session_id: int, order_id: bytes, amount: int) -> dict:
+    """The fee side of a settlement: what the merchant netted, the tab's fee, and the stored receipt.
+
+    Read from the transaction itself (FeePaid) and from the contract (receiptOf), so the numbers a
+    buyer sees in the receipt header are the ones the chain holds.
+    """
+    fees = tab402.fee_paid_events(tab, rc)
+    fee = int(fees[0]["fee"]) if fees else 0
+    facilitator = fees[0]["facilitator"] if fees else None
+    try:
+        r = tab.functions.receiptOf(int(session_id), order_id).call()
+        on_chain = {
+            "payee": r[0],
+            "signer": r[1],
+            "amount": str(r[2]),
+            "fee": str(r[3]),
+            "settledAt": int(r[4]),
+        }
+    except Exception as exc:
+        on_chain = {"error": _short(exc)}
+    return {
+        "fee": str(fee),
+        "merchantAmount": str(int(amount) - fee),
+        "facilitator": facilitator,
+        "receiptOnChain": on_chain,
     }
 
 
@@ -653,6 +760,34 @@ def verify_receipt(tx_hash: str) -> dict:
             "totalSpent": str(a["totalSpent"]),
             "emittedBy": str(ev.get("address", "")),
         })
+    fees = []
+    for ev in CHAIN.tab.events.FeePaid().process_receipt(rc):
+        if str(ev.get("address", "")).lower() != TAB_ADDRESS.lower():
+            continue
+        a = dict(ev["args"])
+        fees.append({
+            "sessionId": int(a["sessionId"]),
+            "payee": a["payee"],
+            "merchantAmount": str(a["merchantAmount"]),
+            "fee": str(a["fee"]),
+            "facilitator": a["facilitator"],
+        })
+    # The tab stores a receipt per settled order: re-read it from the contract, not from a log.
+    for c in charges:
+        c["fee"] = next((f["fee"] for f in fees if f["sessionId"] == c["sessionId"]), "0")
+        try:
+            r = CHAIN.tab.functions.receiptOf(
+                c["sessionId"], bytes.fromhex(str(c["orderId"]).removeprefix("0x"))
+            ).call()
+            c["receiptOnChain"] = {
+                "payee": r[0],
+                "signer": r[1],
+                "amount": str(r[2]),
+                "fee": str(r[3]),
+                "settledAt": int(r[4]),
+            }
+        except Exception as exc:
+            c["receiptOnChain"] = {"error": _short(exc)}
     return {
         "chainId": CHAIN.w3.eth.chain_id,
         "network": NETWORK,
@@ -666,6 +801,7 @@ def verify_receipt(tx_hash: str) -> dict:
         "tab": TAB_ADDRESS,
         "isThisTab": str(rc["to"]).lower() == TAB_ADDRESS.lower(),
         "charges": charges,
+        "fees": fees,
         "verifiedAt": int(time.time()),
     }
 
@@ -785,6 +921,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": str(exc)})
             except Exception as exc:
                 return self._json(404, {"error": "no receipt for that hash on this chain", "detail": _short(exc)})
+        if path == "/api/registry":
+            q = parse_qs(parsed.query)
+            payee = (q.get("payee") or [MERCHANT_ADDRESS])[0].strip()
+            if not re.match(r"^0x[0-9a-fA-F]{40}$", payee):
+                return self._json(400, {"error": "payee must be a 0x address"})
+            if not _challenge_rate_ok(_client_ip(self), limit=120, window=60):
+                return self._json(429, {"error": "too many registry lookups from this address"})
+            try:
+                view = CHAIN.registry_view()
+                registered = CHAIN.is_registered(payee)
+            except Exception as exc:
+                return self._json(503, {"error": "registry unavailable", "detail": _short(exc)})
+            return self._json(200, {
+                "payee": payee,
+                "registered": registered,
+                "enforced": view.get("enforced"),
+                "registry": view.get("address"),
+                "explorer": tab402.explorer_address(view.get("address")) if view.get("address") else "",
+                "note": "the tab refuses every charge to a payee the registry does not list",
+            })
         if path == "/demo/buy":
             return self._demo_buy(parse_qs(parsed.query))
         if path in RESOURCES:
@@ -823,6 +979,10 @@ class Handler(BaseHTTPRequestHandler):
                 order_id = QUOTES.issue(path, r["price"], ttl=240)
             except RoomError:
                 return self._json(503, {"error": "too many open quotes, retry shortly"})
+        try:  # the split is a convenience for the buyer: never fail a challenge over it
+            fee = CHAIN.fee_view() if CHAIN else {"bps": 0}
+        except Exception:
+            fee = {"bps": 0}
         terms = {
             "x402Version": 1,
             "error": reason,
@@ -841,6 +1001,9 @@ class Handler(BaseHTTPRequestHandler):
                     "description": r["summary"],
                     "orderId": order_id,
                     "expiresIn": 240,
+                    # the buyer can see the split the contract will apply before signing
+                    "feeBps": fee.get("bps") if CHAIN else None,
+                    "merchantReceives": str(r["price"] - int(r["price"] * (fee.get("bps") or 0) // 10_000)),
                     "settlement": "merchant relays an EIP-712 Charge signed by your session key",
                     "memo": "must equal keccak256(resource path), the signature covers it",
                 }
@@ -1042,6 +1205,7 @@ class Handler(BaseHTTPRequestHandler):
             "amount": str(amount),
             "asset": "tUSD8",
             "payTo": payee,
+            **receipt_split(CHAIN.tab, rc, session_id, order_id, amount),
             "orderId": "0x" + order_id.hex(),
             "sessionId": session_id,
             "settledAt": now,
@@ -1095,6 +1259,7 @@ class Handler(BaseHTTPRequestHandler):
             "amount": str(amount),
             "asset": "tUSD8",
             "payTo": payee,
+            **receipt_split(CHAIN.tab, rc, session_id, order_id, amount),
             "orderId": "0x" + order_id.hex(),
             "sessionId": session_id,
             "settledAt": int(time.time()),
