@@ -57,6 +57,7 @@ MAX_BODY = 8 * 1024
 MAX_PAYMENT_HEADER = 16 * 1024  # a post-quantum signature is ~3.3 KB before base64
 MAX_DETAIL = 300
 MIN_DEADLINE = 30  # a quote that would settle with less than this left is not worth a tx
+RECONCILE_TTL = 3600  # how long a settled/pending quote is kept for a retry
 NETWORK = os.environ.get("NETWORK_NAME", "qday-aevum-44005")
 
 # The merchant's catalogue. Prices are in tUSD8 base units (6 decimals) and are the only
@@ -221,6 +222,7 @@ class Quotes:
             q = self._quotes.get(order_id)
             if q is not None:
                 q["tx"] = tx_hash
+                q["expiresAt"] = max(q["expiresAt"], int(time.time()) + RECONCILE_TTL)
 
     def pending_tx(self, order_id: str) -> str | None:
         with self._lock:
@@ -241,6 +243,8 @@ class Quotes:
             if q is not None:
                 q["result"] = {"body": body, "receipt": receipt, "sig": _sig_hash(signature)}
                 q.pop("tx", None)
+                # a settled payment must still be answerable after the quote TTL
+                q["expiresAt"] = max(q["expiresAt"], int(time.time()) + RECONCILE_TTL)
 
     def recall(self, order_id: str, resource: str, signature: str | None = None) -> dict | None:
         """The stored answer for a retry of the *same* signed payment, or None.
@@ -260,6 +264,27 @@ class Quotes:
             if result.get("sig") != _sig_hash(signature):
                 return None
             return result
+
+
+CHALLENGE_MAX = 120  # new quotes per address per window
+CHALLENGE_WINDOW = 60
+_RL: dict[str, tuple[int, int]] = {}
+_RL_LOCK = threading.Lock()
+
+
+def _challenge_rate_ok(ip: str) -> bool:
+    """A 402 hands out a quote that lives for minutes: without a limit, a few thousand requests
+    would fill the store and lock every real buyer out."""
+    now = int(time.time())
+    with _RL_LOCK:
+        if len(_RL) > 8192:
+            _RL.clear()
+        start, n = _RL.get(ip, (now, 0))
+        if now - start >= CHALLENGE_WINDOW:
+            start, n = now, 0
+        n += 1
+        _RL[ip] = (start, n)
+        return n <= CHALLENGE_MAX
 
 
 class RoomError(Exception):
@@ -501,6 +526,8 @@ class Handler(BaseHTTPRequestHandler):
     def _challenge(self, path: str, reason: str, detail: str = "", order_id: str | None = None) -> None:
         r = RESOURCES[path]
         if order_id is None:
+            if not _challenge_rate_ok(self.client_address[0] if self.client_address else "?"):
+                return self._json(429, {"error": "too many quotes from this address, retry in a minute"})
             try:
                 order_id = QUOTES.issue(path, r["price"], ttl=240)
             except RoomError:
@@ -671,6 +698,15 @@ class Handler(BaseHTTPRequestHandler):
                 if int(time.time()) > deadline - MIN_DEADLINE:
                     QUOTES.release(order_hex)
                     return self._challenge(path, "expired quote", "the deadline passed before settlement")
+                # dry-run the exact call first: a contract-wallet signature that the chain will
+                # refuse costs the relayer gas, so it is caught here instead of in a mined revert
+                try:
+                    CHAIN.tab.functions.charge(
+                        session_id, payee, amount, order_id, deadline, memo, signature
+                    ).call({"from": CHAIN.relayer.address})
+                except Exception as exc:
+                    QUOTES.release(order_hex)
+                    return self._challenge(path, "settlement would revert", _short(exc))
                 rc = tab402.charge(
                     CHAIN.w3, CHAIN.relayer, CHAIN.tab, session_id, payee, amount, order_id, deadline, memo, signature,
                     on_broadcast=lambda h: QUOTES.note_tx(order_hex, h),

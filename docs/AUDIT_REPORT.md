@@ -93,6 +93,8 @@ Rounds 3 and 4 produced the same core list; where they differed, both are noted.
 | T13 | Medium (round 9) | `_has_charged_event` matched session and order id but not the payee or amount, so a receipt for another payee/amount with the same order id would have been accepted | payee topic (ABI-padded) and the amount word are compared too |
 | T14 | Medium (round 9) | `revoke`/`withdraw` answered HTTP 200 even when the transaction reverted, and the dashboard printed success; the withdraw button was hard-coded to 1.00 tUSD8 | the endpoints answer 502 on a reverted tx, the dashboard withdraws the live balance, and `withdraw` clamps to what is available |
 | T15 | Low (round 9) | a token-protected instance (`DEMO_ADMIN_TOKEN`) had no way to send the header, so its buttons were dead | the page reads `?token=` once, keeps it in `sessionStorage` and sends `X-Demo-Token` |
+| T16 | Medium (round 10) | every 402 allocated a quote that lived 240 s; 4 096 unauthenticated requests would fill the store and answer real buyers with 503 | new quotes are limited per address (120/min); a settled or pending quote is kept for an hour so a retry can still be answered |
+| T17 | Medium (round 10) | a contract-wallet key could pass the merchant's ERC-1271 pre-check (a `staticcall` from the server) and still revert inside `charge`, burning the relayer's gas | the exact `charge` call is dry-run with `eth_call` before broadcast; a would-revert settlement is refused as `settlement would revert` |
 
 Also added: a start-up preflight (chain id, deployed code at the tab address, token agreement),
 8 KiB request-body and `X-PAYMENT` caps, JSON parse guards, `nosniff`/`no-referrer`/self-only CSP,
