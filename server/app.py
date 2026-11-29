@@ -67,6 +67,9 @@ REFETCH_TTL = 300
 RECONCILE_TTL = 3600  # how long a settled/pending quote is kept for a retry
 IN_FLIGHT_TTL = 600  # a claimed quote must outlive the broadcast that follows it
 NETWORK = os.environ.get("NETWORK_NAME", "qday-aevum-44005")
+# SpendTabFactory: lets the owner console turn a connected wallet into that wallet's tab address
+# (deterministic CREATE2) without trusting this server for the derivation.
+FACTORY_ADDRESS = os.environ.get("FACTORY_ADDRESS", "").strip()
 
 # The merchant's catalogue. Prices are in tUSD8 base units (6 decimals) and are the only
 # amount this server accepts for the resource.
@@ -732,17 +735,40 @@ class Chain:
 CHAIN: Chain | None = None
 
 
+_REFRESH_LOCK = threading.Lock()
+_REFRESHING = False
+
+
 def refresh_state_async() -> None:
     """Rebuild the snapshot in the background right after a mutation.
 
     A rebuild reads every session from the chain (~6-9 s with a dozen sessions); doing it here means
-    the next page poll gets the new numbers instead of waiting for a cold build of its own.
+    the next page poll gets the new numbers instead of waiting for a cold build of its own. Only one
+    rebuild runs at a time: a page polled by several viewers must not spawn a thread per poll while
+    the snapshot is still stale.
     """
+    global _REFRESHING
+    with _REFRESH_LOCK:
+        if _REFRESHING:
+            return
+        _REFRESHING = True
+
     def work() -> None:
+        global _REFRESHING
         try:
-            state()
+            # Build directly: state() would answer from the stale snapshot it is meant to replace.
+            if CHAIN is None:
+                return
+            snap = _build_state()
+            with CHAIN._snapshot_lock:
+                CHAIN._snapshot = snap
+                CHAIN._snapshot_at = time.time()
         except Exception:
             pass
+        finally:
+            with _REFRESH_LOCK:
+                _REFRESHING = False
+
     threading.Thread(target=work, daemon=True).start()
 
 
@@ -824,6 +850,7 @@ def _build_state() -> dict:
         "tabReceived": sum(int(r.get("merchantAmount", r.get("amount", 0))) for r in receipts),
         "fee": fee,
         "registry": CHAIN.registry_view(),
+        "factory": FACTORY_ADDRESS or None,
         "publicBuy": bool(DEMO_MODE and PUBLIC_BUY),
         "serverTime": int(time.time()),
         "demoMode": DEMO_MODE,
@@ -954,6 +981,211 @@ def verify_receipt(tx_hash: str) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# Read-only tab inspection: what an owner (or a judge) sees in the browser.
+# Nothing here writes, signs or spends; every field is a `view` call on chain.
+# ---------------------------------------------------------------------------
+
+ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
+TAB_SESSIONS_LIMIT = 48  # an inspector page must stay one cheap read, not a scan of a huge tab
+_TAB_VIEWS: dict[str, tuple[float, dict]] = {}
+_TAB_INFLIGHT: dict[str, threading.Event] = {}
+_TAB_VIEW_LOCK = threading.Lock()
+TAB_VIEW_TTL = 20.0     # a fresh read is reused this long
+TAB_VIEW_STALE = 300.0  # a stale read may still be served when a refresh fails
+TAB_INFLIGHT_WAIT = 25.0
+_TAB_ABI = None
+
+
+def _tab_abi():
+    global _TAB_ABI
+    if _TAB_ABI is None:
+        _TAB_ABI = tab402.artifact("SpendTab").abi
+    return _TAB_ABI
+
+
+def _label_text(hexstr: str) -> str:
+    """Session labels are free-form bytes32; show the text when it is readable, else keep quiet."""
+    try:
+        raw = bytes.fromhex((hexstr or "").removeprefix("0x"))
+    except ValueError:
+        return ""
+    text = raw.rstrip(b"\x00")
+    if not text or len(text) > 32:
+        return ""
+    try:
+        decoded = text.decode("utf-8")
+    except UnicodeDecodeError:
+        return ""
+    return decoded if all(ch.isprintable() for ch in decoded) else ""
+
+
+def _token_meta(w3, token: str) -> dict:
+    abi = [
+        {"name": "symbol", "type": "function", "stateMutability": "view", "inputs": [],
+         "outputs": [{"name": "", "type": "string"}]},
+        {"name": "decimals", "type": "function", "stateMutability": "view", "inputs": [],
+         "outputs": [{"name": "", "type": "uint8"}]},
+    ]
+    out = {"symbol": "", "decimals": tab402.TUSD8_DECIMALS}
+    try:
+        c = w3.eth.contract(address=tab402.Web3.to_checksum_address(token), abi=abi)
+        out["symbol"] = str(c.functions.symbol().call())
+        out["decimals"] = int(c.functions.decimals().call())
+    except Exception:  # a token that does not answer metadata must not break the inspector
+        pass
+    return out
+
+
+def factory_lookup(w3, owner: str, factory_address: str | None = None) -> dict:
+    """Resolve one wallet's tab from SpendTabFactory (CREATE2, so it exists before deployment)."""
+    address = (factory_address or FACTORY_ADDRESS or "").strip()
+    if not address:
+        return {"factory": None, "tab": None, "derived": None, "deployed": False}
+    f = w3.eth.contract(
+        address=tab402.Web3.to_checksum_address(address), abi=tab402.artifact("SpendTabFactory").abi
+    )
+    owner = tab402.Web3.to_checksum_address(owner)
+    tab_of = f.functions.tabOf(owner).call()
+    derived = None
+    try:
+        derived = f.functions.computeTabAddress(owner).call()
+    except Exception:  # needs the creation bytecode in the artifact; tabOf still answers
+        derived = None
+    resolved = tab_of if str(tab_of) != "0x" + "00" * 20 else (derived or None)
+    deployed = False
+    if resolved:
+        try:
+            deployed = len(w3.eth.get_code(tab402.Web3.to_checksum_address(resolved))) > 0
+        except Exception:
+            deployed = False
+    return {"factory": tab402.Web3.to_checksum_address(address), "tab": resolved,
+            "derived": derived, "deployed": deployed}
+
+
+def tab_snapshot(w3, address: str, sessions_limit: int = TAB_SESSIONS_LIMIT) -> dict:
+    """Read one SpendTab from chain: rules, balance and the whole session tree."""
+    tab_address = tab402.Web3.to_checksum_address(address)
+    tab = w3.eth.contract(address=tab_address, abi=_tab_abi())
+    owner = tab.functions.owner().call()
+    token = tab.functions.token().call()
+    token_meta = _token_meta(w3, token)
+    count = int(tab.functions.sessionCount().call())
+    first = max(1, count - sessions_limit + 1)
+    sessions = []
+    for sid in range(first, count + 1):
+        row = tab402.session(tab, sid)
+        window_left, total_left, per_charge_left = tab402.remaining(tab, sid)
+        row["remaining"] = {"window": window_left, "total": total_left, "perCharge": per_charge_left}
+        row["status"] = tab402.status(tab, sid)
+        row["labelText"] = _label_text(row.get("label", ""))
+        try:
+            row["hasAllowlist"] = bool(tab.functions.hasAllowlist(sid).call())
+            row["allowlistCount"] = int(tab.functions.allowlistCount(sid).call())
+        except Exception:
+            row["hasAllowlist"] = None
+            row["allowlistCount"] = None
+        sessions.append(row)
+    registry = tab.functions.payeeRegistry().call()
+    return {
+        "address": tab_address,
+        "owner": owner,
+        "token": token,
+        "tokenSymbol": token_meta["symbol"],
+        "tokenDecimals": token_meta["decimals"],
+        "balance": int(tab.functions.balance().call()),
+        "feeBps": int(tab.functions.feeBps().call()),
+        "facilitator": tab.functions.facilitator().call(),
+        "payeeRegistry": registry,
+        "registryEnforced": str(registry) != "0x" + "00" * 20,
+        "sessionCount": count,
+        "lastSessionId": int(tab.functions.lastSessionId().call()),
+        "maxDepth": int(tab.functions.MAX_DEPTH().call()),
+        "sessions": sessions,
+        "truncated": first > 1,
+        "asOfBlock": int(w3.eth.block_number),
+        "serverTime": int(time.time()),
+    }
+
+
+def _decorate(snap: dict, lookup: dict | None, owner: str) -> dict:
+    out = dict(snap)
+    out["tab"] = out["address"]
+    out["explorer"] = tab402.AEVUM_EXPLORER if CHAIN is not None and CHAIN.w3.eth.chain_id == tab402.AEVUM_CHAIN_ID else ""
+    out["factory"] = (lookup or {}).get("factory") or (FACTORY_ADDRESS or None)
+    out["deployed"] = True
+    if owner:
+        out["owner"] = tab402.Web3.to_checksum_address(owner)
+    return out
+
+
+def inspect_tab(address: str, owner: str = "") -> dict:
+    """Cached, read-only inspector payload. `owner` resolves the tab through the factory.
+
+    One build costs a few dozen `eth_call`s (two extra `eth_chainId` per call in this web3 build),
+    so concurrent viewers of the same tab wait for the one build in flight instead of each starting
+    their own: that is what keeps `/healthz` fast while a page is being inspected.
+    """
+    if CHAIN is None:
+        raise RuntimeError("chain not ready")
+    resolved = None
+    lookup = None
+    if owner:
+        lookup = factory_lookup(CHAIN.w3, owner)
+        resolved = lookup.get("tab")
+        if not resolved:
+            return {"owner": tab402.Web3.to_checksum_address(owner), "deployed": False,
+                    "factory": (lookup or {}).get("factory"), "tab": None}
+        if not lookup.get("deployed"):
+            return {"owner": tab402.Web3.to_checksum_address(owner), "deployed": False,
+                    "factory": lookup.get("factory"), "tab": resolved}
+    address = str(resolved or address).strip()
+    if not ADDRESS_RE.match(address):
+        raise ValueError("a tab address is 0x followed by 40 hex characters")
+    if len(CHAIN.w3.eth.get_code(tab402.Web3.to_checksum_address(address))) == 0:
+        raise LookupError("no contract at that address on this chain")
+
+    key = address.lower()
+    now = time.time()
+    with _TAB_VIEW_LOCK:
+        hit = _TAB_VIEWS.get(key)
+        if hit and now - hit[0] < TAB_VIEW_TTL:
+            return _decorate(hit[1], lookup, owner)
+        stale = hit[1] if hit and now - hit[0] < TAB_VIEW_STALE else None
+        flight = _TAB_INFLIGHT.get(key)
+        leader = flight is None
+        if leader:
+            flight = threading.Event()
+            _TAB_INFLIGHT[key] = flight
+    if not leader:
+        # another request is already reading this tab: wait for its answer instead of duplicating it
+        flight.wait(timeout=TAB_INFLIGHT_WAIT)
+        with _TAB_VIEW_LOCK:
+            again = _TAB_VIEWS.get(key)
+        if again is not None:
+            return _decorate(again[1], lookup, owner)
+        if stale is not None:
+            return _decorate(stale, lookup, owner)
+        raise RuntimeError("the tab read is taking longer than expected; retry in a moment")
+    try:
+        snap = tab_snapshot(CHAIN.w3, address)
+        with _TAB_VIEW_LOCK:
+            _TAB_VIEWS[key] = (time.time(), snap)
+            if len(_TAB_VIEWS) > 64:  # bounded: an anonymous endpoint must not grow forever
+                for old in sorted(_TAB_VIEWS, key=lambda k: _TAB_VIEWS[k][0])[:16]:
+                    _TAB_VIEWS.pop(old, None)
+        return _decorate(snap, lookup, owner)
+    except Exception:
+        # a failed refresh must not turn a tab that was readable a minute ago into an error page
+        if stale is not None:
+            return _decorate(stale, lookup, owner)
+        raise
+    finally:
+        with _TAB_VIEW_LOCK:
+            _TAB_INFLIGHT.pop(key, None)
+        flight.set()
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "Tab402/1.0"
     # a client that opens a connection and sends nothing, or half a request, is dropped
@@ -971,7 +1203,8 @@ class Handler(BaseHTTPRequestHandler):
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(body)
+        if not getattr(self, "_head_only", False):
+            self.wfile.write(body)
 
     def _file(self, path: Path, content_type: str) -> None:
         if not path.is_file():
@@ -990,7 +1223,8 @@ class Handler(BaseHTTPRequestHandler):
             "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         )
         self.end_headers()
-        self.wfile.write(body)
+        if not getattr(self, "_head_only", False):
+            self.wfile.write(body)
 
     def _media(self, path: Path, content_type: str) -> None:
         """Serve a media file, honouring a Range request so a player can seek."""
@@ -1022,6 +1256,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("cache-control", "public, max-age=3600")
         self.send_header("x-content-type-options", "nosniff")
         self.end_headers()
+        if getattr(self, "_head_only", False):
+            return
         with path.open("rb") as fh:
             fh.seek(start)
             remaining = length
@@ -1038,6 +1274,21 @@ class Handler(BaseHTTPRequestHandler):
     # -- routes ---------------------------------------------------------
     def _too_big(self, header_value: str | None, limit: int) -> bool:
         return header_value is not None and len(header_value) > limit
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        """Same status and headers as GET, no body: link checkers probe with HEAD and a 501 used
+        to make a live deployment look offline. A probe must never *spend*, so the one GET route
+        that moves demo funds is answered 405 instead of being executed."""
+        self._head_only = True
+        try:
+            path = urlparse(self.path).path
+            # Routes whose GET spends money (a demo purchase, or a paid resource carrying X-PAYMENT)
+            # must not be reachable by a probe: a checker would pay and get no body.
+            if path == "/demo/buy" or path in RESOURCES:
+                return self._json(405, {"error": "HEAD is not available for an action endpoint"}, {"allow": "GET"})
+            self.do_GET()
+        finally:
+            self._head_only = False
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
@@ -1069,6 +1320,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": str(exc)})
             except Exception as exc:
                 return self._json(404, {"error": "no receipt for that hash on this chain", "detail": _short(exc)})
+        if path == "/api/tab":
+            if not _challenge_rate_ok(_client_ip(self), limit=60, window=60):
+                return self._json(429, {"error": "too many tab reads from this address"})
+            q = parse_qs(parsed.query)
+            owner = (q.get("owner") or [""])[0].strip()
+            address = (q.get("address") or [""])[0].strip()
+            if owner and not ADDRESS_RE.match(owner):
+                return self._json(400, {"error": "owner must be a 0x address"})
+            if not owner and not ADDRESS_RE.match(address):
+                return self._json(400, {"error": "address must be a 0x address"})
+            if CHAIN is None:
+                return self._json(503, {"error": "chain not ready"})
+            try:
+                return self._json(200, inspect_tab(address, owner=owner))
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)})
+            except LookupError as exc:
+                return self._json(404, {"error": str(exc)})
+            except Exception as exc:
+                return self._json(503, {"error": "could not read that tab", "detail": _short(exc)})
         if path == "/api/registry":
             q = parse_qs(parsed.query)
             payee = (q.get("payee") or [MERCHANT_ADDRESS])[0].strip()

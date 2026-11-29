@@ -128,10 +128,12 @@ def send(w3: Web3, acct: Any, fn: Any, gas: int = 2_000_000, value: int = 0, on_
         }
     )
     signed = acct.sign_transaction(tx)
-    h = w3.eth.send_raw_transaction(signed.raw_transaction)
+    # The hash is known before the broadcast leaves, so an RPC that accepts the transaction but
+    # loses the response can still be reconciled: the caller has recorded this hash already and
+    # must not release the order and quote a second payment.
     if on_broadcast is not None:
-        # record the hash before waiting, so a lost receipt can be reconciled instead of retried
-        on_broadcast(h.to_0x_hex())
+        on_broadcast(signed.hash.to_0x_hex())
+    h = w3.eth.send_raw_transaction(signed.raw_transaction)
     rc = w3.eth.wait_for_transaction_receipt(h)
     if rc["status"] != 1:
         raise RuntimeError(f"transaction reverted: {rc['transactionHash'].to_0x_hex()}")
@@ -150,10 +152,12 @@ def send_native(w3: Web3, acct: Any, to: str, amount: int, gas: int = 60_000, on
         "chainId": w3.eth.chain_id,
     }
     signed = acct.sign_transaction(tx)
-    h = w3.eth.send_raw_transaction(signed.raw_transaction)
+    # The hash is known before the broadcast leaves, so an RPC that accepts the transaction but
+    # loses the response can still be reconciled: the caller has recorded this hash already and
+    # must not release the order and quote a second payment.
     if on_broadcast is not None:
-        # record the hash before waiting, so a lost receipt can be reconciled instead of retried
-        on_broadcast(h.to_0x_hex())
+        on_broadcast(signed.hash.to_0x_hex())
+    h = w3.eth.send_raw_transaction(signed.raw_transaction)
     rc = w3.eth.wait_for_transaction_receipt(h)
     if rc["status"] != 1:
         raise RuntimeError(f"transaction reverted: {rc['transactionHash'].to_0x_hex()}")

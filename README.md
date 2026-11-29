@@ -136,6 +136,36 @@ the gross charge, the 3% fee and what the merchant actually netted:
 
 ![Payment flow](evidence/ui-payment-flow.png)
 
+### The owner console (browser + wallet, no key on the server)
+
+The top of the page is an owner console. It is read-only until you press a button:
+
+- **Inspect any tab, one click.** `GET /api/tab?address=0x…` reads the tab straight from chain 44005 —
+  owner, token, balance, `feeBps`, facilitator, payee registry, and every session with its caps, the
+  budget left in this window and over its life, expiry, allowlist and live/blocked status. The page
+  draws those sessions as the delegation tree they are, parents above children, and refreshes the
+  reading when you reload it. The live demo tab is inspected on first load.
+- **Connect a wallet.** With MetaMask (or any injected EIP-1193 wallet) the page asks for the account,
+  offers to add/switch to chain 44005, and asks `SpendTabFactory` which tab belongs to that address —
+  `tabOf(owner)`, or the deterministic `computeTabAddress(owner)` before it exists. If the tab does not
+  exist yet, one transaction (`createTab()`) creates it.
+- **Owner actions are signed by your wallet, not by this server.** When the connected account is the
+  inspected tab's owner, the tree offers `revokeSession(id)` on any live session and `withdraw(balance)`
+  to pull the unspent budget back. The page builds the calldata (`0xf079c5b3…`, `0x2e1a7d4d…`) and hands
+  it to `eth_sendTransaction`; the server never sees a key and cannot move the money.
+- **Read-only without a wallet.** Everything above works with no wallet installed: the inspector reads
+  the chain server-side, and `HEAD /` now answers 200 like `GET /` (it used to answer 501, which made
+  link checkers report the site as offline).
+
+```
+$ curl -s 'https://tab402.amerb.com/api/tab?address=0x64b6549d64De6B51CC75948932135f9C4203E4AD' | head -c 400
+{"address":"0x64b6549d64De6B51CC75948932135f9C4203E4AD","owner":"0xA903…9F11","balance":2300000,
+ "feeBps":300,"facilitator":"0xdF84…3e28","payeeRegistry":"0xc662…f65D","sessionCount":11, …}
+```
+
+Concurrent viewers share one chain read (single-flight, 20 s reuse, stale-but-servable for 5 min), so
+inspecting a tab does not fan out into one RPC burst per visitor.
+
 ### Verify it without trusting the merchant
 
 <https://tab402.amerb.com/api/verify?tx=0x9177>/… — paste any hash from this README, the video or the
@@ -430,7 +460,7 @@ is the captured `forge test` output the test report is generated from (79 passed
 ```
 76 tests passed (unit, boundary, permission, failure-rollback, audit regressions, fuzz with 256 runs each)
  3 tests passed (fork of live Aevum: real tUSD8, real EntryPoint, real chain id)
-51 tests passed (merchant server: quote binding, replay + re-download proof, lost-response recovery, restart durability, pending-tx revert release, ERC-1271, HTTP, verifier, fee pairing, receipt/payee/amount checks on a rebuilt body)
+70 tests passed (merchant server: quote binding, replay + re-download proof, lost-response recovery, restart durability, pending-tx revert release, ERC-1271, HTTP, verifier, fee pairing, receipt/payee/amount checks on a rebuilt body, HEAD probes, the read-only tab inspector and its single-flight cache)
 23 tests passed (Python SDK: strict terms, live-session discovery, preflight, quote split, SettlementUnknown carries a recoverable URL)
 ```
 

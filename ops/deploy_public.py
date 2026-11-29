@@ -93,6 +93,7 @@ def main() -> int:
         "CHAIN_ID": str(state["chainId"]),
         "NETWORK_NAME": f"qday-aevum-{state['chainId']}",
         "TAB_ADDRESS": state["tab"],
+        "FACTORY_ADDRESS": state.get("factory", ""),
         "DEPLOY_BLOCK": str(max(0, int(state.get("deployBlock", 0)) - 1)),
         "MERCHANT_KEY": keys["merchant"],
         "AGENT_A_KEY": keys["agentA"],

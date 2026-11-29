@@ -6,8 +6,8 @@
   <title>Tab402 — Agent Spending Tabs</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23070d13'/%3E%3Crect x='5' y='8' width='22' height='16' rx='4' fill='none' stroke='%2322d3ee' stroke-width='2'/%3E%3Cpath d='M5 14h22' stroke='%2322d3ee' stroke-width='2'/%3E%3Crect x='9' y='18' width='7' height='3' rx='1.5' fill='%2322d3ee'/%3E%3C/svg%3E">
   <meta name="description" content="Tab402 — give an AI agent a budget, not your wallet. Scoped, delegable spending sessions on QDay Aevum.">
-  <link rel="stylesheet" href="/static/style.css?v=2.3">
-  <script defer src="/static/app.js?v=2.3"></script>
+  <link rel="stylesheet" href="/static/style.css?v=2.4">
+  <script defer src="/static/app.js?v=2.4"></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -68,6 +68,63 @@
   </header>
 
   <main id="main-content" class="container">
+<section id="owner-console" class="section" aria-labelledby="owner-console-heading">
+      <div class="section-head">
+        <h2 id="owner-console-heading" class="section-title">Owner console <span class="badge badge-ok">your wallet, your rules</span></h2>
+        <p class="section-lead">Connect a wallet to see the tab the factory derived for it, or paste any SpendTab address to read its rules and its whole delegation tree straight from chain 44005. This page never holds a key: owner actions are signed by your wallet, not by the server.</p>
+      </div>
+      <div class="console-grid">
+        <div class="panel wallet-panel">
+          <h3 class="panel-title">Your wallet</h3>
+          <p class="muted wallet-copy" id="wallet-copy">MetaMask, Rabby or any injected EIP-1193 wallet. Nothing is signed until you press a button.</p>
+          <button id="wallet-connect" type="button" class="btn btn-primary">Connect wallet</button>
+          <div id="wallet-status" class="wallet-status" role="status" aria-live="polite" hidden></div>
+          <div id="wallet-connected" class="wallet-connected" hidden>
+            <div class="wallet-row">
+              <span class="muted">Account</span>
+              <code id="wallet-account" class="mono">—</code>
+            </div>
+            <div class="wallet-row">
+              <span class="muted">Network</span>
+              <span id="wallet-network" class="wallet-network">—</span>
+            </div>
+            <button id="wallet-switch" type="button" class="btn btn-secondary" hidden>Switch to QDay Aevum</button>
+            <div id="wallet-tab" class="wallet-tab" hidden>
+              <div class="wallet-row">
+                <span class="muted">Your tab</span>
+                <code id="wallet-tab-address" class="mono">—</code>
+              </div>
+              <div class="wallet-row">
+                <span class="muted">On chain</span>
+                <span id="wallet-tab-state" class="badge">—</span>
+              </div>
+              <div class="owner-actions">
+                <button id="wallet-create-tab" type="button" class="btn btn-primary" hidden>Create my tab</button>
+                <button id="wallet-inspect-mine" type="button" class="btn btn-secondary">Inspect my tab</button>
+              </div>
+              <p class="muted wallet-hint">The factory address is deterministic: the tab address exists before the tab does. Creating it is one transaction from your wallet.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel inspector-panel">
+          <h3 class="panel-title">On-chain inspector</h3>
+          <form id="inspect-form" class="inspect-form">
+            <label class="sr-only" for="inspect-address">SpendTab address</label>
+            <input id="inspect-address" type="text" spellcheck="false" autocomplete="off" placeholder="0x… SpendTab address">
+            <button class="btn btn-primary" type="submit">Inspect</button>
+          </form>
+          <button id="inspect-demo" type="button" class="btn btn-ghost">Load the live demo tab</button>
+          <div id="inspect-error" class="alert alert-error" role="status" aria-live="polite" hidden></div>
+          <div id="inspect-result" class="inspect-result" hidden>
+            <div id="inspect-summary" class="inspect-summary"></div>
+            <div class="tree-legend muted">A child can never exceed its parent: every charge is checked against the whole chain, so sibling agents share one real budget.</div>
+            <div id="inspect-tree" class="session-tree" aria-live="polite"></div>
+            <p class="live-hint muted">These numbers are read straight from the contract, no cache. To watch the other half, the <a href="#api-heading">Paid API</a> below runs a real 402 challenge → signed charge → on-chain settlement with Agent A in about two seconds.</p>
+          </div>
+        </div>
+      </div>
+    </section>
 <section class="section" aria-labelledby="how-heading">
       <h2 id="how-heading" class="section-title">How it works</h2>
       <ol class="how-strip">

@@ -166,7 +166,7 @@ Kept for honesty; none of these changed code.
 | Check | Result |
 |---|---|
 | `forge test` (unit, boundary, permission, fuzz, v2 fee/registry/adapter, live fork) | **79 passed, 0 failed** (`TEST_REPORT.md`, `evidence/forge-test.log`) |
-| Off-chain suites (`tests/test_server.py`, `sdk/test_client.py`) | **51 + 23 passed, 0 failed**, no chain and no network beyond localhost |
+| Off-chain suites (`tests/test_server.py`, `sdk/test_client.py`) | **70 + 23 passed, 0 failed**, no chain and no network beyond localhost |
 | Local fork demo (`ops/demo.py`) | 22 steps, **0 unexpected**: 5 settlements, per-charge refusal, idempotent replay, forged-replay refusal, window refusal, revocation, withdrawal |
 | Adversarial run (`ops/adversarial_run.py`) | 15 steps, **4 mined refusals**: `PerChargeCapExceeded(7, 250000, 100000)`, `PayeeNotAllowed(6, 0x…bEEf)`, `PayeeNotRegistered(0x…dEaD)`, `SessionInactive(6)` after the parent was revoked (`evidence/ADVERSARIAL_RUN.md`) |
 | Live testnet deployment and flow (`ops/testnet_run.py --fresh`) | 23 steps, **0 unexpected**: 5 `Charged` receipts, 1.25 tUSD8 gross (1.2125 merchant + 0.0375 fee, collector balance equal to the sum of `FeePaid`), registry refusal, 0.50 withdrawn, nothing stranded (`evidence/ONCHAIN_RUN.md`) |

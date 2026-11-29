@@ -748,5 +748,394 @@ class VerifyLogFilterTest(unittest.TestCase):
             merchant.CHAIN = original
 
 
+class _FakeCall:
+    def __init__(self, value):
+        self.value = value
+
+    def call(self):
+        if isinstance(self.value, Exception):
+            raise self.value
+        return self.value
+
+
+class _FakeFns:
+    """Enough of web3's `contract.functions.x(...)` surface for the inspector's read-only calls."""
+
+    def __init__(self, table):
+        self.table = table
+
+    def __getattr__(self, name):
+        def fn(*args):
+            value = self.table[name]
+            return _FakeCall(value(*args) if callable(value) else value)
+        return fn
+
+
+class _FakeTab:
+    def __init__(self, table, events=None):
+        self.functions = _FakeFns(table)
+        self.events = events
+
+
+class TabInspectTest(unittest.TestCase):
+    """`/api/tab`: the owner console reads one SpendTab and nothing else."""
+
+    OWNER = "0xA903d243889f868D39b8C57dE309355F95ee9F11"
+    TAB = "0x" + "ab" * 20
+    TOKEN = "0x" + "cd" * 20
+
+    def _session(self, sid):
+        return (
+            "0x" + "11" * 20, 0, 1, 2_000_000_000, 86_400, 1_900_000_000,
+            500_000, 2_000_000, 5_000_000, 250_000, 250_000,
+            True, True, b"research-lead".ljust(32, b"\x00"),
+        )
+
+    def _table(self):
+        return {
+            "owner": self.OWNER,
+            "token": self.TOKEN,
+            "balance": 2_500_000,
+            "feeBps": 300,
+            "facilitator": self.OWNER,
+            "payeeRegistry": "0x" + "ef" * 20,
+            "sessionCount": 1,
+            "lastSessionId": 1,
+            "MAX_DEPTH": 4,
+            "session": self._session,
+            "remaining": lambda sid: (1_750_000, 4_750_000, 500_000),
+            "status": lambda sid: (True, 0, 0),
+            "hasAllowlist": True,
+            "allowlistCount": 3,
+        }
+
+    def _w3(self, table=None):
+        tab = _FakeTab(table or self._table())
+        meta = _FakeTab({"symbol": "tUSD8", "decimals": 6})
+        return SimpleNamespace(
+            eth=SimpleNamespace(
+                contract=lambda address, abi: meta if str(address).lower() == self.TOKEN.lower() else tab,
+                block_number=1234,
+                chain_id=44005,
+                get_code=lambda address: b"\x60",
+            )
+        )
+
+    def test_snapshot_reads_rules_and_the_session_tree(self):
+        snap = merchant.tab_snapshot(self._w3(), self.TAB)
+        self.assertEqual(snap["owner"], self.OWNER)
+        self.assertEqual(snap["balance"], 2_500_000)
+        self.assertEqual(snap["feeBps"], 300)
+        self.assertEqual(snap["sessionCount"], 1)
+        self.assertEqual(snap["tokenSymbol"], "tUSD8")
+        self.assertTrue(snap["registryEnforced"])
+        s = snap["sessions"][0]
+        self.assertEqual(s["remaining"], {"window": 1_750_000, "total": 4_750_000, "perCharge": 500_000})
+        self.assertEqual(s["status"]["live"], True)
+        self.assertEqual(s["labelText"], "research-lead")
+        self.assertEqual((s["hasAllowlist"], s["allowlistCount"]), (True, 3))
+        self.assertFalse(snap["truncated"])
+
+    def test_a_large_tab_reports_the_window_it_showed(self):
+        table = self._table()
+        table["sessionCount"] = 60
+        snap = merchant.tab_snapshot(self._w3(table), self.TAB, sessions_limit=10)
+        self.assertTrue(snap["truncated"])
+        self.assertEqual([s["id"] for s in snap["sessions"]], list(range(51, 61)))
+
+    def test_a_token_without_metadata_does_not_break_the_read(self):
+        table = self._table()
+        meta = _FakeTab({"symbol": RuntimeError("no symbol"), "decimals": RuntimeError("no decimals")})
+        w3 = self._w3()
+        inner = w3.eth.contract
+        w3.eth.contract = lambda address, abi: meta if str(address).lower() == self.TOKEN.lower() else inner(address, abi)
+        snap = merchant.tab_snapshot(w3, self.TAB)
+        self.assertEqual(snap["tokenSymbol"], "")
+        self.assertEqual(snap["tokenDecimals"], tab402.TUSD8_DECIMALS)
+
+    def test_label_decoding_keeps_only_readable_text(self):
+        self.assertEqual(merchant._label_text("0x" + b"helper".ljust(32, b"\x00").hex()), "helper")
+        self.assertEqual(merchant._label_text("0x" + "ff" * 32), "")
+        self.assertEqual(merchant._label_text("0x" + (b"\x00" * 32).hex()), "")
+        self.assertEqual(merchant._label_text("nothex"), "")
+
+    def test_an_address_without_contract_is_404_not_a_stack_trace(self):
+        original = merchant.CHAIN
+        w3 = self._w3()
+        w3.eth.get_code = lambda address: b""
+        merchant.CHAIN = SimpleNamespace(w3=w3, invalidate=lambda: None)
+        try:
+            with self.assertRaises(LookupError):
+                merchant.inspect_tab(self.TAB)
+        finally:
+            merchant.CHAIN = original
+
+    def test_owner_is_resolved_through_the_factory_before_it_is_deployed(self):
+        original = merchant.CHAIN
+        merchant.CHAIN = SimpleNamespace(w3=self._w3(), invalidate=lambda: None)
+        lookup = {"factory": "0x" + "99" * 20, "tab": self.TAB, "derived": self.TAB, "deployed": False}
+        original_lookup = merchant.factory_lookup
+        merchant.factory_lookup = lambda w3, owner, factory_address=None: lookup
+        try:
+            out = merchant.inspect_tab("", owner=self.OWNER)
+            self.assertFalse(out["deployed"])
+            self.assertEqual(out["tab"], self.TAB)
+        finally:
+            merchant.factory_lookup = original_lookup
+            merchant.CHAIN = original
+
+
+class TabViewConcurrencyTest(unittest.TestCase):
+    """Eight viewers of one tab must cost one chain read, not eight."""
+
+    def test_concurrent_reads_share_a_single_build(self):
+        original_chain, original_snap = merchant.CHAIN, merchant.tab_snapshot
+        calls = []
+        address = "0x" + "77" * 20
+        merchant.CHAIN = SimpleNamespace(
+            w3=SimpleNamespace(eth=SimpleNamespace(chain_id=44005, get_code=lambda a: b"\x60")),
+            invalidate=lambda: None,
+        )
+
+        def slow_snapshot(w3, addr):
+            calls.append(addr)
+            time.sleep(0.3)
+            return {"address": addr, "owner": "0x" + "00" * 20, "sessions": [], "sessionCount": 0}
+        merchant.tab_snapshot = slow_snapshot
+        results, errors = [], []
+
+        def worker():
+            try:
+                results.append(merchant.inspect_tab(address))
+            except Exception as exc:  # pragma: no cover - a failure here is the assertion
+                errors.append(exc)
+        try:
+            merchant._TAB_VIEWS.pop(address.lower(), None)
+            threads = [threading.Thread(target=worker) for _ in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(10)
+            self.assertEqual(errors, [])
+            self.assertEqual(len(results), 8)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual({r["tab"] for r in results}, {address})
+        finally:
+            merchant.CHAIN, merchant.tab_snapshot = original_chain, original_snap
+            merchant._TAB_VIEWS.pop(address.lower(), None)
+
+
+class BroadcastRecordingTest(unittest.TestCase):
+    """A lost RPC response must not lose the transaction hash: it is known before the send."""
+
+    def _w3(self, send):
+        eth = SimpleNamespace(gas_price=1, chain_id=44005, send_raw_transaction=send,
+                              get_transaction_count=lambda *a, **k: 0)
+        return SimpleNamespace(eth=eth)
+
+    def _fn(self):
+        return SimpleNamespace(build_transaction=lambda tx: {
+            "chainId": 44005, "nonce": 0, "gas": 21_000, "gasPrice": 1, "value": 0,
+            "to": "0x" + "11" * 20,
+        })
+
+    def test_the_hash_is_recorded_even_when_the_send_raises(self):
+        seen = []
+
+        def send(raw):
+            raise ConnectionError("the node accepted nothing we can see")
+        with self.assertRaises(ConnectionError):
+            tab402.send(self._w3(send), Account.from_key("0x" + "22" * 32), self._fn(),
+                        on_broadcast=seen.append)
+        self.assertEqual(len(seen), 1)
+        self.assertRegex(seen[0], r"^0x[0-9a-f]{64}$")
+
+    def test_the_recorded_hash_is_the_signed_transaction_hash(self):
+        seen, sent = [], []
+
+        def send(raw):
+            sent.append(raw)
+            return SimpleNamespace(to_0x_hex=lambda: "0x" + "00" * 32)
+        eth = SimpleNamespace(gas_price=1, chain_id=44005, send_raw_transaction=send,
+                              get_transaction_count=lambda *a, **k: 0,
+                              wait_for_transaction_receipt=lambda h: {"status": 1})
+        tab402.send(SimpleNamespace(eth=eth), Account.from_key("0x" + "22" * 32), self._fn(),
+                    on_broadcast=seen.append)
+        self.assertEqual(seen[0], tab402.Web3.keccak(sent[0]).to_0x_hex())
+
+
+class RefreshGuardTest(unittest.TestCase):
+    """A stale snapshot must actually be rebuilt, and only one rebuild may run at a time."""
+
+    def test_a_stale_snapshot_is_rebuilt_in_the_background(self):
+        original_chain, original_build = merchant.CHAIN, merchant._build_state
+        original_lazy = merchant._REFRESHING
+        chain = SimpleNamespace(
+            _snapshot={"balance": 111}, _snapshot_at=time.time() - 60,
+            _snapshot_lock=threading.Lock(), invalidate=lambda: None,
+        )
+        built = []
+
+        def build():
+            built.append(1)
+            return {"balance": 222}
+
+        merchant.CHAIN, merchant._build_state, merchant._REFRESHING = chain, build, False
+        try:
+            merchant.refresh_state_async()
+            for _ in range(40):
+                if chain._snapshot.get("balance") == 222:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(built, [1])
+            self.assertEqual(chain._snapshot["balance"], 222)
+            self.assertGreater(chain._snapshot_at, time.time() - 5)
+        finally:
+            merchant.CHAIN, merchant._build_state, merchant._REFRESHING = original_chain, original_build, original_lazy
+
+    def test_only_one_background_rebuild_runs_at_a_time(self):
+        calls, started = [], threading.Event()
+
+        def slow_state():
+            calls.append(1)
+            started.set()
+            time.sleep(0.2)
+            return {"balance": 1}
+
+        original, original_lazy = merchant._build_state, merchant._REFRESHING
+        original_chain = merchant.CHAIN
+        merchant.CHAIN = SimpleNamespace(
+            _snapshot=None, _snapshot_at=0.0, _snapshot_lock=threading.Lock(), invalidate=lambda: None,
+        )
+        merchant._build_state = slow_state
+        merchant._REFRESHING = False
+        try:
+            for _ in range(5):
+                merchant.refresh_state_async()
+            self.assertTrue(started.wait(2))
+            time.sleep(0.05)
+            self.assertEqual(len(calls), 1)
+            time.sleep(0.4)
+            # once the running rebuild finishes, a new one is allowed again
+            merchant.refresh_state_async()
+            time.sleep(0.4)
+            self.assertEqual(len(calls), 2)
+        finally:
+            merchant._build_state, merchant._REFRESHING, merchant.CHAIN = original, original_lazy, original_chain
+
+
+class HeadRequestTest(unittest.TestCase):
+    """A HEAD probe must see the same status as GET: a 501 made the live site look offline."""
+
+    @classmethod
+    def setUpClass(cls):
+        merchant.CHAIN = SimpleNamespace(
+            w3=SimpleNamespace(eth=SimpleNamespace(chain_id=44005)), invalidate=lambda: None
+        )
+        cls.httpd = merchant.Server(("127.0.0.1", 0), merchant.Handler)
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def _head(self, path):
+        req = urllib.request.Request(self.base + path, method="HEAD")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, dict(resp.headers), resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, dict(exc.headers), exc.read()
+
+    def _get(self, path):
+        try:
+            with urllib.request.urlopen(self.base + path, timeout=10) as resp:
+                return resp.status, dict(resp.headers), resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, dict(exc.headers), exc.read()
+
+    def test_head_on_the_page_is_200_without_a_body(self):
+        status, headers, body = self._head("/")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"")
+        get_status, get_headers, get_body = self._get("/")
+        self.assertEqual(get_status, 200)
+        self.assertEqual(headers.get("content-length"), get_headers.get("content-length"))
+        self.assertGreater(len(get_body), 0)
+
+    def test_head_on_the_assets_and_health_check(self):
+        for path in ("/static/app.js", "/static/style.css", "/healthz"):
+            status, headers, body = self._head(path)
+            self.assertEqual(status, 200, path)
+            self.assertEqual(body, b"", path)
+            self.assertGreater(int(headers.get("content-length", "0")), 0, path)
+
+    def test_head_on_a_missing_path_is_404_like_get(self):
+        self.assertEqual(self._head("/nope")[0], 404)
+        self.assertEqual(self._get("/nope")[0], 404)
+
+    def test_head_on_a_paid_resource_never_settles(self):
+        order = merchant.QUOTES.issue(RESOURCE, PRICE, ttl=240)
+        payment = _payment("0x" + "00" * 65, order)
+        req = urllib.request.Request(self.base + RESOURCE, method="HEAD")
+        req.add_header("X-PAYMENT", payment)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                status, body = resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            status, body = exc.code, exc.read()
+        self.assertEqual(status, 405)
+        self.assertEqual(body, b"")
+
+    def test_head_does_not_run_a_purchase(self):
+        # /demo/buy spends demo funds on GET; a HEAD probe must not be able to trigger it
+        status, headers, body = self._head("/demo/buy")
+        self.assertEqual(status, 405)
+        self.assertEqual(headers.get("allow"), "GET")
+        self.assertEqual(body, b"")
+
+
+class TabEndpointTest(unittest.TestCase):
+    """Input validation for `/api/tab` happens before any RPC call."""
+
+    @classmethod
+    def setUpClass(cls):
+        merchant.CHAIN = SimpleNamespace(
+            w3=SimpleNamespace(eth=SimpleNamespace(chain_id=44005)), invalidate=lambda: None
+        )
+        cls.httpd = merchant.Server(("127.0.0.1", 0), merchant.Handler)
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def _get(self, query):
+        try:
+            with urllib.request.urlopen(self.base + "/api/tab" + query, timeout=10) as resp:
+                return resp.status, json.loads(resp.read() or b"{}")
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read() or b"{}")
+
+    def test_a_non_address_is_refused(self):
+        self.assertEqual(self._get("?address=hello")[0], 400)
+        self.assertEqual(self._get("?owner=0x1234")[0], 400)
+        self.assertEqual(self._get("")[0], 400)
+
+    def test_a_chain_that_cannot_answer_is_a_503_not_a_crash(self):
+        code, body = self._get("?address=" + "0x" + "ab" * 20)
+        self.assertEqual(code, 503)
+        self.assertIn("could not read", body["error"])
+
+    def test_an_empty_address_is_refused(self):
+        self.assertEqual(self._get("?address=" + "0x" + "ab" * 18)[0], 400)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -19,7 +19,7 @@
     } catch { return ""; }
   })();
 
-  let lastState = null, serverOffsetMs = 0, pollBusy = false, buySeq = 0;
+  let lastState = null, serverOffsetMs = 0, pollBusy = false, buySeq = 0, autoInspected = false;
   let sigSessions = "", sigResources = "", sigReceipts = "", prevStats = null;
   const prevSessions = new Map(), inFlightCards = new Map();
   const $ = (id) => document.getElementById(id);
@@ -447,6 +447,11 @@
       if (res.ok && res.data && typeof res.data === "object" && !Array.isArray(res.data)) {
         $("reconnect-badge").hidden = true; $("global-error").hidden = true;
         renderState(res.data);
+        // show the tree once, without a click: the first thing a visitor should see is real chain state
+        if (!autoInspected && res.data.tab && !walletState.account) {
+          autoInspected = true;
+          inspectTab(res.data.tab);
+        }
       } else {
         $("reconnect-badge").hidden = false; $("network-badge").classList.add("is-offline");
         if (!lastState) {
@@ -487,6 +492,372 @@
         if (d.txHash) fb.append(explorerNode(lastState ? lastState.explorer : "", "tx", String(d.txHash)));
       } else fb.textContent = extractError(res, "Action failed");
     } finally { btn.disabled = false; refreshState(); }
+  }
+
+  // ---- owner console: wallet + on-chain inspector ----------------------
+  // The page never holds a key. A wallet signs the three owner actions; everything else here is
+  // a `view` call the server makes against chain 44005 on behalf of whoever is looking.
+  const AEVUM = {
+    chainId: "0xabe5", // 44005
+    name: "QDay Aevum Testnet",
+    rpc: "https://rpc-test.qday.info",
+    explorer: "https://explorer-test.qday.info",
+    symbol: "QDAY",
+  };
+  // Function selectors, computed once from the signatures (keccak256 of the signature, first 4 bytes).
+  const SELECTOR = {
+    createTab: "0x18778e5f", // createTab()
+    revokeSession: "0xf079c5b3", // revokeSession(uint16)
+    withdraw: "0x2e1a7d4d", // withdraw(uint256)
+  };
+  const walletState = { account: "", chainId: "", snapshot: null };
+
+  const padAddress = (v) => (/^0x[0-9a-fA-F]{40}$/.test(String(v || "")) ? String(v).toLowerCase() : null);
+  const word = (n) => {
+    let v = BigInt(n);
+    if (v < 0n) v = (1n << 256n) + v;
+    return v.toString(16).padStart(64, "0");
+  };
+
+  function walletProvider() {
+    const eth = typeof window !== "undefined" ? window.ethereum : null;
+    return eth && typeof eth.request === "function" ? eth : null;
+  }
+
+  function walletSetStatus(text, kind) {
+    const box = $("wallet-status");
+    if (!box) return;
+    box.hidden = !text;
+    box.className = "wallet-status" + (kind ? " is-" + kind : "");
+    box.textContent = text || "";
+  }
+
+  function walletSetBusy(busy) {
+    for (const id of ["wallet-connect", "wallet-switch", "wallet-create-tab", "wallet-inspect-mine", "inspect-demo"]) {
+      const b = $(id);
+      if (b && !b.dataset.keepEnabled) b.disabled = busy;
+    }
+  }
+
+  function walletError(err) {
+    const code = err && (err.code || (err.data && err.data.code));
+    if (code === 4001) return "Request rejected in the wallet — nothing was sent.";
+    if (code === 4100) return "The wallet is locked: unlock it, then connect again.";
+    if (code === 4902) return "This network is not in the wallet yet.";
+    const msg = err && (err.message || (err.data && err.data.message));
+    return msg ? String(msg).slice(0, 200) : "The wallet did not answer.";
+  }
+
+  const onRightChain = () => String(walletState.chainId || "").toLowerCase() === AEVUM.chainId;
+
+  function renderWallet() {
+    const connected = Boolean(walletState.account);
+    $("wallet-connected").hidden = !connected;
+    $("wallet-connect").textContent = connected ? "Reconnect wallet" : "Connect wallet";
+    if (!connected) { $("wallet-tab").hidden = true; return; }
+    $("wallet-account").textContent = walletState.account;
+    const net = $("wallet-network");
+    net.className = "wallet-network" + (onRightChain() ? "" : " is-bad");
+    net.textContent = (walletState.chainId ? "chain " + parseInt(walletState.chainId, 16) : "unknown") + (onRightChain() ? " · QDay Aevum" : " · switch to 44005 to sign");
+    $("wallet-switch").hidden = onRightChain();
+  }
+
+  async function walletChain() {
+    const p = walletProvider();
+    if (!p) return null;
+    try {
+      walletState.chainId = String(await p.request({ method: "eth_chainId" }) || "");
+    } catch { /* a wallet that cannot report its chain is treated as unknown */ }
+    return walletState.chainId;
+  }
+
+  async function walletLoadTab() {
+    const p = walletProvider();
+    if (!p || !walletState.account) return;
+    const box = $("wallet-tab");
+    box.hidden = false;
+    $("wallet-tab-address").textContent = "reading the factory…";
+    $("wallet-tab-state").className = "badge";
+    $("wallet-tab-state").textContent = "—";
+    const res = await fetchJson("/api/tab?owner=" + encodeURIComponent(walletState.account));
+    const d = res.data && typeof res.data === "object" ? res.data : null;
+    if (!res.ok || !d) {
+      $("wallet-tab-address").textContent = "—";
+      $("wallet-tab-state").textContent = "unavailable";
+      $("wallet-tab-state").className = "badge badge-warn";
+      walletSetStatus(extractError(res, "Could not resolve this wallet's tab."), "bad");
+      return;
+    }
+    if (!d.tab) {
+      $("wallet-tab-address").textContent = "—";
+      $("wallet-tab-state").textContent = "no factory configured";
+      $("wallet-tab-state").className = "badge badge-warn";
+      return;
+    }
+    $("wallet-tab-address").textContent = d.tab;
+    const deployed = Boolean(d.deployed);
+    $("wallet-tab-state").textContent = deployed ? "deployed" : "not created yet";
+    $("wallet-tab-state").className = "badge " + (deployed ? "badge-ok" : "badge-warn");
+    $("wallet-create-tab").hidden = deployed;
+    $("wallet-inspect-mine").dataset.address = d.tab;
+    $("wallet-inspect-mine").disabled = !deployed;
+    if (deployed) inspectTab(d.tab);
+  }
+
+  async function walletConnect() {
+    const p = walletProvider();
+    if (!p) {
+      walletSetStatus("No wallet found in this browser. Install MetaMask (or a compatible wallet) to sign owner actions — the inspector below still reads any tab without one.", "bad");
+      return;
+    }
+    walletSetBusy(true);
+    walletSetStatus("Waiting for the wallet…");
+    try {
+      const accounts = await p.request({ method: "eth_requestAccounts" });
+      const list = Array.isArray(accounts) ? accounts : [];
+      if (!list.length) throw new Error("The wallet returned no account.");
+      walletState.account = list[0];
+      await walletChain();
+      renderWallet();
+      walletSetStatus(onRightChain() ? "Connected. Your tab is derived from this address by the factory." : "Connected, but on another network. Switch to QDay Aevum before signing.", onRightChain() ? "ok" : null);
+      await walletLoadTab();
+    } catch (err) {
+      walletSetStatus(walletError(err), "bad");
+    } finally { walletSetBusy(false); }
+  }
+
+  async function walletSwitchChain() {
+    const p = walletProvider();
+    if (!p) return;
+    const params = [{ chainId: AEVUM.chainId, chainName: AEVUM.name, nativeCurrency: { name: "QDAY", symbol: AEVUM.symbol, decimals: 18 }, rpcUrls: [AEVUM.rpc], blockExplorerUrls: [AEVUM.explorer] }];
+    walletSetBusy(true);
+    try {
+      try {
+        await p.request({ method: "wallet_switchEthereumChain", params: [{ chainId: AEVUM.chainId }] });
+      } catch (err) {
+        const code = err && (err.code || (err.data && err.data.code));
+        if (code !== 4902 && code !== -32603) throw err; // 4902: the chain is unknown to the wallet
+        await p.request({ method: "wallet_addEthereumChain", params });
+      }
+      await walletChain();
+      renderWallet();
+      walletSetStatus(onRightChain() ? "On QDay Aevum. Owner actions are ready." : "The wallet still reports another network.", onRightChain() ? "ok" : "bad");
+    } catch (err) {
+      walletSetStatus(walletError(err), "bad");
+    } finally { walletSetBusy(false); }
+  }
+
+  async function walletSend(to, data, label) {
+    const p = walletProvider();
+    if (!p || !walletState.account) { walletSetStatus("Connect a wallet first.", "bad"); return null; }
+    if (!onRightChain()) { walletSetStatus("Switch the wallet to QDay Aevum (chain 44005) first.", "bad"); return null; }
+    walletSetBusy(true);
+    walletSetStatus(label + " — confirm in the wallet…");
+    try {
+      const tx = await p.request({ method: "eth_sendTransaction", params: [{ from: walletState.account, to, data, value: "0x0" }] });
+      const explorer = lastState && lastState.explorer ? lastState.explorer : AEVUM.explorer;
+      walletSetStatus(label + ": sent " + tx + " — waiting for it to mine.", "ok");
+      const link = explorerNode(explorer, "tx", tx, "transaction " + shortHex(tx));
+      const box = $("wallet-status");
+      box.replaceChildren(el("span", { text: label + ": sent " }), link, el("span", { text: " — waiting for it to mine." }));
+      // a mined tx is what changes the tree: wait for the block number to move past the snapshot
+      const before = walletState.snapshot ? num(walletState.snapshot.asOfBlock) : 0;
+      for (let i = 0; i < 16; i++) {
+        await new Promise((r) => setTimeout(r, 2500));
+        await walletLoadTab().catch(() => {});
+        if (before && walletState.snapshot && num(walletState.snapshot.asOfBlock) > before) break;
+      }
+      return tx;
+    } catch (err) {
+      walletSetStatus(walletError(err), "bad");
+      return null;
+    } finally { walletSetBusy(false); }
+  }
+
+  async function walletCreateTab() {
+    const d = walletState.snapshot || { factory: lastState && lastState.factory };
+    const factory = (d && d.factory) || (lastState && lastState.factory) || "";
+    if (!padAddress(factory)) { walletSetStatus("No SpendTabFactory is configured for this site.", "bad"); return; }
+    await walletSend(factory, SELECTOR.createTab, "Create my tab");
+  }
+
+  async function walletRevoke(sessionId) {
+    const snap = walletState.snapshot;
+    if (!snap) return;
+    await walletSend(snap.address, SELECTOR.revokeSession + word(sessionId), "Revoke session #" + sessionId);
+  }
+
+  async function walletWithdraw() {
+    const snap = walletState.snapshot;
+    if (!snap) return;
+    if (num(snap.balance) <= 0) { walletSetStatus("This tab has nothing to withdraw.", "bad"); return; }
+    await walletSend(snap.address, SELECTOR.withdraw + word(snap.balance), "Withdraw " + formatUsd(num(snap.balance)));
+  }
+
+  function inspectError(text) {
+    const box = $("inspect-error");
+    box.hidden = !text;
+    box.textContent = text || "";
+  }
+
+  async function inspectTab(address) {
+    const addr = String(address || "").trim();
+    if (!/^0x[0-9a-fA-F]{40}$/.test(addr)) { inspectError("A tab address is 0x followed by 40 hex characters."); return; }
+    inspectError("");
+    $("inspect-address").value = addr;
+    const result = $("inspect-result");
+    result.hidden = false;
+    $("inspect-summary").replaceChildren(el("p", { className: "muted", text: "Reading the tab from chain 44005…" }));
+    $("inspect-tree").replaceChildren();
+    walletSetBusy(true);
+    try {
+      const res = await fetchJson("/api/tab?address=" + encodeURIComponent(addr), { timeoutMs: 20000 });
+      const d = res.data && typeof res.data === "object" ? res.data : null;
+      if (!res.ok || !d || !d.address) {
+        $("inspect-summary").replaceChildren(el("p", { className: "muted", text: "—" }));
+        inspectError(extractError(res, "Could not read that tab."));
+        return;
+      }
+      walletState.snapshot = d;
+      renderInspect(d);
+    } finally { walletSetBusy(false); }
+  }
+
+  function renderInspect(snap) {
+    const explorer = snap.explorer || (lastState && lastState.explorer) || "";
+    const isMine = walletState.account && padAddress(walletState.account) === padAddress(snap.owner);
+    const byId = new Map((snap.sessions || []).map((s) => [num(s.id), s]));
+    const summary = $("inspect-summary");
+    const cell = (label, value, mono) => el("div", { className: "inspect-cell" }, el("span", { text: label }),
+      (value && typeof value === "object" && value.nodeType) ? value
+        : (mono || typeof value === "string" ? el("code", { className: mono ? "mono" : "", text: String(value) }) : el("strong", { text: String(value) })));
+    summary.replaceChildren(...[
+      cell("Owner", explorer ? explorerNode(explorer, "address", snap.owner) : snap.owner, true),
+      cell("Tab balance", formatUsd(num(snap.balance)), false),
+      cell("Facilitator fee", (num(snap.feeBps) / 100).toFixed(2) + "%" + (snap.facilitator && num(snap.feeBps) > 0 ? " → " + shortHex(snap.facilitator) : ""), false),
+      cell("Payee registry", snap.registryEnforced ? shortHex(snap.payeeRegistry) : "none (any payee)", true),
+      cell("Sessions", String(num(snap.sessionCount)) + (snap.truncated ? " (showing the newest " + (snap.sessions || []).length + ")" : ""), false),
+      cell("Read at block", String(snap.asOfBlock || "—"), false),
+      isMine ? cell("Owner actions", "This tab is yours — revoke or withdraw below with your wallet.", false) : null,
+    ].filter(Boolean));
+
+    const tree = $("inspect-tree");
+    const withdrawControl = () => {
+      if (!isMine) return null;
+      const withdraw = el("button", { type: "button", className: "btn btn-secondary", text: "Withdraw " + formatUsd(num(snap.balance)) + " to my wallet" });
+      withdraw.addEventListener("click", walletWithdraw);
+      return el("div", { className: "owner-actions" }, withdraw);
+    };
+    if (!snap.sessions || !snap.sessions.length) {
+      // a funded tab with no sessions still has an owner with money to take back
+      tree.replaceChildren(...[el("p", { className: "muted", text: "This tab has no sessions yet. An owner opens one with a per-charge cap, a window cap and a lifetime cap." }), withdrawControl()].filter(Boolean));
+      return;
+    }
+    const children = new Map();
+    for (const s of snap.sessions) {
+      const key = num(s.parent);
+      if (!children.has(key)) children.set(key, []);
+      children.get(key).push(s);
+    }
+    const seen = new Set();
+    const nodeFor = (s) => {
+      if (!s || seen.has(num(s.id))) return null;
+      seen.add(num(s.id));
+      const st = s.status || {};
+      const live = typeof st.live === "boolean" ? st.live : Boolean(s.active);
+      const remWin = num(s.remaining && s.remaining.window != null ? s.remaining.window : Math.max(0, num(s.windowCap) - num(s.windowSpent)));
+      const remTotal = num(s.remaining && s.remaining.total != null ? s.remaining.total : Math.max(0, num(s.totalCap) - num(s.totalSpent)));
+      const winCap = num(s.windowCap), totalCap = num(s.totalCap), ratio = winCap > 0 ? Math.max(0, Math.min(1, remWin / winCap)) : (totalCap > 0 ? Math.min(1, remTotal / totalCap) : 0);
+      const badges = el("div", { className: "session-badges" },
+        el("span", { className: "badge " + (live ? "badge-ok" : "badge-err"), text: live ? "Live" : (num(st.code) === 1 ? "Revoked" : (num(st.code) === 2 ? "Expired" : "Blocked")) }),
+        num(s.depth) > 1 ? el("span", { className: "badge badge-accent", text: "Depth " + num(s.depth) }) : null,
+        s.allowDelegate ? el("span", { className: "badge badge-muted", text: "Can delegate" }) : null
+      );
+      const label = s.labelText || (num(s.depth) === 1 ? "Root session" : "Sub-session");
+      const bar = el("div", { className: "tree-bar" + (ratio < 0.2 ? " is-low" : "") }, el("i", null));
+      bar.firstChild.style.width = (ratio * 100).toFixed(1) + "%";
+      const allow = s.hasAllowlist == null ? "allowlist unknown" : (s.hasAllowlist ? "allowlist · " + num(s.allowlistCount) + " payee" + (num(s.allowlistCount) === 1 ? "" : "s") : "any registered payee");
+      const node = el("div", { className: "tree-node " + (live ? "is-live" : "is-dead") },
+        el("div", { className: "tree-head" }, el("span", { className: "tree-id", text: "#" + num(s.id) }), el("span", { className: "tree-label", text: label }), badges),
+        el("div", { className: "tree-meta" }, "key ", explorerNode(explorer, "address", s.key), " · " + allow + (num(s.parent) > 0 ? " · parent #" + num(s.parent) : " · root")),
+        el("div", { className: "tree-budgets" },
+          el("div", { className: "tree-budget" }, el("span", { text: "Per charge" }), el("strong", { text: formatUsd(num(s.perChargeCap)) })),
+          el("div", { className: "tree-budget" }, el("span", { text: "This window" }), el("strong", { text: formatUsd(remWin) + " of " + formatUsd(winCap) }), bar, el("span", { text: "epoch " + (num(s.epochLength) ? num(s.epochLength) / 3600 + "h" : "—") })),
+          el("div", { className: "tree-budget" }, el("span", { text: "Lifetime" }), el("strong", { text: formatUsd(remTotal) + " of " + formatUsd(totalCap) })),
+          el("div", { className: "tree-budget" }, el("span", { text: "Expires" }), el("strong", { text: formatExpiry(s.expiresAt, Date.now() + serverOffsetMs), attrs: { "data-expires-at": String(s.expiresAt || "") } }))
+        )
+      );
+      if (isMine && live) {
+        const revoke = el("button", { type: "button", className: "btn btn-danger", text: "Revoke #" + num(s.id), attrs: { "data-revoke": String(num(s.id)) } });
+        revoke.addEventListener("click", () => walletRevoke(num(s.id)));
+        node.append(el("div", { className: "owner-actions" }, revoke));
+      }
+      const kids = (children.get(num(s.id)) || []).filter((c) => !seen.has(num(c.id)));
+      const ul = el("ul", { className: "tree-list" });
+      for (const c of kids) { const n = nodeFor(c); if (n) ul.append(n); }
+      const item = el("li", { className: "tree-item" }, node);
+      if (ul.childElementCount) item.append(ul);
+      return item;
+    };
+    const roots = (children.get(0) || []).filter((s) => byId.has(num(s.id)));
+    const list = el("ul", { className: "tree-list" });
+    for (const r of roots) { const n = nodeFor(r); if (n) list.append(n); }
+    // a session whose parent fell outside the window still has to be visible, not silently dropped
+    const orphans = (snap.sessions || []).filter((s) => num(s.parent) > 0 && !byId.has(num(s.parent)));
+    if (orphans.length) {
+      const note = el("div", { className: "muted tree-legend", text: "Parent outside the read window — showing " + orphans.length + " detached session" + (orphans.length > 1 ? "s" : "") + "." });
+      const extra = el("ul", { className: "tree-list" });
+      for (const o of orphans) { const n = nodeFor(o); if (n) extra.append(n); }
+      list.append(el("li", { className: "tree-item" }, note, extra));
+    }
+    const leftover = (snap.sessions || []).filter((s) => !seen.has(num(s.id)));
+    for (const s of leftover) { const n = nodeFor(s); if (n) list.append(n); }
+    tree.replaceChildren(list);
+    const withdraw = withdrawControl();
+    if (withdraw) tree.append(withdraw);
+  }
+
+  function initWallet() {
+    $("wallet-connect").addEventListener("click", walletConnect);
+    $("wallet-switch").addEventListener("click", walletSwitchChain);
+    $("wallet-create-tab").addEventListener("click", walletCreateTab);
+    $("wallet-inspect-mine").addEventListener("click", (ev) => {
+      const addr = ev.currentTarget.dataset.address;
+      if (addr) inspectTab(addr);
+    });
+    $("inspect-form").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      inspectTab($("inspect-address").value);
+    });
+    $("inspect-demo").addEventListener("click", () => {
+      const tab = lastState && lastState.tab;
+      if (tab) inspectTab(tab);
+      else inspectError("The demo tab address is not loaded yet.");
+    });
+    const p = walletProvider();
+    if (p) {
+      // a wallet that is already authorised reports its account without a prompt
+      Promise.resolve(p.request({ method: "eth_accounts" })).then(async (accounts) => {
+        const list = Array.isArray(accounts) ? accounts : [];
+        if (!list.length) return;
+        walletState.account = list[0];
+        await walletChain();
+        renderWallet();
+        await walletLoadTab();
+      }).catch(() => {});
+      if (typeof p.on === "function") {
+        p.on("accountsChanged", (accounts) => {
+          const list = Array.isArray(accounts) ? accounts : [];
+          walletState.account = list[0] || "";
+          walletState.snapshot = null;
+          renderWallet();
+          if (walletState.account) walletLoadTab(); else walletSetStatus("Wallet disconnected.", null);
+        });
+        p.on("chainChanged", (id) => { walletState.chainId = String(id || ""); renderWallet(); });
+      }
+    } else {
+      walletSetStatus("No injected wallet in this browser. The inspector below needs none — it reads the chain server-side.", null);
+    }
   }
 
   function init() {
@@ -581,6 +952,7 @@
       }
       handleOwnerPost($("btn-withdraw"), "/demo/withdraw", { amount: available }, "Withdrawing " + formatUsd(available) + "…");
     });
+    initWallet();
     refreshState();
     setInterval(refreshState, POLL_MS);
     setInterval(() => { if (lastState) updateCountdowns(); }, 1000);
