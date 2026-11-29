@@ -48,7 +48,8 @@ class FakeMerchant:
         self.attempts: list[dict] = []
         self.paid: list[dict] = []
         self.refetches: list[str] = []
-        # "ok": the data comes back; "incomplete": the charge settled but the data read failed
+        # "ok": the data comes back; "incomplete": the charge settled but the data read failed;
+        # "empty-reason": the same, with a merchant that sends no reason at all
         self.delivery = "ok"
         # a merchant that could not record the order has spent nothing (503, charged: false)
         self.store_error = False
@@ -67,11 +68,11 @@ class FakeMerchant:
             "settledAt": int(time.time()),
             "explorer": tab402.explorer_tx("0x" + "ab" * 32),
         }
-        if self.delivery == "incomplete":
+        if self.delivery in ("incomplete", "empty-reason"):
             body = {
                 "resource": path,
                 "data": None,
-                "dataUnavailable": "rpc timeout",
+                "dataUnavailable": "rpc timeout" if self.delivery == "incomplete" else "",
                 "retry": "the charge is settled and will not be taken again: GET this resource "
                          "with X-PAYMENT-REFETCH for the same orderId to fetch the data",
                 "receipt": receipt,
@@ -240,6 +241,14 @@ class IncompleteDeliveryTest(SDKTest):
         with self.assertRaises(DeliveryIncomplete):
             client.recover(ctx.exception.resource, ctx.exception.order_id)
         self.assertEqual(len(self.merchant.paid), 1)
+
+    def test_an_empty_reason_is_still_an_incomplete_delivery(self):
+        """An empty marker must not read as "the data is fine"."""
+        self.merchant.delivery = "empty-reason"
+        client = _client(network=self.base)
+        with self.assertRaises(DeliveryIncomplete) as ctx:
+            client.pay("/api/v1/market-signal")
+        self.assertIsNotNone(ctx.exception.receipt)
 
     def test_a_merchant_that_recorded_nothing_is_a_plain_retry(self):
         """503 with `charged: false` must not send the agent hunting a payment that never happened."""

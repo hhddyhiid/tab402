@@ -285,7 +285,12 @@ class Quotes:
         forgotten by a restart, so the caller has to decide what the failure means: before any
         money moved that is a refusal (`claim`), after it is a warning (`_save_after_payment`).
         """
-        payload = {k: v for k, v in self._quotes.items() if v.get("used") or v.get("result") or v.get("tx")}
+        # `durable` is a property of this process's memory, not of the file: the copy on disk is by
+        # definition the one that survived, so writing the flag would only record a stale fault.
+        payload = {
+            k: {kk: vv for kk, vv in v.items() if kk != "durable"}
+            for k, v in self._quotes.items() if v.get("used") or v.get("result") or v.get("tx")
+        }
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self._path.with_suffix(".tmp")
@@ -309,13 +314,16 @@ class Quotes:
         """
         try:
             self._save()
-            if order_id in self._quotes:
-                self._quotes[order_id]["durable"] = True
         except StoreError as exc:
             if order_id in self._quotes:
                 self._quotes[order_id]["durable"] = False
             _warn("could not persist the %s of order %s (%s); serving it from memory and falling "
                   "back to the chain for recovery", what, order_id[:12], exc)
+            return
+        # that write covered every entry it serializes, so none of them is memory-only any more
+        for key, entry in self._quotes.items():
+            if entry.get("used") or entry.get("result") or entry.get("tx"):
+                entry["durable"] = True
 
     def issue(self, resource: str, price: int, ttl: int) -> str:
         now = int(time.time())
@@ -370,6 +378,7 @@ class Quotes:
                 return False, "quote expired, ask for a fresh 402"
             expires_at = q["expiresAt"]
             had_session = "sessionId" in q
+            prev_session = q.get("sessionId")
             q["used"] = True
             if session_id is not None:
                 q["sessionId"] = int(session_id)  # who is paying: the only key that may read the body
@@ -383,11 +392,12 @@ class Quotes:
                 # a restart cannot see would make the buyer's retry look like a brand new payment.
                 q["used"] = False
                 q["expiresAt"] = expires_at
-                if not had_session:
+                if had_session:
+                    q["sessionId"] = prev_session
+                else:
                     q.pop("sessionId", None)
                 raise
             return True, ""
-
     def note_tx(self, order_id: str, tx_hash: str) -> None:
         """Remember the hash of a transaction that is being broadcast right now.
 
@@ -451,6 +461,27 @@ class Quotes:
             q.pop("tx", None)
             q["expiresAt"] = max(q["expiresAt"], int(time.time()) + RECONCILE_TTL)
             self._save_after_payment(order_id, "settlement")
+
+    def adopt(self, order_id: str, receipt: dict, resource: str, price: int, session_id: int) -> None:
+        """Write down a sale the chain proves but this store had no record of.
+
+        Called only from `_rebuild_from_chain` after `receiptOf` showed this merchant was paid.
+        The entry matters: it binds the order to the resource it was redeemed for, so one payment
+        cannot then be used to read a second resource, and a later retry answers from the cache.
+        """
+        with self._lock:
+            if order_id in self._quotes:
+                return
+            self._quotes[order_id] = {
+                "resource": resource,
+                "price": int(price),
+                "used": True,
+                "sessionId": int(session_id),
+                "expiresAt": int(time.time()) + RECONCILE_TTL,
+                "settled": receipt,
+                "adopted": True,  # the resource came from this recovery, not from a quote
+            }
+            self._save_after_payment(order_id, "recovered settlement")
 
     def health(self) -> dict:
         """What `/healthz` says about the store: are money records actually reaching the disk?"""
@@ -1866,7 +1897,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data = dataset(path, session_id)
         except Exception as exc:
-            data, unavailable = None, _short(exc)
+            # never an empty marker: an empty string reads as "fine" to the client below
+            data = None
+            unavailable = _short(exc) or exc.__class__.__name__ or "the data source failed"
             _warn("paid order %s settled but its data read failed (%s); handing back the receipt",
                   order_hex[:12], unavailable)
         body = {
@@ -1924,13 +1957,22 @@ class Handler(BaseHTTPRequestHandler):
             return None
         if amount <= 0:
             return None  # no stored receipt: nothing was settled under this order
-        # the receipt must be this merchant's sale at the quoted price: anyone can call charge()
-        # with an order id the merchant issued, so a one-wei receipt to another payee proves nothing
-        floor = int(RESOURCES[path]["price"])
-        if entry is not None and entry.get("price"):
-            floor = max(floor, int(entry["price"]))
-        if str(r[0]).lower() != MERCHANT_ADDRESS.lower() or amount < floor:
-            return None
+        if str(r[0]).lower() != MERCHANT_ADDRESS.lower():
+            return None  # not our sale: anyone can call charge() with an order id we issued
+        catalogue = int(RESOURCES[path]["price"])
+        if entry is None:
+            # The memo that binds a charge to one resource lives in the `Charged` log, not in
+            # `receiptOf`, so a store that lost the entry cannot prove which resource this sale was
+            # for. Accept only an exact catalogue payment, and record the order below so the same
+            # receipt cannot then be redeemed for a second resource.
+            if amount != catalogue:
+                return None
+        else:
+            floor = catalogue
+            if entry.get("price"):
+                floor = max(floor, int(entry["price"]))
+            if amount < floor:
+                return None
         receipt = {
             "scheme": "tab402-exact",
             "network": NETWORK,
@@ -1943,6 +1985,7 @@ class Handler(BaseHTTPRequestHandler):
             "settledAt": int(r[4]),
             "recovered": "rebuilt from receiptOf after a lost response",
         }
+        QUOTES.adopt(order_hex, receipt, path, amount, session_id)
         # `_deliver_paid` writes the response, so the caller must not fall through to a 402
         return self._deliver_paid(order_hex, path, receipt, None, "", session_id)
 

@@ -383,8 +383,11 @@ class Tab402Client:
         """
         body = payment.body if isinstance(payment.body, dict) else {}
         unavailable = body.get("dataUnavailable")
-        if unavailable and body.get("data") is None:
-            raise DeliveryIncomplete(str(unavailable), order_id, url, payment.receipt)
+        # presence, not truthiness: a merchant whose data source failed may send an empty reason,
+        # and treating that as success would hand the agent `None` for money it already spent
+        if "dataUnavailable" in body and body.get("data") is None:
+            raise DeliveryIncomplete(str(unavailable or "no data in the answer"), order_id, url,
+                                     payment.receipt)
         return payment
 
     def _expected_chain(self) -> int:

@@ -247,6 +247,37 @@ class QuotesTest(unittest.TestCase):
             self.assertEqual(q.check(order, RESOURCE, PRICE)[1], "order id already settled")
             self.assertEqual(q.entry(order)["settled"]["txHash"], "0x" + "12" * 32)
 
+    def test_a_failed_claim_keeps_the_previous_session(self):
+        """Rolling a reservation back means *exactly* as it was, session binding included."""
+        with tempfile.TemporaryDirectory() as d:
+            q = merchant.Quotes(Path(d) / "quotes.json")
+            order = q.issue(RESOURCE, PRICE, ttl=240)
+            self.assertTrue(q.claim(order, RESOURCE, PRICE, session_id=SESSION_ID)[0])
+            q.release(order)  # released, but the session that paid is still remembered
+            q._path = self._blocked_path(d)
+            with self.assertRaises(merchant.StoreError):
+                q.claim(order, RESOURCE, PRICE, session_id=SESSION_ID + 1)
+            self.assertEqual(q.entry(order)["sessionId"], SESSION_ID)
+
+    def test_the_durable_flag_is_memory_only_and_clears_on_a_later_save(self):
+        """A write fault is this process's state: the file must never record it, and a later
+        successful write makes every entry it covers durable again."""
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "quotes.json"
+            q = merchant.Quotes(path)
+            order = q.issue(RESOURCE, PRICE, ttl=240)
+            self.assertTrue(q.claim(order, RESOURCE, PRICE, session_id=SESSION_ID)[0])
+            q._path = self._blocked_path(d)
+            q.remember_settlement(order, {"txHash": "0x" + "12" * 32}, "0xsig", session_id=SESSION_ID)
+            self.assertIs(q.entry(order)["durable"], False)
+            self.assertEqual(q.health()["notDurable"], 1)
+            self.assertNotIn("durable", json.loads(path.read_text())[order])
+            q._path = path
+            q.note_tx(order, "0x" + "34" * 32)
+            self.assertTrue(q.health()["ok"])
+            self.assertEqual(q.health()["notDurable"], 0)
+            self.assertIs(q.entry(order)["durable"], True)
+
     def test_a_corrupt_store_is_kept_aside(self):
         """A damaged file may hold the only record of a settled charge: never overwrite it."""
         with tempfile.TemporaryDirectory() as d:
@@ -482,6 +513,44 @@ class PaidDeliveryTest(unittest.TestCase):
             finally:
                 merchant.CHAIN = original
             self.assertFalse(hasattr(h, "sent"))
+
+    def test_a_receipt_without_a_quote_is_only_accepted_at_the_exact_price(self):
+        """The memo binding the charge to this resource is not in `receiptOf`, so an over- or
+        under-paid receipt cannot show it was bought here."""
+        merchant.QUOTES._quotes.clear()
+        for amount in (PRICE - 1, PRICE + 1):
+            original = merchant.CHAIN
+            merchant.CHAIN = self._chain_with_receipt((PAYEE, SESSION_ADDRESS, amount, 0, 1_795_944_000))
+            try:
+                h = self._handler()
+                self.assertIsNone(h._rebuild_from_chain(RESOURCE, self.order, SESSION_ID))
+            finally:
+                merchant.CHAIN = original
+
+    def test_an_adopted_sale_cannot_then_be_redeemed_for_another_resource(self):
+        """A recovery records the resource it was for, so one payment reads one thing."""
+        merchant.QUOTES._quotes.clear()
+        original = merchant.CHAIN
+        merchant.CHAIN = self._chain_with_receipt((PAYEE, SESSION_ADDRESS, PRICE, 0, 1_795_944_000))
+        try:
+            self.assertTrue(self._handler()._rebuild_from_chain(RESOURCE, self.order, SESSION_ID))
+            self.assertEqual(merchant.QUOTES.entry(self.order)["resource"], RESOURCE)
+            other = self._handler()
+            self.assertIsNone(other._rebuild_from_chain("/api/v1/sentiment", self.order, SESSION_ID))
+        finally:
+            merchant.CHAIN = original
+        self.assertFalse(hasattr(other, "sent"))
+
+    def test_a_data_read_failure_with_no_message_is_still_a_failure(self):
+        """An empty reason must not read as "the data is fine" to the client."""
+        def silent_failure(*_args, **_kwargs):
+            raise Exception()
+
+        merchant.dataset = silent_failure
+        h = self._handler()
+        self._deliver(h)
+        self.assertIsNone(h.sent[1]["data"])
+        self.assertTrue(h.sent[1]["dataUnavailable"])
 
 
 class ReceiptSplitTest(unittest.TestCase):
