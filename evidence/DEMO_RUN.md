@@ -11,10 +11,10 @@
 
 | agent | resource | result | amount | reason / tx |
 |---|---|---|---|---|
-| A | `/api/v1/market-signal` | settled | 0.25 | 0xbcf096c38f0ccfadf960b6779a62e758746d4ddd7dc3e02c0c27c45c46c21e04 |
-| A | `/api/v1/sentiment` | settled | 0.2 | 0x0784132992f923e817fa72537c8bef7080b7897a0471f1a49fe9e0f4a3e40a6c |
-| A | `/api/v1/forecast` | settled | 0.35 | 0xd494aa8cb348a08e38932defb5b7a4556326dc88c2e468e9fd5123c82b65120e |
-| B | `/api/v1/sentiment` | settled | 0.2 | 0x813383d019a05a479f85c106b8cc92081c75290e410449236490dc6f52ebb9eb |
+| A | `/api/v1/market-signal` | settled | 0.25 | 0xf58178cd19a4b9036767da4d518d8daf80a39a053bd3cbb39a12a0f381887fd7 |
+| A | `/api/v1/sentiment` | settled | 0.2 | 0xf455f2fd0f101d6ee73c92697ec0dd52064b11ba5bf7b27ba0a11f8efacc19ac |
+| A | `/api/v1/forecast` | settled | 0.35 | 0x1e6779c912bd52243cbe2ebe66eb31404e372c1190172df207a59b1b9ac528f8 |
+| B | `/api/v1/sentiment` | settled | 0.2 | 0xf0815512f6f09571d67d37614f12c66ecc1eeb8249eb0ad75c6fda914cd4502d |
 | B | `/api/v1/market-signal` | refused | - | amount above the per-charge cap |
 | A | `/api/v1/market-signal` | refused | - | first 200 / replay 402 |
 | A | `/api/v1/forecast` | refused | - | window budget exhausted |
@@ -27,11 +27,11 @@
 
 ## Charges recorded on chain
 
-- session 1: 0.25 tUSD8 -> `0x90F79bf6EB2c4f870365E785982E1f101E93b906` order `0x93f7bacb9b8ebbb8…` tx `0xbcf096c38f0ccfadf960b6779a62e758746d4ddd7dc3e02c0c27c45c46c21e04`
-- session 1: 0.2 tUSD8 -> `0x90F79bf6EB2c4f870365E785982E1f101E93b906` order `0x69d3133cd3661dfd…` tx `0x0784132992f923e817fa72537c8bef7080b7897a0471f1a49fe9e0f4a3e40a6c`
-- session 1: 0.35 tUSD8 -> `0x90F79bf6EB2c4f870365E785982E1f101E93b906` order `0x7d70a17b80160a9c…` tx `0xd494aa8cb348a08e38932defb5b7a4556326dc88c2e468e9fd5123c82b65120e`
-- session 2: 0.2 tUSD8 -> `0x90F79bf6EB2c4f870365E785982E1f101E93b906` order `0x96f7ad655c55e87c…` tx `0x813383d019a05a479f85c106b8cc92081c75290e410449236490dc6f52ebb9eb`
-- session 1: 0.25 tUSD8 -> `0x90F79bf6EB2c4f870365E785982E1f101E93b906` order `0x24292b34dba697da…` tx `0x0ba42a15f8389b23244e082fc680bc8183346912277dd9ac71cc47ac3e244fad`
+- session 1: 0.25 tUSD8 -> `0x90F79bf6EB2c4f870365E785982E1f101E93b906` order `0xe78ad8d428a09bff…` tx `0xf58178cd19a4b9036767da4d518d8daf80a39a053bd3cbb39a12a0f381887fd7`
+- session 1: 0.2 tUSD8 -> `0x90F79bf6EB2c4f870365E785982E1f101E93b906` order `0x9e1f6029077e1782…` tx `0xf455f2fd0f101d6ee73c92697ec0dd52064b11ba5bf7b27ba0a11f8efacc19ac`
+- session 1: 0.35 tUSD8 -> `0x90F79bf6EB2c4f870365E785982E1f101E93b906` order `0xe90cbda754122ac1…` tx `0x1e6779c912bd52243cbe2ebe66eb31404e372c1190172df207a59b1b9ac528f8`
+- session 2: 0.2 tUSD8 -> `0x90F79bf6EB2c4f870365E785982E1f101E93b906` order `0x509821bab8b15dfa…` tx `0xf0815512f6f09571d67d37614f12c66ecc1eeb8249eb0ad75c6fda914cd4502d`
+- session 1: 0.25 tUSD8 -> `0x90F79bf6EB2c4f870365E785982E1f101E93b906` order `0x5cc3ce985fbf6075…` tx `0x97ad4669fc733faa92497011cc44b3bd026f87c9cef922c42b0f5c69f9e9e1ce`
 
 ## Transactions
 
@@ -39,12 +39,12 @@
 - create Tab (CREATE2): `0x9dd18a6bdad68848b2d4fd8795f9d448c7ea0ef73e87c41526499f3403d01376`
 - approve tUSD8: `0x782fb6170a74a226e7ba9f6a098c10a07baf87c2dfc7dc475d7879c28d32d38a`
 - deposit 3 tUSD8 into the tab: `0xa1c0c652bf9f2e61d8ca08d03aa8ab6911b13ea5b333e5b083a89646de19d29f`
-- open root session for agent A: `0xc0651ed82e67b104174875ad27b67c1ea4adcda330db98e877b836a024facda4`
-- agent A delegates a sub-session to agent B: `0xd89ab2e800c954a846d7542679e23a43b46fd833259ed2dbb92ce16bc95ea349`
-- charge: agent A -> /api/v1/market-signal: `0xbcf096c38f0ccfadf960b6779a62e758746d4ddd7dc3e02c0c27c45c46c21e04`
-- charge: agent A -> /api/v1/sentiment: `0x0784132992f923e817fa72537c8bef7080b7897a0471f1a49fe9e0f4a3e40a6c`
-- charge: agent A -> /api/v1/forecast: `0xd494aa8cb348a08e38932defb5b7a4556326dc88c2e468e9fd5123c82b65120e`
-- charge: agent B -> /api/v1/sentiment: `0x813383d019a05a479f85c106b8cc92081c75290e410449236490dc6f52ebb9eb`
-- charge: replay test (first settlement): `0x0ba42a15f8389b23244e082fc680bc8183346912277dd9ac71cc47ac3e244fad`
+- open root session for agent A: `0xc3550399e1571a11e5aa855bad5f547bd4569b44628c224bcc2e9c38c5dc19b6`
+- agent A delegates a sub-session to agent B: `0xbb938c04e210b79b6d30198f80163daebb188cf47e49cfdaf66313860a3d5311`
+- charge: agent A -> /api/v1/market-signal: `0xf58178cd19a4b9036767da4d518d8daf80a39a053bd3cbb39a12a0f381887fd7`
+- charge: agent A -> /api/v1/sentiment: `0xf455f2fd0f101d6ee73c92697ec0dd52064b11ba5bf7b27ba0a11f8efacc19ac`
+- charge: agent A -> /api/v1/forecast: `0x1e6779c912bd52243cbe2ebe66eb31404e372c1190172df207a59b1b9ac528f8`
+- charge: agent B -> /api/v1/sentiment: `0xf0815512f6f09571d67d37614f12c66ecc1eeb8249eb0ad75c6fda914cd4502d`
+- charge: replay test (first settlement): `0x97ad4669fc733faa92497011cc44b3bd026f87c9cef922c42b0f5c69f9e9e1ce`
 - revoke root session: `0x44c477f542e2b3dafe46674807020e5ec59adac3cef2deec3f3e35a2f109cee4`
 - withdraw unspent budget: `0x1bacb587a2c6cb7409515ecb4699fe75c331e6d826afb236d77076f208b8e1bf`
