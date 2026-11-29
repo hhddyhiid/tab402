@@ -41,10 +41,13 @@ permission and direct supervision.
 The folder contains `secrets/` and `.env.demo`; both are excluded by `.gitignore` and must never
 be committed.
 
+A local commit already exists (781 files, no secrets staged):
+
 ```bash
 cd build/dorahacks-aevum/tab402
-git init && git add . && git commit -m "Tab402: spending tabs for AI agents (Aevum Builder Challenge #1)"
-# then create the remote under the account holder's GitHub and push
+git log --oneline            # 7761a1e Tab402: spending tabs for AI agents
+git remote add origin git@github.com:<account>/tab402.git
+git push -u origin main
 ```
 
 Before pushing, check:
