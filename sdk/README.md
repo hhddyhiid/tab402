@@ -53,7 +53,12 @@ client.preflight = True         # default: ask preview() on chain before signing
 client.pay(url_or_path)         # -> Payment(body, receipt, amount, resource, steps)
 client.fetch(url_or_path)       # -> body dict, or raises
 client.try_fetch(url_or_path)   # -> Payment or None (refusal), for an agent loop
+client.recover(url_or_path, order_id)  # re-download a body you paid for after a lost response
 ```
+
+`recover(url, order_id)` is the "my response was lost" path: it signs a fresh `Refetch` proof for
+that order and asks the merchant for the same body again, so an agent never pays twice for the same
+purchase because a response timed out or its process restarted.
 
 `max_price` is in tUSD8 base units (6 decimals); leave it unset and the client uses the session's
 own `perChargeCap`, so a hostile merchant cannot quote above the mandate. `PaymentRequired` carries

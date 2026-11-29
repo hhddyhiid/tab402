@@ -51,7 +51,7 @@ the reviewed build described in [`docs/AUDIT_REPORT.md`](docs/AUDIT_REPORT.md).
 | Agent B (session #11, delegated by A, 28 days) | `0xE2C04086a2688bae81f9f528CD273632362130e9` |
 | Merchant (relayer + payee) | `0x9fc008E16F826Db6dA94671925C4412231277720` |
 
-The tab held **2.95 tUSD8** when the judging sessions were opened, with a **3% (300 bps)**
+The tab holds **3.10 tUSD8** after the final top-up, with a **3% (300 bps)**
 facilitator fee set on chain and the registry gating payees. Sessions are re-issued by
 `ops/top_up.py` so the ids in the dashboard and in the video differ: the video was recorded on
 29 Nov against root #8 / child #9, and the ids above are the live pair for the 12–14 Dec judging
@@ -353,7 +353,8 @@ body = client.fetch("https://tab402.amerb.com/api/v1/market-signal")   # pays, r
 ```
 
 `client.pay(url)` also returns the receipt and every step of the exchange (including the fee split
-the contract will apply); `max_price` is a local ceiling checked before anything is signed, and
+the contract will apply); `client.recover(url, order_id)` re-downloads a body after a lost response
+without paying again; `max_price` is a local ceiling checked before anything is signed, and
 `PaymentRequired` carries the refused terms. See [`sdk/README.md`](sdk/README.md).
 
 ### Docker
@@ -425,7 +426,7 @@ receipts table with the per-charge split.
 ```
 75 tests passed (unit, boundary, permission, failure-rollback, audit regressions, fuzz with 256 runs each)
  3 tests passed (fork of live Aevum: real tUSD8, real EntryPoint, real chain id)
-42 tests passed (merchant server: quote binding, replay + re-download proof, restart durability, pending-tx revert release, ERC-1271, HTTP, verifier, fee pairing)
+45 tests passed (merchant server: quote binding, replay + re-download proof, lost-response recovery, restart durability, pending-tx revert release, ERC-1271, HTTP, verifier, fee pairing)
 20 tests passed (Python SDK: strict terms, live-session discovery, preflight, quote split)
 ```
 
@@ -457,7 +458,7 @@ path. See [`TEST_REPORT.md`](TEST_REPORT.md).
 | 2. Demo and verifiable on-chain activity | 5 settled charges (1.25 tUSD8 gross, 0.0375 fee) plus deployment, revoke and withdraw in the main run; 4 **mined refusals** in the adversarial run; every hash links to the explorer; `/api/verify` re-reads the receipt, the `Charged` and the `FeePaid` events (paired per charge) from chain |
 | 3. Documentation | this README, `docs/ARCHITECTURE.md` (sequence + state machine + failure table), `docs/AUDIT_REPORT.md`, `docs/COMPETITIVE_REVIEW.md`, `docs/DEMO_SCRIPT.md`, `docs/SUBMISSION.md`, the env-var table in §5 and `ops/verify_create2.py` (source ↔ deployment check) |
 | 4. Innovation | spending *mandates* with hierarchical delegation (agent sub-contracts part of its budget), an identity-verified payee set, and a facilitator fee split inside the settlement — not a plain checkout template |
-| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, ERC-1271, an ERC-8004 identity adapter, on-chain receipts, merchant relayer so the agent needs no gas, 78 contract tests plus 56 off-chain tests |
+| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, ERC-1271, an ERC-8004 identity adapter, on-chain receipts, merchant relayer so the agent needs no gas, 78 contract tests plus 65 off-chain tests |
 | 6. Real-world utility | metered API billing for agents: the buyer is a program, the seller is an API, the risk is a leaked key. The 97/3 split is **live**, not a slide: the collector holds exactly the fees of the recorded run, so the operator's revenue is on chain and auditable. A three-line Python **buyer** SDK lets any agent pay; a merchant-side SDK that turns an endpoint into a paid one is roadmap item 4 (§9) |
 | 7. Safety and controls | caps, expiry, allowlist, payee identity registry, instant revocation, least privilege, audit events + on-chain receipts, no lock-up, documented limits |
 

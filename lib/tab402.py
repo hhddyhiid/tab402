@@ -265,7 +265,12 @@ def sign_refetch(agent_key: str, tab_address: str, chain_id: int, session_id: in
     issued = int(issued_at if issued_at is not None else time.time())
     data = refetch_typed_data(tab_address, chain_id, session_id, order_id, issued)
     signed = Account.sign_typed_data(agent_key, full_message=data)
-    return {"issuedAt": issued, "signature": signed.signature.to_0x_hex()}
+    return {
+        "sessionId": int(session_id),
+        "orderId": "0x" + bytes(order_id).hex(),
+        "issuedAt": issued,
+        "signature": signed.signature.to_0x_hex(),
+    }
 
 
 def preview(tab: Contract, session_id: int, payee: str, amount: int) -> tuple[int, int]:

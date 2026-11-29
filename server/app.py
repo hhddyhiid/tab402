@@ -173,6 +173,10 @@ def _refetch_ok(w3, tab, header: str | None, session_id: int, order_id: bytes, s
         payload = json.loads(base64.b64decode(header))
         issued_at = int(payload["issuedAt"])
         signature = str(payload["signature"])
+        if payload.get("orderId") and str(payload["orderId"]).lower() != "0x" + bytes(order_id).hex():
+            return False
+        if payload.get("sessionId") is not None and int(payload["sessionId"]) != int(session_id):
+            return False
     except Exception:
         return False
     if abs(int(time.time()) - issued_at) > REFETCH_TTL:
@@ -189,9 +193,10 @@ def _refetch_ok(w3, tab, header: str | None, session_id: int, order_id: bytes, s
             return True
     except Exception:
         pass
-    # a contract session key has no EOA to recover: ask it the ERC-1271 way
+    # a contract session key has no EOA to recover: ask it the ERC-1271 way. eth_account's
+    # `body` for typed data is already the EIP-712 digest (0x1901 || domain || struct hash).
     try:
-        digest = w3.keccak(encode_typed_data(full_message=data).body)
+        digest = encode_typed_data(full_message=data).body
         raw = bytes.fromhex(signature.removeprefix("0x"))
         selector = w3.keccak(text="isValidSignature(bytes32,bytes)")[:4]
         data_bytes = selector + abi_encode(["bytes32", "bytes"], [digest, raw])
@@ -343,6 +348,18 @@ class Quotes:
                 # a settled payment must still be answerable after the quote TTL
                 q["expiresAt"] = max(q["expiresAt"], int(time.time()) + RECONCILE_TTL)
                 self._save()
+
+    def recall_any(self, order_id: str, resource: str) -> dict | None:
+        """A settled result for this order and resource, with no signature check.
+
+        Used only after the caller proved it holds the session key with a fresh `Refetch` proof
+        (see `_redownload`); the order id + resource binding is still enforced here.
+        """
+        with self._lock:
+            q = self._quotes.get(order_id)
+            if q is None or q["resource"] != resource:
+                return None
+            return q.get("result")
 
     def recall(self, order_id: str, resource: str, signature: str | None = None) -> dict | None:
         """The stored answer for a retry of the *same* signed payment, or None.
@@ -740,13 +757,20 @@ def _build_state() -> dict:
         sessions.append(CHAIN.session_row(sid))
     fee = CHAIN.fee_view()
     receipts = CHAIN.receipts()
-    by_tx = {str(f["txHash"]).lower(): f for f in CHAIN.fees()}
-    receipts = [
-        {**r, **{k: by_tx[str(r["txHash"]).lower()][k] for k in ("fee", "merchantAmount", "facilitator")}}
-        if str(r["txHash"]).lower() in by_tx
-        else {**r, "fee": 0, "merchantAmount": int(r.get("amount", 0))}
-        for r in receipts
-    ]
+    # one transaction may settle two charges: key the fee rows by (tx, session, payee), not by tx
+    by_charge = {
+        (str(f["txHash"]).lower(), int(f["sessionId"]), str(f["payee"]).lower()): f
+        for f in CHAIN.fees()
+    }
+    merged = []
+    for r in receipts:
+        key = (str(r["txHash"]).lower(), int(r["sessionId"]), str(r.get("payee", "")).lower())
+        hit = by_charge.get(key)
+        merged.append(
+            {**r, **{k: hit[k] for k in ("fee", "merchantAmount", "facilitator")}}
+            if hit else {**r, "fee": 0, "merchantAmount": int(r.get("amount", 0))}
+        )
+    receipts = merged
     return {
         "network": NETWORK,
         "chainId": CHAIN.w3.eth.chain_id,
@@ -1116,6 +1140,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(503, {"error": "chain not ready"})
         header = self.headers.get("X-PAYMENT")
         if not header:
+            refetch = self.headers.get("X-PAYMENT-REFETCH")
+            if refetch:
+                return self._redownload(path, refetch)
             return self._challenge(path, "payment required")
         if len(header) > MAX_PAYMENT_HEADER:
             return self._json(413, {"error": "X-PAYMENT too large"})
@@ -1221,6 +1248,19 @@ class Handler(BaseHTTPRequestHandler):
                 {"X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(settled["receipt"]).encode()).decode()},
             )
         if not quote_ok:
+            if quote_why == "order id already settled":
+                # a settlement that is (or just was) in flight is still a paid body: it is released
+                # only with the same fresh-signature proof as a cached one
+                if not _refetch_ok(
+                    CHAIN.w3, CHAIN.tab, self.headers.get("X-PAYMENT-REFETCH"),
+                    session_id, order_id, s["key"],
+                ):
+                    return self._challenge(
+                        path,
+                        "settlement pending — re-download needs a fresh signature",
+                        "add X-PAYMENT-REFETCH: base64({sessionId, orderId, issuedAt, signature})",
+                        order_id=order_hex,
+                    )
             if quote_why == "order id already settled" and self._serve_if_pending(
                 order_hex, path, price, session_id, payee, amount, order_id, signature
             ):
@@ -1341,6 +1381,40 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     # -- demo controls (local only) -------------------------------------
+    def _redownload(self, path: str, header: str) -> None:
+        """Deliver a settled body to the key holder, addressed by the order id alone.
+
+        This is the "my response was lost" path: the buyer's agent knows the order id it paid for,
+        signs a fresh `Refetch` proof, and gets the same body back without paying again. The public
+        `charge` signature is never enough on its own.
+        """
+        try:
+            payload = json.loads(base64.b64decode(header))
+            order_hex = str(payload["orderId"]).lower()
+            session_id = int(payload["sessionId"])
+        except Exception:
+            return self._json(400, {"error": "X-PAYMENT-REFETCH must be base64 JSON with sessionId, orderId, issuedAt, signature"})
+        result = QUOTES.recall_any(order_hex, path)
+        if result is None:
+            return self._challenge(
+                path, "no settled payment for that order id",
+                "the order must have been settled under this resource; ask for a fresh 402 to pay",
+                order_id=order_hex,
+            )
+        try:
+            key = tab402.session(CHAIN.tab, session_id)["key"]
+        except Exception as exc:
+            return self._json(503, {"error": "cannot read the session", "detail": _short(exc)})
+        if not _refetch_ok(CHAIN.w3, CHAIN.tab, header, session_id, bytes.fromhex(order_hex.removeprefix("0x")), key):
+            return self._json(403, {
+                "error": "that proof does not convince the merchant you hold the session key",
+                "detail": "sign Refetch(sessionId, orderId, issuedAt) with the session key, within 5 minutes",
+            })
+        return self._json(
+            200, result["body"],
+            {"X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(result["receipt"]).encode()).decode()},
+        )
+
     def _receipt_or_none(self, tx_hash: str) -> dict | None:
         try:
             return CHAIN.w3.eth.get_transaction_receipt(tx_hash)

@@ -6,9 +6,9 @@
     "tab": "0x64b6549d64De6B51CC75948932135f9C4203E4AD",
     "token": "0x456569838f1d43009A91ebA4263147Afd7233483",
     "tokenSymbol": "tUSD8",
-    "balance": 1950000,
+    "balance": 2500000,
     "merchant": "0x9fc008E16F826Db6dA94671925C4412231277720",
-    "merchantBalance": 1947500,
+    "merchantBalance": 1669000,
     "resources": [
         {
             "path": "/api/v1/market-signal",
@@ -125,21 +125,21 @@
             "perChargeCap": 500000,
             "windowCap": 2000000,
             "totalCap": 5000000,
-            "windowSpent": 500000,
-            "totalSpent": 500000,
+            "windowSpent": 700000,
+            "totalSpent": 700000,
             "allowDelegate": true,
-            "active": true,
+            "active": false,
             "label": "72657365617263682d6167656e74000000000000000000000000000000000000",
             "remaining": {
-                "window": 1500000,
-                "total": 4500000,
-                "perCharge": 500000
+                "window": 0,
+                "total": 0,
+                "perCharge": 0
             },
             "status": {
-                "live": true,
-                "failing": 0,
-                "code": 0,
-                "reason": "ok"
+                "live": false,
+                "failing": 4,
+                "code": 1,
+                "reason": "session revoked (inactive)"
             }
         },
         {
@@ -153,14 +153,182 @@
             "perChargeCap": 250000,
             "windowCap": 800000,
             "totalCap": 1200000,
-            "windowSpent": 0,
-            "totalSpent": 0,
+            "windowSpent": 200000,
+            "totalSpent": 200000,
             "allowDelegate": false,
             "active": true,
             "label": "737562636f6e74726163746f722d6167656e7400000000000000000000000000",
             "remaining": {
-                "window": 800000,
-                "total": 1200000,
+                "window": 0,
+                "total": 0,
+                "perCharge": 0
+            },
+            "status": {
+                "live": false,
+                "failing": 4,
+                "code": 1,
+                "reason": "session revoked (inactive)"
+            }
+        },
+        {
+            "id": 6,
+            "key": "0x32926aBB5bbbbFeCFEdb2b49f7D9AC302378849D",
+            "parent": 0,
+            "depth": 1,
+            "expiresAt": 1798536751,
+            "epochLength": 3600,
+            "windowStart": 1795944752,
+            "perChargeCap": 250000,
+            "windowCap": 400000,
+            "totalCap": 500000,
+            "windowSpent": 100000,
+            "totalSpent": 100000,
+            "allowDelegate": true,
+            "active": false,
+            "label": "6164762d726f6f74000000000000000000000000000000000000000000000000",
+            "remaining": {
+                "window": 0,
+                "total": 0,
+                "perCharge": 0
+            },
+            "status": {
+                "live": false,
+                "failing": 6,
+                "code": 1,
+                "reason": "session revoked (inactive)"
+            }
+        },
+        {
+            "id": 7,
+            "key": "0xE2C04086a2688bae81f9f528CD273632362130e9",
+            "parent": 6,
+            "depth": 2,
+            "expiresAt": 1796549554,
+            "epochLength": 3600,
+            "windowStart": 1795944755,
+            "perChargeCap": 100000,
+            "windowCap": 200000,
+            "totalCap": 200000,
+            "windowSpent": 100000,
+            "totalSpent": 100000,
+            "allowDelegate": false,
+            "active": true,
+            "label": "6164762d6368696c640000000000000000000000000000000000000000000000",
+            "remaining": {
+                "window": 0,
+                "total": 0,
+                "perCharge": 0
+            },
+            "status": {
+                "live": false,
+                "failing": 6,
+                "code": 1,
+                "reason": "session revoked (inactive)"
+            }
+        },
+        {
+            "id": 8,
+            "key": "0x32926aBB5bbbbFeCFEdb2b49f7D9AC302378849D",
+            "parent": 0,
+            "depth": 1,
+            "expiresAt": 1798537397,
+            "epochLength": 3600,
+            "windowStart": 1795945397,
+            "perChargeCap": 500000,
+            "windowCap": 2000000,
+            "totalCap": 5000000,
+            "windowSpent": 200000,
+            "totalSpent": 200000,
+            "allowDelegate": true,
+            "active": false,
+            "label": "72657365617263682d6167656e74000000000000000000000000000000000000",
+            "remaining": {
+                "window": 0,
+                "total": 0,
+                "perCharge": 0
+            },
+            "status": {
+                "live": false,
+                "failing": 8,
+                "code": 1,
+                "reason": "session revoked (inactive)"
+            }
+        },
+        {
+            "id": 9,
+            "key": "0xE2C04086a2688bae81f9f528CD273632362130e9",
+            "parent": 8,
+            "depth": 2,
+            "expiresAt": 1798364597,
+            "epochLength": 3600,
+            "windowStart": 1795945400,
+            "perChargeCap": 250000,
+            "windowCap": 1200000,
+            "totalCap": 1200000,
+            "windowSpent": 200000,
+            "totalSpent": 200000,
+            "allowDelegate": false,
+            "active": true,
+            "label": "737562636f6e74726163746f722d6167656e7400000000000000000000000000",
+            "remaining": {
+                "window": 0,
+                "total": 0,
+                "perCharge": 0
+            },
+            "status": {
+                "live": false,
+                "failing": 8,
+                "code": 1,
+                "reason": "session revoked (inactive)"
+            }
+        },
+        {
+            "id": 10,
+            "key": "0x32926aBB5bbbbFeCFEdb2b49f7D9AC302378849D",
+            "parent": 0,
+            "depth": 1,
+            "expiresAt": 1798537726,
+            "epochLength": 3600,
+            "windowStart": 1795945727,
+            "perChargeCap": 500000,
+            "windowCap": 2000000,
+            "totalCap": 5000000,
+            "windowSpent": 450000,
+            "totalSpent": 450000,
+            "allowDelegate": true,
+            "active": true,
+            "label": "72657365617263682d6167656e74000000000000000000000000000000000000",
+            "remaining": {
+                "window": 1550000,
+                "total": 4550000,
+                "perCharge": 500000
+            },
+            "status": {
+                "live": true,
+                "failing": 0,
+                "code": 0,
+                "reason": "ok"
+            }
+        },
+        {
+            "id": 11,
+            "key": "0xE2C04086a2688bae81f9f528CD273632362130e9",
+            "parent": 10,
+            "depth": 2,
+            "expiresAt": 1798364926,
+            "epochLength": 3600,
+            "windowStart": 1795945730,
+            "perChargeCap": 250000,
+            "windowCap": 1200000,
+            "totalCap": 1200000,
+            "windowSpent": 200000,
+            "totalSpent": 200000,
+            "allowDelegate": false,
+            "active": true,
+            "label": "737562636f6e74726163746f722d6167656e7400000000000000000000000000",
+            "remaining": {
+                "window": 1000000,
+                "total": 1000000,
                 "perCharge": 250000
             },
             "status": {
@@ -276,17 +444,92 @@
             "fee": 7500,
             "merchantAmount": 242500,
             "facilitator": "0xdF84dAFd7a574472223Efd84C2D64B0c0be83e28"
+        },
+        {
+            "sessionId": 7,
+            "payee": "0x9fc008E16F826Db6dA94671925C4412231277720",
+            "amount": 100000,
+            "orderId": "0xe277e7aaaf345c0e6a3e9d1fe53c76bc9cda709b096dd7fe7dad39e1c3a0c778",
+            "signer": "0xE2C04086a2688bae81f9f528CD273632362130e9",
+            "windowSpent": 100000,
+            "totalSpent": 100000,
+            "memo": "0x0f86e177ae45b9708202b68b2eb7e8fa2c9ee9e1b9af0b3672d717bd0571c966",
+            "txHash": "0xa0858bdfa2d71548eb810fc52ecbf9c63ccf630d58b32b3a67876256566a3ee8",
+            "blockNumber": 4419093,
+            "fee": 3000,
+            "merchantAmount": 97000,
+            "facilitator": "0xdF84dAFd7a574472223Efd84C2D64B0c0be83e28"
+        },
+        {
+            "sessionId": 5,
+            "payee": "0x9fc008E16F826Db6dA94671925C4412231277720",
+            "amount": 200000,
+            "orderId": "0x0b0532a003abfd725175a54f43d40ead28115f6b408ffd39b413b46c7cf6c082",
+            "signer": "0xE2C04086a2688bae81f9f528CD273632362130e9",
+            "windowSpent": 200000,
+            "totalSpent": 200000,
+            "memo": "0x5adcb9e727bc65e002fa90581a76950accc31aec7a8522d43d6718b13055a082",
+            "txHash": "0x6bf61bd5582ef10db731b873009ac580f2c1b8b82b50ac19910cbead2c593a88",
+            "blockNumber": 4419380,
+            "fee": 6000,
+            "merchantAmount": 194000,
+            "facilitator": "0xdF84dAFd7a574472223Efd84C2D64B0c0be83e28"
+        },
+        {
+            "sessionId": 9,
+            "payee": "0x9fc008E16F826Db6dA94671925C4412231277720",
+            "amount": 200000,
+            "orderId": "0x84f6a7dcdaee8079936b6957b1624dee0b46f7a203db731c7ccd1474ea27911d",
+            "signer": "0xE2C04086a2688bae81f9f528CD273632362130e9",
+            "windowSpent": 200000,
+            "totalSpent": 200000,
+            "memo": "0x5adcb9e727bc65e002fa90581a76950accc31aec7a8522d43d6718b13055a082",
+            "txHash": "0xb359e85b56ea444b227abdd657a015a12025060d6145275e1dc122db7f273518",
+            "blockNumber": 4419833,
+            "fee": 6000,
+            "merchantAmount": 194000,
+            "facilitator": "0xdF84dAFd7a574472223Efd84C2D64B0c0be83e28"
+        },
+        {
+            "sessionId": 11,
+            "payee": "0x9fc008E16F826Db6dA94671925C4412231277720",
+            "amount": 200000,
+            "orderId": "0x43b03b48f37640a8f6955fabb597e53455b849895a173410738d8140c04c2e3f",
+            "signer": "0xE2C04086a2688bae81f9f528CD273632362130e9",
+            "windowSpent": 200000,
+            "totalSpent": 200000,
+            "memo": "0x5adcb9e727bc65e002fa90581a76950accc31aec7a8522d43d6718b13055a082",
+            "txHash": "0x91773d0e35623a8f06c366ff8a2da18cf3f3f6debd71dec736f7d9d75204b919",
+            "blockNumber": 4420113,
+            "fee": 6000,
+            "merchantAmount": 194000,
+            "facilitator": "0xdF84dAFd7a574472223Efd84C2D64B0c0be83e28"
+        },
+        {
+            "sessionId": 10,
+            "payee": "0x9fc008E16F826Db6dA94671925C4412231277720",
+            "amount": 250000,
+            "orderId": "0x281adf03fce5ae60638058ae31369f42419e8d77acbaec8b46cec6fc7a20889f",
+            "signer": "0x32926aBB5bbbbFeCFEdb2b49f7D9AC302378849D",
+            "windowSpent": 450000,
+            "totalSpent": 450000,
+            "memo": "0x0f86e177ae45b9708202b68b2eb7e8fa2c9ee9e1b9af0b3672d717bd0571c966",
+            "txHash": "0x6c957b7bc6569664bf3f91c9e461c8a7065723ee7e5a2b86b83b9034fdb65d83",
+            "blockNumber": 4421639,
+            "fee": 7500,
+            "merchantAmount": 242500,
+            "facilitator": "0xdF84dAFd7a574472223Efd84C2D64B0c0be83e28"
         }
     ],
-    "receiptCount": 7,
-    "tabReceived": 1697500,
+    "receiptCount": 12,
+    "tabReceived": 2619000,
     "fee": {
         "bps": 300,
         "percent": 3.0,
         "facilitator": "0xdF84dAFd7a574472223Efd84C2D64B0c0be83e28",
-        "collected": 52500,
-        "collectedTusd8": "0.0525",
-        "charges": 7
+        "collected": 81000,
+        "collectedTusd8": "0.081",
+        "charges": 12
     },
     "registry": {
         "address": "0xc662A004c9AaaE0cb6a0Aaea1f0e70f0201df65D",
@@ -294,7 +537,7 @@
         "merchantRegistered": true
     },
     "publicBuy": true,
-    "serverTime": 1795944710,
+    "serverTime": 1795947347,
     "demoMode": true,
     "demoAuthorized": false
 }

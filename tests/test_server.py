@@ -424,6 +424,30 @@ class PaymentRequestTest(unittest.TestCase):
         self.assertEqual(code, 402)
         self.assertIn("X-PAYMENT-REFETCH", body["detail"])
 
+    def test_a_lost_response_is_recovered_with_the_order_id_and_a_proof(self):
+        order = merchant.QUOTES.issue(RESOURCE, PRICE, ttl=240)
+        deadline = int(time.time()) + 120
+        signature = _sign(order, deadline)
+        self._settle(order, signature)
+        # no X-PAYMENT at all: an agent that lost the response only knows what it paid for
+        code, headers, body = self._get(refetch=self._proof(order))
+        self.assertEqual(code, 200)
+        self.assertEqual(body["data"], {"mid": 9})
+
+    def test_recovery_needs_the_session_key(self):
+        order = merchant.QUOTES.issue(RESOURCE, PRICE, ttl=240)
+        deadline = int(time.time()) + 120
+        signature = _sign(order, deadline)
+        self._settle(order, signature)
+        code, _, body = self._get(refetch=self._proof(order, key="0x" + "77" * 32))
+        self.assertEqual(code, 403)
+
+    def test_recovery_of_an_unsettled_order_is_refused(self):
+        order = merchant.QUOTES.issue(RESOURCE, PRICE, ttl=240)
+        code, _, body = self._get(refetch=self._proof(order))
+        self.assertEqual(code, 402)
+        self.assertIn("no settled payment", body["error"])
+
     def test_a_stale_refetch_signature_is_refused(self):
         order = merchant.QUOTES.issue(RESOURCE, PRICE, ttl=240)
         deadline = int(time.time()) + 120

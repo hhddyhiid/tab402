@@ -140,13 +140,14 @@ lifetime budget and tab balance still allow, so an agent never signs a charge th
 | Deposit | ~74 k | ~0.00007 |
 | Open session (with allowlist) | ~219 k | ~0.00022 |
 | Delegated session | ~229 k | ~0.00023 |
-| Charge (merchant pays), fee split included | ~130–165 k | ~0.00013–0.00017 |
+| Charge (merchant pays), fee split included | ~250–280 k (measured: 257,286 for a root-session charge, 277,441 for a delegated one) | ~0.00026–0.00028 |
 | Set the fee / point at a registry | ~30–35 k | ~0.00003 |
 | Revoke (constant, any subtree) | ~31 k | ~0.00003 |
 | Withdraw | 65,975 | ~0.00007 |
 
-The merchant pays the charge gas; the user pays the tab's administration. A thousand agent
-purchases cost the merchant about 0.14 tQDAY on this testnet.
+The merchant pays the charge gas; the user pays the tab's administration. A thousand agent purchases cost the merchant about 0.26 tQDAY on this testnet — the fee split's
+second `transfer` and the receipt write are inside that figure, which is why it is higher than a
+plain transfer.
 
 ## 5b. The fee split and the payee gate
 
@@ -214,7 +215,7 @@ Everything in §2 is what the Python SDK does for the caller; an agent framework
 ```python
 from sdk.tab402_client import Tab402Client
 
-client = Tab402Client(private_key, tab_address, session_id=12, max_price=200_000)
+client = Tab402Client(private_key, tab_address, session_id=12, max_price=500_000)
 payment = client.pay("https://tab402.amerb.com/api/v1/market-signal")
 payment.receipt.tx_hash, payment.body["data"], payment.steps
 ```

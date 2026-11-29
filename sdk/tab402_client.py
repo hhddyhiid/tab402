@@ -308,6 +308,39 @@ class Tab402Client:
         except Exception:
             return None
 
+    def recover(self, resource: str, order_id: str) -> Payment:
+        """Re-download a body you already paid for, without paying again.
+
+        The merchant accepts a fresh `Refetch` signature from the session key (the same proof every
+        paid call carries) and needs only the order id, so an agent that lost the original response,
+        or whose process restarted, can finish the purchase instead of buying it twice.
+        """
+        url = resource if resource.startswith("http") else f"{self.network}{resource}"
+        path = _path_of(url)
+        if self.session_id is None:
+            self.discover_session()
+        order_bytes = bytes.fromhex(str(order_id).removeprefix("0x"))
+        if len(order_bytes) != 32:
+            raise Tab402Error("order id must be 32 bytes")
+        proof = tab402.sign_refetch(
+            self.account.key.to_0x_hex(), self.tab_address, self._expected_chain(),
+            int(self.session_id or 0), order_bytes,
+        )
+        header = base64.b64encode(json.dumps(proof).encode()).decode()
+        status, headers, body = self._request(url, refetch=header)
+        if status != 200:
+            reason = body.get("error") or body.get("detail") or f"merchant answered {status}"
+            raise Tab402Error(f"could not recover {order_id}: {reason}")
+        receipt = None
+        raw_receipt = _header(headers, "x-payment-response")
+        if raw_receipt:
+            try:
+                receipt = Receipt.from_payload(json.loads(base64.b64decode(raw_receipt)))
+            except Exception:
+                receipt = None
+        self.steps = [f"GET {url} with X-PAYMENT-REFETCH for {order_id[:12]}…", "200 → recovered body"]
+        return Payment(body=body, receipt=receipt, resource=path, steps=self.steps)
+
     def _expected_chain(self) -> int:
         if self.chain_id is None:
             self.chain_id = int(self.w3.eth.chain_id)
