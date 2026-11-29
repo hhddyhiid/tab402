@@ -16,6 +16,9 @@ delegated to it. The owner can revoke any session instantly; unspent money is al
 The merchant side is an **x402-style pay-per-request API**: an unpaid call returns
 `402 Payment Required` with the accepted terms, the agent answers with a signed charge, the
 merchant relays it on chain (so the agent needs no gas) and returns the data with a receipt.
+The three paid resources sell **real chain analytics**, not placeholder data: tUSD8 flow over recent
+blocks, the network's settlement cadence plus this tab's own charges, and the paying session's
+budget runway at its current burn rate — a judge can compare them against the explorer.
 
 Built for the **Aevum Builder Challenge #1** (QDay, stablecoin payments on Aevum testnet, tUSD8).
 

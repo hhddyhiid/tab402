@@ -209,7 +209,8 @@ class DeliverSettledTest(unittest.TestCase):
     def setUp(self):
         merchant.QUOTES = merchant.Quotes()
         merchant.CHAIN = SimpleNamespace(
-            w3=SimpleNamespace(eth=SimpleNamespace(chain_id=44005)), invalidate=lambda: None
+            w3=SimpleNamespace(eth=SimpleNamespace(chain_id=44005)), invalidate=lambda: None,
+            balance=lambda: 1_000_000, receipts=lambda: [],
         )
         self.order = "0x" + "77" * 32
         self.order_bytes = bytes.fromhex(self.order[2:])

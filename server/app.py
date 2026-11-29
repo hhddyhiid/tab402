@@ -70,18 +70,18 @@ NETWORK = os.environ.get("NETWORK_NAME", "qday-aevum-44005")
 RESOURCES: dict[str, dict] = {
     "/api/v1/market-signal": {
         "price": 250_000,
-        "title": "Market signal",
-        "summary": "Rolling mid-price and momentum for the Aevum tUSD8 pairs.",
+        "title": "tUSD8 flow",
+        "summary": "Live tUSD8 transfer count, volume, unique senders and block cadence from chain 44005.",
     },
     "/api/v1/sentiment": {
         "price": 200_000,
-        "title": "Sentiment digest",
-        "summary": "Aggregated community sentiment with a confidence band.",
+        "title": "Settlement health",
+        "summary": "Network cadence plus this tab's settled charges and remaining balance, read from chain.",
     },
     "/api/v1/forecast": {
         "price": 350_000,
-        "title": "Short-horizon forecast",
-        "summary": "Fan-chart style forecast for the next four hours.",
+        "title": "Budget runway",
+        "summary": "How many hours the paying session's budget lasts at its current burn rate.",
     },
 }
 
@@ -339,28 +339,115 @@ class RoomError(Exception):
 QUOTES = Quotes()
 
 
-def dataset(path: str) -> dict:
-    """Deterministic synthetic data. A real merchant would query its own model here."""
-    seed = int(time.time() // 300)
-    base = sum(ord(c) for c in path) + seed
-    if path.endswith("market-signal"):
-        return {
-            "pair": "tUSD8/QDAY",
-            "mid": round(1.0000 + (base % 90) / 100000, 5),
-            "momentum_15m": round(((base % 41) - 20) / 500, 4),
-            "samples": 15,
-            "as_of": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }
-    if path.endswith("sentiment"):
-        score = round(((base % 200) - 100) / 100, 2)
-        return {"score": score, "confidence": round(0.55 + (base % 40) / 100, 2), "items": 120 + base % 60}
+_DATASET_CACHE: dict[str, tuple[float, dict]] = {}
+_DATASET_LOCK = threading.Lock()
+TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+
+
+def _token_flow(blocks: int = 400) -> dict:
+    """Real tUSD8 flow on chain 44005, read from the token's Transfer logs."""
+    assert CHAIN is not None
+    latestframe = CHAIN.w3.eth.block_number
+    start = max(0, latestframe - blocks)
+    try:
+        logs = CHAIN.w3.eth.get_logs({
+            "address": tab402.Web3.to_checksum_address(tab402.TUSD8),
+            "fromBlock": start,
+            "toBlock": latestframe,
+            "topics": [TRANSFER_TOPIC],
+        })
+    except Exception:
+        logs = []
+    volume = 0
+    senders = set()
+    for log in logs:
+        data = log["data"]
+        raw = data.hex() if hasattr(data, "hex") else str(data).removeprefix("0x")
+        try:
+            volume += int(raw[:64], 16)
+        except (ValueError, IndexError):
+            continue
+        topics = log.get("topics") or []
+        if len(topics) >= 2:
+            senders.add(str(topics[1].hex() if hasattr(topics[1], "hex") else topics[1])[-40:])
+    head = CHAIN.w3.eth.get_block(latestframe)
+    prev = CHAIN.w3.eth.get_block(max(0, latestframe - 20))
+    span = max(1, latestframe - max(0, latestframe - 20))
     return {
-        "horizon_hours": 4,
-        "p50": round(1.0 + (base % 60) / 10000, 4),
-        "p10": round(0.995 + (base % 40) / 10000, 4),
-        "p90": round(1.005 + (base % 70) / 10000, 4),
-        "model": "tab402-demo-v1",
+        "fromBlock": start,
+        "toBlock": latestframe,
+        "transfers": len(logs),
+        "volume": str(volume),
+        "volumeTusd8": tab402.fmt(volume),
+        "uniqueSenders": len(senders),
+        "gasPriceWei": str(CHAIN.w3.eth.gas_price),
+        "secondsPerBlock": round((head["timestamp"] - prev["timestamp"]) / span, 2),
+        "headTimestamp": int(head["timestamp"]),
     }
+
+
+def dataset(path: str, session_id: int | None = None) -> dict:
+    """The paid resource. Everything here is read from chain 44005, not generated.
+
+    The three endpoints are real analytics a paying agent could act on: token flow over recent
+    blocks, how healthy settlement is right now, and how long the caller's own budget will last at
+    its current burn rate.
+    """
+    key = f"{path}:{session_id}"
+    now = time.time()
+    with _DATASET_LOCK:
+        hit = _DATASET_CACHE.get(key)
+        if hit and now - hit[0] < 20:
+            return hit[1]
+    assert CHAIN is not None
+    as_of = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    if path.endswith("market-signal"):
+        try:
+            flow = _token_flow()
+        except Exception as exc:
+            flow = {"unavailable": _short(exc)}
+        out = {"source": "chain 44005 · tUSD8 Transfer logs", **flow, "as_of": as_of}
+    elif path.endswith("sentiment"):
+        try:
+            flow = _token_flow(blocks=200)
+        except Exception as exc:
+            flow = {"transfers": 0, "volumeTusd8": "0", "secondsPerBlock": None, "unavailable": _short(exc)}
+        receipts = CHAIN.receipts() if CHAIN else []
+        out = {
+            "source": "chain 44005 · settlement health",
+            "transfers200": flow["transfers"],
+            "volume200Tusd8": flow["volumeTusd8"],
+            "secondsPerBlock": flow["secondsPerBlock"],
+            "tabCharges": len(receipts),
+            "tabVolumeTusd8": tab402.fmt(sum(int(r.get("amount", 0)) for r in receipts)),
+            "tabBalanceTusd8": tab402.fmt(CHAIN.balance()),
+            "as_of": as_of,
+        }
+    else:  # forecast: the caller's own runway
+        if session_id is None:
+            out = {"source": "chain 44005 · budget runway", "sessionId": None, "note": "pay from a session to get a runway", "as_of": as_of}
+        else:
+            s_row = CHAIN.session_row(session_id)
+            window_left, total_left, per_charge = tab402.remaining(CHAIN.tab, session_id)
+            epoch = max(1, int(s_row["epochLength"]))
+            elapsed = max(1, min(epoch, int(time.time()) - int(s_row["windowStart"])))
+            spent = int(s_row["windowSpent"])
+            burn = spent / elapsed if spent else 0.0
+            hours_left = (total_left / burn / 3600) if burn > 0 else None
+            out = {
+                "source": "chain 44005 · this session's budget",
+                "sessionId": int(session_id),
+                "windowLeftTusd8": tab402.fmt(window_left),
+                "lifetimeLeftTusd8": tab402.fmt(total_left),
+                "perChargeCapTusd8": tab402.fmt(per_charge),
+                "burnPerHourTusd8": tab402.fmt(int(burn * 3600)),
+                "runwayHours": round(hours_left, 1) if hours_left is not None else None,
+                "expiresAt": int(s_row["expiresAt"]),
+                "as_of": as_of,
+            }
+    with _DATASET_LOCK:
+        _DATASET_CACHE[key] = (now, out)
+    return out
 
 
 class Chain:
@@ -958,7 +1045,7 @@ class Handler(BaseHTTPRequestHandler):
 
         body = {
             "resource": path,
-            "data": dataset(path),
+            "data": dataset(path, session_id),
             "paid": {"amount": str(amount), "asset": "tUSD8", "txHash": tx_hash},
             "receipt": receipt,
         }
@@ -1008,7 +1095,7 @@ class Handler(BaseHTTPRequestHandler):
         }
         body = {
             "resource": path,
-            "data": dataset(path),
+            "data": dataset(path, session_id),
             "paid": {"amount": str(amount), "asset": "tUSD8", "txHash": tx_hash},
             "receipt": receipt,
         }

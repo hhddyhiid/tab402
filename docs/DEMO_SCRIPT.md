@@ -36,7 +36,7 @@ per-charge cap (0.20) is deliberately below the 0.35 forecast price so the refus
 > is a narrower budget A delegated to agent B — 0.20 per charge, 1.00 lifetime, same merchant only.
 > A child can never outspend its parent: settlement walks the whole chain and debits every level."
 
-**0:40 — agent B pays (20 s).** Press **Agent B** on *Sentiment digest*.
+**0:40 — agent B pays (20 s).** Press **Agent B** on *Settlement health* (0.20).
 > "1 — the call gets 402 with the merchant's terms: 0.20 tUSD8, one order id, a deadline.
 > 2 — the agent reads its remaining budget. 3 — it signs an EIP-712 charge; the key never leaves the
 > agent. 4 — the merchant relays settlement, so the agent needs no gas. 5 — receipt: tx hash, and
@@ -46,13 +46,13 @@ per-charge cap (0.20) is deliberately below the 0.35 forecast price so the refus
 > "B spent its own budget and A's window was debited in the same settlement. That is the delegation
 > guarantee, enforced on chain."
 
-**1:10 — a refusal (12 s).** Press **Agent B** on *Short-horizon forecast* (0.35 against a 0.20 cap).
+**1:10 — a refusal (12 s).** Press **Agent B** on *Budget runway* (0.35 against a 0.20 cap).
 > "Refused before signing, with the session named — no transaction, no gas."
 
 **1:22 — revoke (8 s).** Press **Revoke root session #13**.
 > "One flag, constant gas, no scanning of children. B and every future sub-agent under it are dead."
 
-**1:32 — the contract says no (10 s).** Press **Agent A** on any resource.
+**1:32 — the contract says no (10 s).** Press **Agent B** on any resource.
 > "The tab itself refuses: session revoked. That is the whole guarantee — revocation needs no
 > cooperation from the agent and no cache to expire."
 
