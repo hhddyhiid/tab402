@@ -19,6 +19,7 @@ from sdk.tab402_client import Tab402Client  # noqa: E402
 
 BASE = "https://tab402.amerb.com"
 RESOURCE = "/api/v1/market-signal"
+PRICE = 250_000  # the catalogue price of RESOURCE on the deployed merchant
 
 
 def main() -> int:
@@ -26,7 +27,7 @@ def main() -> int:
     keys = json.loads((ROOT / "secrets/testnet-keys.json").read_text())
     client = Tab402Client(
         keys["agentA"], state["tab"], session_id=int(state["agentA"]["sessionId"]),
-        network=BASE, max_price=tab402_price(state), chain_id=int(state["chainId"]),
+        network=BASE, max_price=PRICE, chain_id=int(state["chainId"]),
     )
     before = client.remaining()
     print(f"session {client.session_id} · window {tab402.fmt(before[0])} · lifetime {tab402.fmt(before[1])}")
@@ -62,10 +63,6 @@ def main() -> int:
     (ROOT / "evidence/live-recovery-run.json").write_text(json.dumps(out, indent=2) + "\n")
     print(json.dumps(out, indent=2))
     return 0 if out["recovered_twice_without_charge"] else 1
-
-
-def tab402_price(state) -> int:
-    return 250_000
 
 
 if __name__ == "__main__":
