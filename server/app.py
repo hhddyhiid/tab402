@@ -216,6 +216,11 @@ def _short(exc: Exception | str) -> str:
     return text[:MAX_DETAIL]
 
 
+def _warn(fmt: str, *args) -> None:
+    """Say out loud that something money-relevant did not go as planned."""
+    sys.stderr.write("[tab402] WARN " + (fmt % args) + "\n")
+
+
 def _quote_store_path() -> Path:
     """Where settled/claimed orders live across restarts (override with TAB402_STATE_DIR)."""
     base = Path(os.environ.get("TAB402_STATE_DIR") or (Path(__file__).resolve().parent.parent / ".tab402-state"))
@@ -228,6 +233,11 @@ class Quotes:
     The contract already refuses to settle the same order id twice, but it has no idea which
     resource the payment was bought for. Remembering the quote here closes that gap and stops a
     client from inventing its own order id or reusing one across endpoints.
+
+    This file is the merchant's only memory of money that moved, so a write failure is never
+    swallowed: a claim that cannot be written down is rolled back and refused *before* anything is
+    charged (`claim`), and the records written after a charge is on chain keep the sale recoverable
+    and are reported through `health()` instead of disappearing into an `except: pass`.
     """
 
     MAX_ENTRIES = 4096
@@ -236,6 +246,7 @@ class Quotes:
         self._lock = threading.Lock()
         self._quotes: dict[str, dict] = {}
         self._path = path if path is not None else _quote_store_path()
+        self.last_error: str | None = None
         self._load()
 
     # -- durability -----------------------------------------------------
@@ -247,28 +258,64 @@ class Quotes:
             if not self._path.exists():
                 return
             raw = json.loads(self._path.read_text())
+            if not isinstance(raw, dict):
+                raise ValueError("quote store is not a JSON object")
             now = int(time.time())
-            for order_id, q in raw.items():
-                if not isinstance(q, dict) or q.get("expiresAt", 0) <= now:
-                    continue
-                self._quotes[order_id] = q
-        except Exception:
-            self._quotes = {}
+            fresh = {
+                order_id: q for order_id, q in raw.items()
+                if isinstance(q, dict) and q.get("expiresAt", 0) > now
+            }
+        except Exception as exc:
+            # A damaged store is kept aside, never overwritten: until now it may be the only record
+            # of a charge that already settled. The next write starts a new file.
+            self.last_error = _short(exc)
+            _warn("quote store %s could not be read (%s); keeping it aside as a .corrupt file",
+                  self._path, self.last_error)
+            try:
+                self._path.replace(self._path.with_name(f"{self._path.name}.corrupt-{int(time.time())}"))
+            except OSError:
+                pass
+            return
+        self._quotes = fresh
 
     def _save(self) -> None:
-        """Write the used/settled entries atomically. Called with `self._lock` held."""
+        """Write the used/settled entries atomically. Called with `self._lock` held.
+
+        Raises `StoreError` on a failed write. A claimed order that never reached the disk is
+        forgotten by a restart, so the caller has to decide what the failure means: before any
+        money moved that is a refusal (`claim`), after it is a warning (`_save_after_payment`).
+        """
+        payload = {k: v for k, v in self._quotes.items() if v.get("used") or v.get("result") or v.get("tx")}
         try:
-            payload = {k: v for k, v in self._quotes.items() if v.get("used") or v.get("result") or v.get("tx")}
             self._path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self._path.with_suffix(".tmp")
             tmp.write_text(json.dumps(payload))
             tmp.replace(self._path)
-            try:
-                self._path.chmod(0o600)
-            except OSError:
-                pass
-        except Exception:
-            pass  # a persistence failure must never block a payment
+        except Exception as exc:
+            self.last_error = _short(exc)
+            raise StoreError(self.last_error) from exc
+        try:
+            self._path.chmod(0o600)
+        except OSError:
+            pass
+        self.last_error = None
+
+    def _save_after_payment(self, order_id: str, what: str) -> None:
+        """Persist a fact about a charge that is already on chain.
+
+        A write failure here must not fail the delivery — the money moved, so withholding the data
+        would be worse than a lost cache — but it must not be silent either: it is logged, flagged
+        on the entry as `durable: False`, and surfaced by `health()`.
+        """
+        try:
+            self._save()
+            if order_id in self._quotes:
+                self._quotes[order_id]["durable"] = True
+        except StoreError as exc:
+            if order_id in self._quotes:
+                self._quotes[order_id]["durable"] = False
+            _warn("could not persist the %s of order %s (%s); serving it from memory and falling "
+                  "back to the chain for recovery", what, order_id[:12], exc)
 
     def issue(self, resource: str, price: int, ttl: int) -> str:
         now = int(time.time())
@@ -302,7 +349,11 @@ class Quotes:
             return True, ""
 
     def claim(self, order_id: str, resource: str, price: int, session_id: int | None = None) -> tuple[bool, str]:
-        """Reserve a quote for settlement. Returns (ok, reason)."""
+        """Reserve a quote for settlement. Returns (ok, reason).
+
+        Raises `StoreError` when the reservation cannot be written: the claim is rolled back first,
+        so a caller that sees the error knows no money moved and the quote is exactly as it was.
+        """
         now = int(time.time())
         with self._lock:
             q = self._quotes.get(order_id)
@@ -317,22 +368,38 @@ class Quotes:
             if q["expiresAt"] <= now:
                 self._quotes.pop(order_id, None)
                 return False, "quote expired, ask for a fresh 402"
+            expires_at = q["expiresAt"]
+            had_session = "sessionId" in q
             q["used"] = True
             if session_id is not None:
                 q["sessionId"] = int(session_id)  # who is paying: the only key that may read the body
             # a claim is followed by a broadcast that can take a minute: do not let a concurrent
             # issue() evict the in-flight quote on its original 240 s expiry
             q["expiresAt"] = max(q["expiresAt"], now + IN_FLIGHT_TTL)
-            self._save()
+            try:
+                self._save()
+            except StoreError:
+                # nothing has been charged yet. Put the quote back exactly as it was: a reservation
+                # a restart cannot see would make the buyer's retry look like a brand new payment.
+                q["used"] = False
+                q["expiresAt"] = expires_at
+                if not had_session:
+                    q.pop("sessionId", None)
+                raise
             return True, ""
 
     def note_tx(self, order_id: str, tx_hash: str) -> None:
+        """Remember the hash of a transaction that is being broadcast right now.
+
+        Called between signing and sending, so it must never raise: the transaction is about to
+        leave whatever happens to this file, and a store hiccup must not abort a payment.
+        """
         with self._lock:
             q = self._quotes.get(order_id)
             if q is not None:
                 q["tx"] = tx_hash
                 q["expiresAt"] = max(q["expiresAt"], int(time.time()) + RECONCILE_TTL)
-                self._save()
+                self._save_after_payment(order_id, "broadcast")
 
     def pending_tx(self, order_id: str) -> str | None:
         with self._lock:
@@ -345,7 +412,8 @@ class Quotes:
             if q is not None:
                 q["used"] = False
                 q.pop("tx", None)  # the old broadcast is not this attempt's
-                self._save()
+                q.pop("settled", None)
+                self._save_after_payment(order_id, "release")
 
     # settled payments are kept so a retry after a lost response returns the original result
     def remember(self, order_id: str, body: dict, receipt: dict, signature: str = "",
@@ -354,12 +422,45 @@ class Quotes:
             q = self._quotes.get(order_id)
             if q is not None:
                 q["result"] = {"body": body, "receipt": receipt, "sig": _sig_hash(signature)}
+                q["settled"] = receipt
                 if session_id is not None:
                     q["result"]["sessionId"] = int(session_id)
                 q.pop("tx", None)
                 # a settled payment must still be answerable after the quote TTL
                 q["expiresAt"] = max(q["expiresAt"], int(time.time()) + RECONCILE_TTL)
-                self._save()
+                self._save_after_payment(order_id, "settled answer")
+
+    def remember_settlement(self, order_id: str, receipt: dict, signature: str = "",
+                            session_id: int | None = None) -> None:
+        """Record that `order_id` settled, *before* the paid body exists.
+
+        The body is assembled from an RPC read that can fail. Writing the receipt first is what
+        makes such a failure recoverable: the order stays settled, the transaction is no longer
+        "pending", and `_rebuild_from_chain` can deliver the sale later instead of the buyer being
+        told nothing was paid (which is how a paid order turns into a second charge).
+        """
+        with self._lock:
+            q = self._quotes.get(order_id)
+            if q is None:
+                return
+            q["used"] = True
+            q["settled"] = receipt
+            q["sigHash"] = _sig_hash(signature)
+            if session_id is not None:
+                q["sessionId"] = int(session_id)
+            q.pop("tx", None)
+            q["expiresAt"] = max(q["expiresAt"], int(time.time()) + RECONCILE_TTL)
+            self._save_after_payment(order_id, "settlement")
+
+    def health(self) -> dict:
+        """What `/healthz` says about the store: are money records actually reaching the disk?"""
+        with self._lock:
+            return {
+                "ok": self.last_error is None,
+                "lastError": self.last_error,
+                "entries": len(self._quotes),
+                "notDurable": sum(1 for v in self._quotes.values() if v.get("durable") is False),
+            }
 
     def entry(self, order_id: str) -> dict | None:
         """The stored record for an order (resource, price, who paid, whether it was claimed)."""
@@ -456,6 +557,10 @@ def _challenge_rate_ok(ip: str, limit: int = CHALLENGE_MAX, window: int = CHALLE
 
 class RoomError(Exception):
     """Too many live quotes; the caller should retry rather than evict someone else's."""
+
+
+class StoreError(RuntimeError):
+    """The quote store could not be written, so a claim would not survive a restart."""
 
 
 QUOTES = Quotes()
@@ -1302,7 +1407,8 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/demo.mp4", "/static/demo.mp4"):
             return self._media(WEB / "demo.mp4", "video/mp4")
         if path == "/healthz":
-            return self._json(200, {"ok": True, "chainId": CHAIN.w3.eth.chain_id if CHAIN else None})
+            return self._json(200, {"ok": True, "chainId": CHAIN.w3.eth.chain_id if CHAIN else None,
+                                   "quoteStore": QUOTES.health()})
         if path == "/api/state":
             try:
                 snap = dict(state())
@@ -1545,6 +1651,8 @@ class Handler(BaseHTTPRequestHandler):
             )
         if not quote_ok:
             if quote_why == "order id already settled":
+                entry = QUOTES.entry(order_hex) or {}
+                settled = entry.get("settled") is not None
                 # a settlement that is (or just was) in flight is still a paid body: it is released
                 # only with the same fresh-signature proof as a cached one
                 if not _refetch_ok(
@@ -1553,15 +1661,19 @@ class Handler(BaseHTTPRequestHandler):
                 ):
                     return self._challenge(
                         path,
-                        "settlement pending — re-download needs a fresh signature",
+                        ("payment settled — re-download needs a fresh signature" if settled
+                         else "settlement pending — re-download needs a fresh signature"),
                         "add X-PAYMENT-REFETCH: base64({sessionId, orderId, issuedAt, signature})",
                         order_id=order_hex,
                     )
-            if quote_why == "order id already settled" and self._serve_if_pending(
-                order_hex, path, price, session_id, payee, amount, order_id, signature
-            ):
-                return
-            if quote_why == "order id already settled":
+                # recorded as settled but no body cached (the data read failed on the first try):
+                # rebuild it now, instead of answering "pending" for a transaction that is mined
+                if settled and self._rebuild_from_chain(path, order_hex, session_id) is not None:
+                    return
+                if self._serve_if_pending(
+                    order_hex, path, price, session_id, payee, amount, order_id, signature
+                ):
+                    return
                 return self._challenge(
                     path, "settlement pending",
                     "a transaction for this order id was broadcast; retry in a moment",
@@ -1589,8 +1701,16 @@ class Handler(BaseHTTPRequestHandler):
             return refuse("policy refused the charge", detail)
 
         # 3b. Reserve the quote before touching the chain; release it again if settlement fails
-        #     for a reason that is not the payment's fault.
-        claimed, why = QUOTES.claim(order_hex, path, price, session_id=session_id)
+        #     for a reason that is not the payment's fault. A reservation that cannot be written
+        #     down is rolled back inside `claim`, so refusing here costs nobody anything.
+        try:
+            claimed, why = QUOTES.claim(order_hex, path, price, session_id=session_id)
+        except StoreError as exc:
+            return self._json(503, {
+                "error": "the merchant cannot record this order right now; nothing was charged",
+                "detail": _short(exc),
+                "charged": False,
+            })
         if not claimed:
             return refuse("quote not usable", why)
 
@@ -1665,20 +1785,13 @@ class Handler(BaseHTTPRequestHandler):
         if rc["status"] != 1:
             return refuse("settlement reverted on chain", tx_hash)
 
-        body = {
-            "resource": path,
-            "data": dataset(path, session_id),
-            "paid": {"amount": str(amount), "asset": "tUSD8", "txHash": tx_hash},
-            "receipt": receipt,
-        }
-        QUOTES.remember(order_hex, body, receipt, signature, session_id=session_id)
+        # 5. The money has moved. Record the settlement *before* reading the data: `dataset()` goes
+        #    to the RPC and can fail, and if it did before this record existed the order would look
+        #    unsettled to `recover()` — the buyer would be told nothing was paid and pay again.
+        #    Recorded first, the same failure leaves a settled order whose body can be rebuilt.
         CHAIN.invalidate()  # the bars and the receipt table just changed
+        self._deliver_paid(order_hex, path, receipt, tx_hash, signature, session_id)
         refresh_state_async()
-        self._json(
-            200,
-            body,
-            {"X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(receipt).encode()).decode()},
-        )
 
     # -- demo controls (local only) -------------------------------------
     def _redownload(self, path: str, header: str) -> None:
@@ -1739,18 +1852,70 @@ class Handler(BaseHTTPRequestHandler):
             order_id=order_hex,
         )
 
+    # -- delivering a paid order -----------------------------------------
+    def _paid_body(self, order_hex: str, path: str, receipt: dict, tx_hash: str | None,
+                   signature: str, session_id: int) -> dict:
+        """Assemble the paid answer once the settlement itself is recorded.
+
+        The only step that can fail here is the data read, and it must not cost the buyer the sale:
+        when `dataset()` raises, the receipt still goes out (200) with `dataUnavailable` and a retry
+        hint, and no body is cached, so a `X-PAYMENT-REFETCH` for the same order re-reads the data
+        instead of telling the buyer that nothing was paid.
+        """
+        unavailable = None
+        try:
+            data = dataset(path, session_id)
+        except Exception as exc:
+            data, unavailable = None, _short(exc)
+            _warn("paid order %s settled but its data read failed (%s); handing back the receipt",
+                  order_hex[:12], unavailable)
+        body = {
+            "resource": path,
+            "data": data,
+            "paid": {"amount": receipt["amount"], "asset": "tUSD8", "txHash": tx_hash},
+            "receipt": receipt,
+        }
+        if unavailable is None:
+            QUOTES.remember(order_hex, body, receipt, signature, session_id=session_id)
+        else:
+            body["dataUnavailable"] = unavailable
+            body["retry"] = (
+                "the charge is settled and will not be taken again: GET this resource with "
+                "X-PAYMENT-REFETCH for the same orderId to fetch the data"
+            )
+        return body
+
+    def _deliver_paid(self, order_hex: str, path: str, receipt: dict, tx_hash: str | None,
+                      signature: str, session_id: int) -> bool:
+        """Write the settlement down, then the body, then the 200. Returns True when it was sent.
+
+        The order of the two writes is the point: the receipt is durable before anything that can
+        fail, so a crash or an RPC error here leaves a settled order that `recover()` can finish,
+        never an order that looks unpaid.
+        """
+        QUOTES.remember_settlement(order_hex, receipt, signature, session_id=session_id)
+        body = self._paid_body(order_hex, path, receipt, tx_hash, signature, session_id)
+        self._json(
+            200,
+            body,
+            {"X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(receipt).encode()).decode()},
+        )
+        return True
+
     def _rebuild_from_chain(self, path: str, order_hex: str, session_id: int):
         """Deliver a body the chain says was paid, even if the cached answer was lost.
 
-        Only for an order this merchant issued and claimed, by the session that claimed it, and only
-        when `receiptOf` holds a settlement for it. The body is then rebuilt from the same source the
-        first delivery used, so nothing is invented.
+        `receiptOf` is the authority: a stored receipt from this session, for this order id, paid
+        to this merchant at no less than the catalogue price of `path`. The caller has already
+        proved it holds the session key. The local quote, when it survived, may only make the test
+        stricter (it names the resource and the price that was quoted).
         """
         entry = QUOTES.entry(order_hex)
-        if not entry or entry.get("resource") != path or not entry.get("used"):
-            return None
-        if entry.get("sessionId") is None or int(entry["sessionId"]) != int(session_id):
-            return None
+        if entry is not None:
+            if entry.get("resource") != path:
+                return None
+            if entry.get("sessionId") is not None and int(entry["sessionId"]) != int(session_id):
+                return None
         order_id = bytes.fromhex(order_hex.removeprefix("0x"))
         try:
             r = CHAIN.tab.functions.receiptOf(int(session_id), order_id).call()
@@ -1761,7 +1926,10 @@ class Handler(BaseHTTPRequestHandler):
             return None  # no stored receipt: nothing was settled under this order
         # the receipt must be this merchant's sale at the quoted price: anyone can call charge()
         # with an order id the merchant issued, so a one-wei receipt to another payee proves nothing
-        if str(r[0]).lower() != MERCHANT_ADDRESS.lower() or amount < int(entry["price"]):
+        floor = int(RESOURCES[path]["price"])
+        if entry is not None and entry.get("price"):
+            floor = max(floor, int(entry["price"]))
+        if str(r[0]).lower() != MERCHANT_ADDRESS.lower() or amount < floor:
             return None
         receipt = {
             "scheme": "tab402-exact",
@@ -1775,15 +1943,8 @@ class Handler(BaseHTTPRequestHandler):
             "settledAt": int(r[4]),
             "recovered": "rebuilt from receiptOf after a lost response",
         }
-        body = {
-            "resource": path,
-            "data": dataset(path, session_id),
-            "paid": {"amount": str(amount), "asset": "tUSD8", "txHash": None},
-            "receipt": receipt,
-        }
-        QUOTES.remember(order_hex, body, receipt, "", session_id=session_id)
-        self._json(200, body, {"X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(receipt).encode()).decode()})
-        return True  # the response is already written: the caller must not fall through to a 402
+        # `_deliver_paid` writes the response, so the caller must not fall through to a 402
+        return self._deliver_paid(order_hex, path, receipt, None, "", session_id)
 
     def _receipt_or_none(self, tx_hash: str) -> dict | None:
         try:
@@ -1820,20 +1981,8 @@ class Handler(BaseHTTPRequestHandler):
             "sessionId": session_id,
             "settledAt": int(time.time()),
         }
-        body = {
-            "resource": path,
-            "data": dataset(path, session_id),
-            "paid": {"amount": str(amount), "asset": "tUSD8", "txHash": tx_hash},
-            "receipt": receipt,
-        }
-        QUOTES.remember(order_hex, body, receipt, signature, session_id=session_id)
         CHAIN.invalidate()
-        self._json(
-            200,
-            body,
-            {"X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(receipt).encode()).decode()},
-        )
-        return True
+        return self._deliver_paid(order_hex, path, receipt, tx_hash, signature, session_id)
 
     def _serve_if_pending(self, order_hex: str, path: str, price: int, session_id: int, payee: str,
                           amount: int, order_id: bytes, signature: str) -> bool:

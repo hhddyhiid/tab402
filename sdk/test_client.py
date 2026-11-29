@@ -25,7 +25,7 @@ from eth_account.messages import encode_typed_data  # noqa: E402
 
 from lib import tab402  # noqa: E402
 from sdk.tab402_client import (  # noqa: E402
-    PaymentRequired, SettlementUnknown, Tab402Client, Tab402Error,
+    DeliveryIncomplete, PaymentRequired, SettlementUnknown, Tab402Client, Tab402Error,
 )
 
 TAB = "0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5"
@@ -47,6 +47,39 @@ class FakeMerchant:
         self.orders: dict[str, str] = {}
         self.attempts: list[dict] = []
         self.paid: list[dict] = []
+        self.refetches: list[str] = []
+        # "ok": the data comes back; "incomplete": the charge settled but the data read failed
+        self.delivery = "ok"
+        # a merchant that could not record the order has spent nothing (503, charged: false)
+        self.store_error = False
+
+    def answer(self, path: str, payload: dict) -> tuple[int, dict, dict]:
+        """The paid answer: the body, or the receipt plus a dataUnavailable marker."""
+        receipt = {
+            "success": True,
+            "network": "qday-aevum-44005",
+            "txHash": "0x" + "ab" * 32,
+            "amount": payload["amount"],
+            "asset": "tUSD8",
+            "payTo": payload["payTo"],
+            "orderId": payload["orderId"],
+            "sessionId": payload["sessionId"],
+            "settledAt": int(time.time()),
+            "explorer": tab402.explorer_tx("0x" + "ab" * 32),
+        }
+        if self.delivery == "incomplete":
+            body = {
+                "resource": path,
+                "data": None,
+                "dataUnavailable": "rpc timeout",
+                "retry": "the charge is settled and will not be taken again: GET this resource "
+                         "with X-PAYMENT-REFETCH for the same orderId to fetch the data",
+                "receipt": receipt,
+            }
+        else:
+            body = {"resource": path, "data": {"mid": 1.23}, "paid": {"amount": payload["amount"]},
+                    "receipt": receipt}
+        return 200, body, {"X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(receipt).encode()).decode()}
 
     def terms(self, path: str) -> dict:
         order_id = "0x" + secrets.token_bytes(32).hex()
@@ -125,6 +158,16 @@ class _Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         m = self.merchant
         header = self.headers.get("X-PAYMENT")
+        refetch = self.headers.get("X-PAYMENT-REFETCH")
+        if not header and refetch:
+            # a re-download carries only the order id and a fresh proof: no second charge
+            m.refetches.append(refetch)
+            proof = json.loads(base64.b64decode(refetch))
+            payload = {"amount": str(m.price), "payTo": PAYEE, "orderId": proof["orderId"],
+                       "sessionId": str(proof["sessionId"])}
+            status, body, headers = m.answer(path, payload)
+            self._send(status, body, headers)
+            return
         if not header:
             terms = m.terms(path)
             self._send(
@@ -137,25 +180,14 @@ class _Handler(BaseHTTPRequestHandler):
         if not ok:
             self._send(402, {"error": why})
             return
+        if m.store_error:
+            self._send(503, {"error": "the merchant cannot record this order right now; nothing "
+                                      "was charged", "charged": False})
+            return
         payload = json.loads(base64.b64decode(header))
-        receipt = {
-            "success": True,
-            "network": "qday-aevum-44005",
-            "txHash": "0x" + "ab" * 32,
-            "amount": payload["amount"],
-            "asset": "tUSD8",
-            "payTo": payload["payTo"],
-            "orderId": payload["orderId"],
-            "sessionId": payload["sessionId"],
-            "settledAt": int(time.time()),
-            "explorer": tab402.explorer_tx("0x" + "ab" * 32),
-        }
-        m.paid.append(receipt)
-        self._send(
-            200,
-            {"resource": path, "data": {"mid": 1.23}, "paid": {"amount": payload["amount"]}},
-            {"X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(receipt).encode()).decode()},
-        )
+        status, body, headers = m.answer(path, payload)
+        m.paid.append(body["receipt"])
+        self._send(status, body, headers)
 
 
 class SDKTest(unittest.TestCase):
@@ -170,6 +202,54 @@ class SDKTest(unittest.TestCase):
 def _client(**kwargs) -> Tab402Client:
     return Tab402Client(SESSION_KEY, TAB, session_id=SESSION_ID, network=kwargs.pop("network", None),
                         max_price=kwargs.pop("max_price", PRICE), chain_id=CHAIN_ID, preflight=False, **kwargs)
+
+
+class IncompleteDeliveryTest(SDKTest):
+    """A charge that settled without its data is neither a purchase nor a refusal (#6)."""
+
+    def test_a_settled_charge_without_its_data_is_not_a_purchase(self):
+        self.merchant.delivery = "incomplete"
+        client = _client(network=self.base)
+        with self.assertRaises(DeliveryIncomplete) as ctx:
+            client.pay("/api/v1/market-signal")
+        err = ctx.exception
+        self.assertEqual(err.order_id, client.last_order_id)
+        self.assertTrue(err.resource.startswith("http"))
+        self.assertIsNotNone(err.receipt)  # the money moved, so the receipt is in hand
+        self.assertEqual(err.receipt.amount, str(PRICE))
+        self.assertIn("do not pay again", str(err))
+        self.assertEqual(len(self.merchant.paid), 1)
+
+    def test_recover_fetches_the_data_of_an_order_whose_body_was_missing(self):
+        client = _client(network=self.base)
+        self.merchant.delivery = "incomplete"
+        with self.assertRaises(DeliveryIncomplete) as ctx:
+            client.pay("/api/v1/market-signal")
+        self.merchant.delivery = "ok"
+        payment = client.recover(ctx.exception.resource, ctx.exception.order_id)
+        self.assertEqual(payment.body["data"], {"mid": 1.23})
+        self.assertEqual(payment.receipt.amount, str(PRICE))
+        self.assertEqual(len(self.merchant.paid), 1)  # recovering never charges again
+        self.assertEqual(len(self.merchant.refetches), 1)
+
+    def test_recover_says_so_while_the_data_source_is_still_down(self):
+        client = _client(network=self.base)
+        self.merchant.delivery = "incomplete"
+        with self.assertRaises(DeliveryIncomplete) as ctx:
+            client.pay("/api/v1/market-signal")
+        with self.assertRaises(DeliveryIncomplete):
+            client.recover(ctx.exception.resource, ctx.exception.order_id)
+        self.assertEqual(len(self.merchant.paid), 1)
+
+    def test_a_merchant_that_recorded_nothing_is_a_plain_retry(self):
+        """503 with `charged: false` must not send the agent hunting a payment that never happened."""
+        self.merchant.store_error = True
+        client = _client(network=self.base)
+        with self.assertRaises(Tab402Error) as ctx:
+            client.pay("/api/v1/market-signal")
+        self.assertNotIsInstance(ctx.exception, SettlementUnknown)
+        self.assertIn("nothing was charged", str(ctx.exception))
+        self.assertEqual(self.merchant.paid, [])
 
 
 class PaymentFlowTest(SDKTest):

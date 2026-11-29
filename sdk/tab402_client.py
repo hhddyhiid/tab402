@@ -76,6 +76,24 @@ class SettlementUnknown(Tab402Error):
         self.resource = resource
 
 
+class DeliveryIncomplete(Tab402Error):
+    """The charge settled, but the merchant could not attach the paid data to the answer.
+
+    The money is spent and the receipt is in hand, so paying again would buy the same call twice.
+    `recover(url, order_id)` re-reads the merchant's data for this order without a second payment;
+    the merchant keeps the order settled, so it can be retried as often as the data source is down.
+    """
+
+    def __init__(self, reason: str, order_id: str, resource: str, receipt: "Receipt | None" = None):
+        super().__init__(
+            f"the payment for {order_id} settled but its data did not arrive ({reason}); "
+            f"call recover({resource!r}, {order_id!r}) — do not pay again"
+        )
+        self.order_id = order_id
+        self.resource = resource
+        self.receipt = receipt
+
+
 @dataclass
 class Receipt:
     """The merchant's `X-PAYMENT-RESPONSE`: what settled, where, and for which order."""
@@ -352,7 +370,22 @@ class Tab402Client:
             except Exception:
                 receipt = None
         self.steps = [f"GET {url} with X-PAYMENT-REFETCH for {order_id[:12]}…", "200 → recovered body"]
-        return Payment(body=body, receipt=receipt, resource=path, steps=self.steps)
+        payment = Payment(body=body, receipt=receipt, resource=path, steps=self.steps)
+        return self._delivered(payment, url, order_id)
+
+    def _delivered(self, payment: Payment, url: str, order_id: str) -> Payment:
+        """Accept a 200 only if it actually carries the paid data.
+
+        A merchant whose charge settled but whose data source failed answers 200 with the receipt
+        and `dataUnavailable` (see the server's delivery order). That is not a purchase: calling it
+        one would hand the agent `None` as if it had been paid for, and calling it a refusal would
+        make it pay twice. It raises `DeliveryIncomplete`, which names the order to recover.
+        """
+        body = payment.body if isinstance(payment.body, dict) else {}
+        unavailable = body.get("dataUnavailable")
+        if unavailable and body.get("data") is None:
+            raise DeliveryIncomplete(str(unavailable), order_id, url, payment.receipt)
+        return payment
 
     def _expected_chain(self) -> int:
         if self.chain_id is None:
@@ -448,6 +481,13 @@ class Tab402Client:
                     self.last_order_id, url,
                 )
             if status >= 500:
+                # a merchant that says it could not even record the order has charged nothing, so
+                # this is a plain retry — telling the caller to "recover" would send it hunting a
+                # payment that does not exist
+                if body.get("charged") is False:
+                    raise Tab402Error(
+                        f"merchant could not record the order ({reason}); nothing was charged, retry"
+                    )
                 raise SettlementUnknown(
                     f"merchant answered {status} ({reason}); order {self.last_order_id} may still land",
                     self.last_order_id, url,
@@ -464,13 +504,14 @@ class Tab402Client:
             except Exception:
                 receipt = None
         self.steps.append("200 → paid body delivered" + (f" (tx {receipt.tx_hash[:12]}…)" if receipt else ""))
-        return Payment(
+        payment = Payment(
             body=body,
             receipt=receipt,
             amount=int(terms["maxAmountRequired"]),
             resource=path,
             steps=self.steps,
         )
+        return self._delivered(payment, url, self.last_order_id)
 
     def fetch(self, resource: str) -> dict:
         """The three-line UX: buy the resource and return its body. Raises on refusal."""

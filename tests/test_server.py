@@ -108,6 +108,21 @@ def _fake_tab(fee: int = 0, amount: int = PRICE, payee: str = PAYEE) -> SimpleNa
     )
 
 
+def _boom(*_args, **_kwargs):
+    """A data source that is down: `dataset()` pointed at an unreachable node."""
+    raise RuntimeError("rpc timeout")
+
+
+class _TxHash:
+    """The shape `tab402.send` returns: a hash object the handler prints as 0x…"""
+
+    def __init__(self, value: str) -> None:
+        self.value = value
+
+    def to_0x_hex(self) -> str:
+        return self.value
+
+
 class QuotesTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -187,6 +202,66 @@ class QuotesTest(unittest.TestCase):
             self.assertEqual(self.q.pending_tx(first), "0x" + "11" * 32)
         finally:
             merchant.Quotes.MAX_ENTRIES = old
+
+    # -- the store is the merchant's only memory of money that moved (#5) --
+    def _blocked_path(self, directory: str) -> Path:
+        """A store path whose parent is a *file*: every write fails like a full or broken disk."""
+        blocked = Path(directory) / "blocked"
+        blocked.write_text("not a directory")
+        return blocked / "quotes.json"
+
+    def test_a_claim_that_cannot_be_saved_is_rolled_back(self):
+        """A reservation a restart cannot see must not be made: the buyer would look unpaid."""
+        with tempfile.TemporaryDirectory() as d:
+            good = Path(d) / "quotes.json"
+            q = merchant.Quotes(good)
+            order = q.issue(RESOURCE, PRICE, ttl=240)
+            q._path = self._blocked_path(d)
+            with self.assertRaises(merchant.StoreError):
+                q.claim(order, RESOURCE, PRICE, session_id=SESSION_ID)
+            self.assertFalse(q.health()["ok"])  # the failure is reported, not swallowed
+            # rolled back exactly: still claimable, and no session was left behind on it
+            self.assertEqual(q.check(order, RESOURCE, PRICE), (True, ""))
+            self.assertNotIn("sessionId", q.entry(order))
+            # once the disk works again the same claim goes
+            q._path = good
+            self.assertTrue(q.claim(order, RESOURCE, PRICE, session_id=SESSION_ID)[0])
+            self.assertEqual(merchant.Quotes(good).check(order, RESOURCE, PRICE)[1],
+                             "order id already settled")
+
+    def test_a_write_failure_after_a_charge_is_reported_not_swallowed(self):
+        """The money has moved: deliver from memory, but say out loud that it is not on disk."""
+        with tempfile.TemporaryDirectory() as d:
+            q = merchant.Quotes(Path(d) / "quotes.json")
+            order = q.issue(RESOURCE, PRICE, ttl=240)
+            self.assertTrue(q.claim(order, RESOURCE, PRICE, session_id=SESSION_ID)[0])
+            q._path = self._blocked_path(d)
+            receipt = {"txHash": "0x" + "12" * 32, "amount": str(PRICE)}
+            q.remember_settlement(order, receipt, "0xsig", session_id=SESSION_ID)  # must not raise
+            health = q.health()
+            self.assertFalse(health["ok"])
+            self.assertIn("blocked", health["lastError"])
+            self.assertEqual(health["notDurable"], 1)
+            self.assertIs(q.entry(order)["durable"], False)
+            # the settled order still answers while the process lives
+            self.assertEqual(q.check(order, RESOURCE, PRICE)[1], "order id already settled")
+            self.assertEqual(q.entry(order)["settled"]["txHash"], "0x" + "12" * 32)
+
+    def test_a_corrupt_store_is_kept_aside(self):
+        """A damaged file may hold the only record of a settled charge: never overwrite it."""
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "quotes.json"
+            path.write_text("{not json")
+            q = merchant.Quotes(path)
+            self.assertIsNone(q.entry("0x" + "ab" * 32))
+            self.assertFalse(q.health()["ok"])
+            kept = list(Path(d).glob("quotes.json.corrupt-*"))
+            self.assertEqual(len(kept), 1)
+            self.assertEqual(kept[0].read_text(), "{not json")
+            order = q.issue(RESOURCE, PRICE, ttl=240)
+            self.assertTrue(q.claim(order, RESOURCE, PRICE)[0])
+            self.assertTrue(path.exists())
+            self.assertTrue(q.health()["ok"])  # the next successful write clears the fault
 
 
 class Erc1271Test(unittest.TestCase):
@@ -302,6 +377,111 @@ class DeliverSettledTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(body["paid"]["txHash"], "0x" + "55" * 32)
         self.assertIn("X-PAYMENT-RESPONSE", headers)
+
+
+class PaidDeliveryTest(unittest.TestCase):
+    """A charge that landed is delivered even when the data read that follows it fails (#6)."""
+
+    def setUp(self):
+        merchant.QUOTES = merchant.Quotes()
+        self._dataset = merchant.dataset
+        self.addCleanup(setattr, merchant, "dataset", self._dataset)
+        self.order = "0x" + "77" * 32
+        merchant.QUOTES._quotes[self.order] = {
+            "resource": RESOURCE, "price": PRICE, "expiresAt": int(time.time()) + 240, "used": False,
+        }
+        self.receipt = {"txHash": "0x" + "55" * 32, "amount": str(PRICE), "orderId": self.order}
+
+    def _handler(self) -> merchant.Handler:
+        h = object.__new__(merchant.Handler)
+        h._json = lambda code, body, headers=None: setattr(h, "sent", (code, body, headers))
+        return h
+
+    def _deliver(self, h) -> bool:
+        return h._deliver_paid(self.order, RESOURCE, self.receipt, "0x" + "55" * 32, "0xsig", SESSION_ID)
+
+    def test_a_failed_data_read_still_hands_back_the_receipt(self):
+        """The money is gone either way: a broken RPC read must not also cost the buyer the sale."""
+        merchant.dataset = _boom
+        h = self._handler()
+        self.assertTrue(self._deliver(h))
+        code, body, headers = h.sent
+        self.assertEqual(code, 200)
+        self.assertIsNone(body["data"])
+        self.assertIn("rpc timeout", body["dataUnavailable"])
+        self.assertIn("X-PAYMENT-REFETCH", body["retry"])
+        self.assertIn("X-PAYMENT-RESPONSE", headers)
+        self.assertEqual(body["paid"]["txHash"], "0x" + "55" * 32)
+        entry = merchant.QUOTES.entry(self.order)
+        self.assertEqual(entry["settled"]["txHash"], "0x" + "55" * 32)  # the sale is recorded
+        self.assertIsNone(entry.get("result"))  # …but an incomplete body is never cached
+        self.assertIsNone(merchant.QUOTES.pending_tx(self.order))  # and it is not "pending"
+        self.assertEqual(merchant.QUOTES.check(self.order, RESOURCE, PRICE)[1], "order id already settled")
+
+    def test_the_settlement_is_written_before_the_data_is_read(self):
+        """A crash between the two must leave a settled order, not an unpaid-looking one."""
+        seen = {}
+
+        def dataset_that_looks(path, session_id=None):
+            seen["entry"] = merchant.QUOTES.entry(self.order)
+            return {"mid": 1}
+
+        merchant.dataset = dataset_that_looks
+        self._deliver(self._handler())
+        self.assertTrue(seen["entry"]["used"])
+        self.assertEqual(seen["entry"]["settled"]["txHash"], "0x" + "55" * 32)
+
+    def _chain_with_receipt(self, row) -> SimpleNamespace:
+        return SimpleNamespace(
+            w3=SimpleNamespace(eth=SimpleNamespace(chain_id=44005)),
+            tab=SimpleNamespace(functions=SimpleNamespace(
+                receiptOf=lambda sid, oid: SimpleNamespace(call=lambda: row))),
+            invalidate=lambda: None, lock=threading.Lock(),
+            balance=lambda: 0, receipts=lambda: [],
+        )
+
+    def test_the_rebuild_reads_the_data_again_and_answers_with_it(self):
+        merchant.dataset = _boom
+        self._deliver(self._handler())
+        merchant.dataset = lambda path, session_id=None: {"mid": 1}
+        original = merchant.CHAIN
+        merchant.CHAIN = self._chain_with_receipt((PAYEE, SESSION_ADDRESS, PRICE, 7_500, 1_795_944_000))
+        try:
+            h = self._handler()
+            self.assertTrue(h._rebuild_from_chain(RESOURCE, self.order, SESSION_ID))
+        finally:
+            merchant.CHAIN = original
+        self.assertEqual(h.sent[0], 200)
+        self.assertEqual(h.sent[1]["data"], {"mid": 1})
+        self.assertEqual(h.sent[1]["receipt"]["recovered"],
+                         "rebuilt from receiptOf after a lost response")
+
+    def test_a_rebuild_does_not_need_the_local_quote(self):
+        """A store that lost the entry (failed write, wiped state dir) must not hide a settled sale."""
+        merchant.QUOTES._quotes.clear()
+        original = merchant.CHAIN
+        merchant.CHAIN = self._chain_with_receipt((PAYEE, SESSION_ADDRESS, PRICE, 0, 1_795_944_000))
+        try:
+            h = self._handler()
+            self.assertTrue(h._rebuild_from_chain(RESOURCE, self.order, SESSION_ID))
+        finally:
+            merchant.CHAIN = original
+        self.assertEqual(h.sent[0], 200)
+        self.assertIn("data", h.sent[1])
+
+    def test_a_rebuild_without_a_quote_still_checks_the_payee_and_the_price(self):
+        """Anyone can call charge() with an order id we issued: the receipt itself must be ours."""
+        merchant.QUOTES._quotes.clear()
+        for row in ((PAYEE, SESSION_ADDRESS, 1, 0, 1_795_944_000),
+                    ("0x" + "99" * 20, SESSION_ADDRESS, PRICE, 0, 1_795_944_000)):
+            original = merchant.CHAIN
+            merchant.CHAIN = self._chain_with_receipt(row)
+            try:
+                h = self._handler()
+                self.assertIsNone(h._rebuild_from_chain(RESOURCE, self.order, SESSION_ID))
+            finally:
+                merchant.CHAIN = original
+            self.assertFalse(hasattr(h, "sent"))
 
 
 class ReceiptSplitTest(unittest.TestCase):
@@ -578,6 +758,140 @@ class PaymentRequestTest(unittest.TestCase):
         code, _, body = self._get(_payment(signature, order, deadline=deadline))
         self.assertEqual(code, 402)
         self.assertEqual(body["error"], "expired quote")
+
+
+class SettledPurchaseTest(unittest.TestCase):
+    """HTTP end to end: one charge, and a sale that can be recovered when the read fails (#6)."""
+
+    @classmethod
+    def setUpClass(cls):
+        merchant.QUOTES = merchant.Quotes()
+        cls.httpd = merchant.Server(("127.0.0.1", 0), merchant.Handler)
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def setUp(self):
+        merchant.QUOTES = merchant.Quotes()
+        self.paid: dict[bytes, tuple] = {}
+        tab = _fake_tab(fee=0)
+        tab.functions = SimpleNamespace(
+            orderUsed=lambda sid, oid: SimpleNamespace(call=lambda: oid in self.paid),
+            charge=lambda *a, **k: SimpleNamespace(call=lambda *a, **k: None),
+            receiptOf=lambda sid, oid: SimpleNamespace(call=lambda: self.paid[oid]),
+        )
+        self._saved = (merchant.CHAIN, merchant.tab402.session, merchant.tab402.preview,
+                       merchant.tab402.charge, merchant.dataset, merchant.refresh_state_async,
+                       merchant.QUOTES)
+        merchant.CHAIN = SimpleNamespace(
+            w3=SimpleNamespace(eth=SimpleNamespace(chain_id=44005)),
+            tab=tab, lock=threading.Lock(),
+            relayer=SimpleNamespace(address="0x" + "22" * 20),
+            invalidate=lambda: None, balance=lambda: 0, receipts=lambda: [],
+        )
+        merchant.tab402.session = lambda t, sid: {
+            "key": SESSION_ADDRESS, "id": sid, "depth": 1, "perChargeCap": 500_000,
+        }
+        merchant.tab402.preview = lambda t, sid, payee, amount: (0, 0)
+        merchant.tab402.charge = self._charge
+        merchant.refresh_state_async = lambda: None
+
+    def tearDown(self):
+        (merchant.CHAIN, merchant.tab402.session, merchant.tab402.preview,
+         merchant.tab402.charge, merchant.dataset, merchant.refresh_state_async,
+         merchant.QUOTES) = self._saved
+
+    def _charge(self, w3, relayer, tab, session_id, payee, amount, order_id, deadline, memo, signature,
+                gas: int = 400_000, on_broadcast=None):
+        tx = "0x" + "55" * 32
+        if on_broadcast is not None:
+            on_broadcast(tx)
+        self.paid[order_id] = (payee, SESSION_ADDRESS, amount, 0, int(time.time()))
+        return {"status": 1, "blockNumber": 9, "transactionHash": _TxHash(tx),
+                "logs": [_charged_log(session_id, payee, amount, order_id)], "gasUsed": 100_000}
+
+    def _get(self, payment: str | None = None, refetch: str | None = None) -> tuple[int, dict, dict]:
+        req = urllib.request.Request(self.base + RESOURCE)
+        if payment:
+            req.add_header("X-PAYMENT", payment)
+        if refetch:
+            req.add_header("X-PAYMENT-REFETCH", refetch)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, dict(resp.headers), json.loads(resp.read() or b"{}")
+        except urllib.error.HTTPError as exc:
+            return exc.code, dict(exc.headers), json.loads(exc.read() or b"{}")
+
+    def _pay(self) -> tuple[str, str, int]:
+        """Ask for a quote and sign it, without sending the payment yet."""
+        code, _, body = self._get()
+        self.assertEqual(code, 402)
+        order = body["accepts"][0]["orderId"]
+        deadline = int(time.time()) + 120
+        return order, _sign(order, deadline), deadline
+
+    def _proof(self, order: str) -> str:
+        proof = tab402.sign_refetch(
+            SESSION_KEY, TAB, CHAIN_ID, SESSION_ID, bytes.fromhex(order.removeprefix("0x"))
+        )
+        return base64.b64encode(json.dumps(proof).encode()).decode()
+
+    def test_one_charge_survives_a_failed_data_read_and_still_recovers_the_data(self):
+        merchant.dataset = _boom  # the RPC the paid data comes from is down
+        order, signature, deadline = self._pay()
+        code, headers, body = self._get(payment=_payment(signature, order, deadline=deadline))
+        self.assertEqual(code, 200)  # the old code dropped the connection here
+        self.assertIsNone(body["data"])
+        self.assertIn("rpc timeout", body["dataUnavailable"])
+        self.assertIn("X-PAYMENT-RESPONSE", headers)
+        self.assertEqual(len(self.paid), 1)  # charged exactly once
+
+        # the same payment without a fresh proof releases nothing, and no new order is quoted
+        code, _, body = self._get(payment=_payment(signature, order, deadline=deadline))
+        self.assertEqual(code, 402)
+        self.assertEqual(body["accepts"][0]["orderId"], order)
+        self.assertEqual(len(self.paid), 1)
+
+        # with a proof, while the data source is still down: still the receipt, never a new order
+        code, _, body = self._get(refetch=self._proof(order))
+        self.assertEqual(code, 200)
+        self.assertIsNone(body["data"])
+        self.assertIn("rpc timeout", body["dataUnavailable"])
+
+        # the data source is back: the same order id now yields the paid data, no second charge
+        merchant.dataset = lambda path, session_id=None: {"mid": 1}
+        code, headers, body = self._get(refetch=self._proof(order))
+        self.assertEqual(code, 200)
+        self.assertEqual(body["data"], {"mid": 1})
+        self.assertEqual(body["receipt"]["amount"], str(PRICE))
+        self.assertEqual(len(self.paid), 1)
+        # and the cached answer serves the next read too
+        code, _, body = self._get(refetch=self._proof(order))
+        self.assertEqual(body["data"], {"mid": 1})
+
+    def test_a_store_that_cannot_be_written_refuses_before_any_charge(self):
+        """A claim nobody can read back after a restart is refused, and it costs nothing (#5)."""
+        with tempfile.TemporaryDirectory() as d:
+            blocked = Path(d) / "blocked"
+            blocked.write_text("not a directory")
+            store = merchant.Quotes(Path(d) / "quotes.json")
+            merchant.QUOTES = store
+            order, signature, deadline = self._pay()
+            store._path = blocked / "quotes.json"
+            code, _, body = self._get(payment=_payment(signature, order, deadline=deadline))
+            self.assertEqual(code, 503)
+            self.assertIs(body["charged"], False)
+            self.assertEqual(self.paid, {})  # nothing reached the chain
+            # the quote was rolled back: the same signature still pays once the store works
+            store._path = Path(d) / "quotes.json"
+            code, _, body = self._get(payment=_payment(signature, order, deadline=deadline))
+            self.assertEqual(code, 200)
+            self.assertEqual(len(self.paid), 1)
 
 
 class VerifyReceiptTest(unittest.TestCase):
