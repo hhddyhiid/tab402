@@ -38,6 +38,12 @@ sys.path.insert(0, str(ROOT))
 from eth_account import Account  # noqa: E402
 from lib import tab402  # noqa: E402
 
+
+def _label(text: str) -> bytes:
+    """A human-readable bytes32 tag: ASCII, zero-padded, so the dashboard shows the purpose."""
+    raw = text.encode("ascii", "replace")[:32]
+    return raw.ljust(32, b"\x00")
+
 FORK_PORT = 8555
 FORK_CHAIN_ID = 440050
 
@@ -241,9 +247,9 @@ class Demo:
             ROOT_POLICY["epochLength"],
             expiry,
             ROOT_POLICY["allowDelegate"],
-            tab402.Web3.keccak(text="research-agent"),
+            _label("research-agent"),
         )
-        rc = tab402.send(w3, owner, tab.functions.openSession(agent_a.address, 0, policy, []), gas=500_000)
+        rc = tab402.send(w3, owner, tab.functions.openSession(agent_a.address, 0, policy, [merchant.address]), gas=500_000)
         self.tx(
             "open root session for agent A",
             rc,
@@ -261,7 +267,7 @@ class Demo:
             CHILD_POLICY["epochLength"],
             int(time.time()) + CHILD_POLICY["expiryDays"] * 86400,
             CHILD_POLICY["allowDelegate"],
-            tab402.Web3.keccak(text="subcontractor-agent"),
+            _label("subcontractor-agent"),
         )
         rc = tab402.send(w3, agent_a, tab.functions.openSession(agent_b.address, 1, child_policy, [merchant.address]), gas=500_000)
         self.tx(
@@ -375,6 +381,23 @@ class Demo:
             bool(replay) and replay["status"] == 200 and second == 200 and same_tx,
         )
         purchases.append({"agent": "A", "resource": "/api/v1/market-signal", "replay": True, "first": replay["status"], "second": second})
+        # 3b. the receipt store is only for the exact signature that paid: a forged copy is refused
+        forged_status = None
+        if replay and replay.get("header"):
+            try:
+                payload = json.loads(base64.b64decode(replay["header"]))
+                sig = str(payload.get("signature", ""))
+                payload["signature"] = sig[:-2] + ("00" if sig[-2:] != "00" else "01")
+                forged = base64.b64encode(json.dumps(payload).encode()).decode()
+                forged_status, _h3, _b3 = self._http(f"{base}/api/v1/market-signal", payment=forged)
+            except Exception:
+                forged_status = None
+        self.step(
+            "forged replay of a settled payment",
+            f"same order id with a mangled signature -> HTTP {forged_status} (402 expected)",
+            forged_status == 402,
+        )
+
         if replay and replay.get("payment"):
             self.txs.append(
                 {

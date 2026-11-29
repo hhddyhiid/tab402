@@ -91,12 +91,14 @@ class Agent:
                 body = resp.read(MAX_RESPONSE).decode()
                 return resp.status, dict(resp.headers), json.loads(body) if body else {}
         except urllib.error.HTTPError as exc:
-            body = exc.read().decode()
+            body = exc.read(MAX_RESPONSE).decode(errors="replace")
             try:
                 payload = json.loads(body)
             except json.JSONDecodeError:
-                payload = {"raw": body}
+                payload = {"raw": body[:400]}
             return exc.code, dict(exc.headers), payload
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
+            return 0, {}, {"error": f"request failed: {str(exc)[:200]}"}
 
     # ------------------------------------------------------------------
     def buy(self, server: str, resource: str, max_price: int | None = None) -> BuyResult:
@@ -124,7 +126,7 @@ class Agent:
             Step(
                 2,
                 "challenge",
-                f"402 from {network}: {tab402.fmt(price)} tUSD8 to {payee[:10]}… for {accepts.get('resource', resource)}",
+                f"402 from {network}: {tab402.fmt(price)} tUSD8 to {str(payee)[:10]}… for {accepts.get('resource', resource)}",
             )
         )
 
@@ -133,9 +135,13 @@ class Agent:
         problems = []
         if max_price is not None and price > max_price:
             problems.append(f"challenge asks {tab402.fmt(price)}, above the {tab402.fmt(max_price)} ceiling")
-        if accepts.get("chainId") not in (None, self.w3.eth.chain_id):
+        if not payee or not isinstance(payee, str):
+            problems.append("challenge has no payee")
+        if accepts.get("chainId") != self.w3.eth.chain_id:
             problems.append(f"chain id {accepts.get('chainId')} is not {self.w3.eth.chain_id}")
-        if accepts.get("tab") and accepts["tab"].lower() != self.tab.address.lower():
+        if not accepts.get("tab"):
+            problems.append("challenge does not name the tab")
+        elif str(accepts["tab"]).lower() != self.tab.address.lower():
             problems.append("challenge is for another tab")
         try:
             order_id = bytes.fromhex(str(accepts["orderId"]).removeprefix("0x"))
@@ -220,13 +226,22 @@ def _main() -> int:
     ap.add_argument("--server", default=os.environ.get("TAB402_SERVER", "http://127.0.0.1:8402"))
     ap.add_argument("--agent", default="a", choices=["a", "b"])
     ap.add_argument("--resource", default="/api/v1/market-signal")
+    ap.add_argument("--max-price", type=float, default=None,
+                    help="ceiling in tUSD8; defaults to the session's per-charge cap")
     args = ap.parse_args()
 
     suffix = args.agent.upper()
     key = os.environ[f"AGENT_{suffix}_KEY"]
     session_id = int(os.environ[f"AGENT_{suffix}_SESSION"])
     agent = Agent(args.agent, key, session_id, os.environ["RPC_URL"], os.environ["TAB_ADDRESS"])
-    result = agent.buy(args.server, args.resource)
+    # A hand-run agent still gets a ceiling: never sign above the session's own per-charge cap.
+    ceiling = args.max_price
+    if ceiling is None:
+        try:
+            ceiling = int(tab402.session(agent.tab, session_id)["perChargeCap"]) / 1e6
+        except Exception:
+            ceiling = None
+    result = agent.buy(args.server, args.resource, max_price=ceiling)
     print(json.dumps(result.as_dict(), indent=2, ensure_ascii=False))
     return 0 if result.ok else 1
 

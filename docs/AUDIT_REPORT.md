@@ -1,35 +1,40 @@
-# Tab402 — independent security audit and post-audit hardening
+# Tab402 — security review and post-review hardening
 
 **Date:** 2026-11-29
 **Scope:** `contracts/src/SpendTab.sol`, `contracts/src/SpendTabFactory.sol`, `server/app.py`,
 `agent/agent.py`, `lib/tab402.py`, `web/*`, plus the documentation and on-chain evidence.
+**How it was produced:** this is an AI-assisted review, not a third-party audit firm's report.
+Several frontier models were pointed at the repository with different briefs and their findings
+were treated as hypotheses: a finding entered this document only when the code showed it or a
+Foundry test reproduced it. What a reader should take from it is the reproduction and the fix, not
+the reviewer's name.
+
 **Result in one line:** no way was found to move funds outside a session's policy, to replay a
 settlement, or to forge a charge. Eleven contract issues (three of them able to hurt an owner who
-trusted a session key) and ten off-chain issues were reproduced, fixed and re-verified; two
-residual risks are documented and accepted. The fixed build is what is deployed on QDay Aevum
-testnet and what every command in this repository now points at.
+trusted a session key) and ten off-chain issues were reproduced, fixed and re-verified; the
+residual risks are listed in §5. The fixed build is what is deployed on QDay Aevum testnet and
+what every command in this repository points at.
 
 ---
 
-## 1. How this audit was run
+## 1. How the review was run
 
-| Round | Reviewer | Model / route | Covered | Outcome |
+| Round | Route | Model family | Covered | Outcome |
 |---|---|---|---|---|
-| 1 | XingChi | `gpt-6.1-sol` (Codex-compatible Responses API) | `SpendTab` + factory, adversarial: session keys, relayer, ordering, timing | 11 findings, no over-spend path |
-| 2 | Antigravity | `gemini-4-hydrogen-xhigh` | independent second opinion on the same contracts | 11 findings, 3 ranked High, converged with round 1 on the same three |
-| 3 | XingChi | `gpt-6.1-sol` | merchant server, agent client, EIP-712 helper | 10 findings (T01–T10) |
-| 4 | AgentRouter | `gpt-6.2-astra` | same off-chain review, independent route | 10 findings; four attempts were needed because the model spent its output budget on reasoning (16 k, 12 k, 30 k and 40 k attempts, one HTTP 504) |
-| 5 | Antigravity | `claude-opus-4-6-thinking` | front-end design pass (XSS surface, layout, a11y) | design plan, implemented in round 6 |
-| 6 | Antigravity | `gemini-4-hydrogen-xhigh` | front-end rebuild of `web/` | new dashboard, reviewed and patched by hand |
-| 7 | XingChi | `gpt-6.1-sol` | verification of the rewritten contract | F2/F10 flagged incomplete → fixed |
-| 8 | XingChi | `gpt-6.1-sol` | final verification pass on the deployed source | 3 of 5 claims confirmed, 2 gaps (F1, F2 below), verdict recorded |
+| 1 | GPT-class assistant API | `gpt-6.1-sol` | `SpendTab` + factory, adversarial: session keys, relayer, ordering, timing | 11 findings, no over-spend path |
+| 2 | Antigravity CLI | Gemini 4 Hydrogen (xhigh) | independent second opinion on the same contracts | 11 findings, 3 ranked High, converged with round 1 on the same three |
+| 3 | GPT-class assistant API | `gpt-6.1-sol` | merchant server, agent client, EIP-712 helper | 10 findings (T01–T10) |
+| 4 | Second assistant API | `gpt-6.2-astra` | same off-chain review, independent route | 10 findings, same core list |
+| 5 | Antigravity CLI | Claude Opus 4.6 (thinking) | front-end design pass (XSS surface, layout, a11y) | design plan, implemented in round 6 |
+| 6 | Antigravity CLI | Gemini 4 Hydrogen (xhigh) | front-end rebuild of `web/` | new dashboard, reviewed and patched by hand |
+| 7 | GPT-class assistant API | `gpt-6.1-sol` | verification of the rewritten contract | F2/F10 flagged incomplete → fixed |
+| 8 | GPT-class assistant API | `gpt-6.1-sol` | final verification pass on the deployed source | verdict recorded; two gaps closed afterwards |
+| 9 | Antigravity CLI + Grok CLI | Gemini 4 Neon (xhigh), Claude Opus 5.5, Grok | mock judging pass against ~125 submitted builds (see `docs/COMPETITIVE_REVIEW.md`) | ranking estimate, gap list; fixes below |
 | — | Self-review | — | every claim below reproduced locally before being acted on | see §2–§4 |
 
-Every external report was treated as a hypothesis: a finding entered this document only when the
-code showed it or a Foundry test reproduced it. Where a reviewer was wrong, §4 says so. Model
-routing was chosen deliberately: the Google families on Antigravity carry separate quotas
-(`h`/`a` prefixes across two accounts), so the heavy passes ran on `gemini-4-hydrogen-xhigh` and
-`claude-opus-4-6-thinking` was used once, for the design pass.
+Every external report was treated as a hypothesis, and where a reviewer was wrong §4 says so.
+The mock-judging round is what produced the two server fixes in §3 (T11, T12), the ERC-1271 test,
+and the adversarial on-chain run (`evidence/ADVERSARIAL_RUN.md`).
 
 ## 2. Contract findings
 
@@ -83,6 +88,11 @@ Rounds 3 and 4 produced the same core list; where they differed, both are noted.
 | T08 | Medium | `/api/state` did three RPC calls per session per poll, and concurrent cache misses duplicated log scans | whole-page snapshot cached for 3 s, receipts cached for 5 s behind a single lock |
 | T09 | Medium | the agent read unbounded response bodies and did not bound its own work | 1 MiB cap, typed validation of the challenge, transport errors returned as a structured `BuyResult` |
 | T10 | Medium | nonce allocation used confirmed state; the RPC URL (which can contain a provider key) was published in `/api/state` | `"pending"` nonce everywhere; the URL is redacted when it carries a key, and errors are trimmed to one bounded line |
+| T11 | **High** (round 9) | a settled payment's body was returned from the receipt store **before** the signature was checked. The order id and the resource memo are public (the id is an indexed `Charged` topic), so anyone watching the chain could read the paid data for free with an arbitrary signature string until the quote expired | the cached answer is released only after the recovered signer equals the session key, and only to the exact signature that paid (`Quotes.recall(orderId, resource, signature)`); `ops/demo.py` now sends a mangled-signature replay and expects 402 |
+| T12 | **High** (round 9) | after a broadcast whose receipt was lost, the quote stayed `used` with no stored result, so the buyer's retry got "order id already settled" — money spent, data never delivered | the retry looks up the broadcast hash, verifies the matching `Charged` event and delivers the data (`_deliver_settled`); a reverted broadcast releases the quote instead of pretending it is pending |
+| T13 | Medium (round 9) | `_has_charged_event` matched session and order id but not the payee or amount, so a receipt for another payee/amount with the same order id would have been accepted | payee topic (ABI-padded) and the amount word are compared too |
+| T14 | Medium (round 9) | `revoke`/`withdraw` answered HTTP 200 even when the transaction reverted, and the dashboard printed success; the withdraw button was hard-coded to 1.00 tUSD8 | the endpoints answer 502 on a reverted tx, the dashboard withdraws the live balance, and `withdraw` clamps to what is available |
+| T15 | Low (round 9) | a token-protected instance (`DEMO_ADMIN_TOKEN`) had no way to send the header, so its buttons were dead | the page reads `?token=` once, keeps it in `sessionStorage` and sends `X-Demo-Token` |
 
 Also added: a start-up preflight (chain id, deployed code at the tab address, token agreement),
 8 KiB request-body and `X-PAYMENT` caps, JSON parse guards, `nosniff`/`no-referrer`/self-only CSP,
@@ -125,11 +135,12 @@ Kept for honesty; none of these changed code.
 
 | Check | Result |
 |---|---|
-| `forge test` (unit, boundary, permission, fuzz, live fork) | **57 passed, 0 failed** (`TEST_REPORT.md`, `evidence/forge-test.log`) |
-| Local fork demo (`ops/demo.py`) | 21 steps, **0 unexpected**: 4 settlements, per-charge refusal, idempotent replay, window refusal, revocation, withdrawal |
+| `forge test` (unit, boundary, permission, fuzz, live fork) | **59 passed, 0 failed** (`TEST_REPORT.md`, `evidence/forge-test.log`) |
+| Local fork demo (`ops/demo.py`) | 22 steps, **0 unexpected**: 4 settlements, per-charge refusal, idempotent replay, forged-replay refusal, window refusal, revocation, withdrawal |
+| Adversarial run (`ops/adversarial_run.py`) | 13 steps, 3 mined refusals: `PerChargeCapExceeded(4, 250000, 100000)`, `PayeeNotAllowed(3, 0x…dEaD)`, `SessionInactive(3)` after the parent was revoked (`evidence/ADVERSARIAL_RUN.md`) |
 | Live testnet deployment and flow (`ops/testnet_run.py --fresh`) | 23 steps, **0 unexpected**: 5 `Charged` receipts, 1.25 tUSD8 to the merchant, 0.50 withdrawn, nothing stranded (`evidence/ONCHAIN_RUN.md`) |
 | Source ↔ deployment | the repository compiles to exactly the CREATE2 address deployed by the factory (checked for the deployed build: `keccak(0xff ++ factory ++ salt ++ keccak(initcode))` = the tab address) |
-| Event accounting | 5 `Charged`, 1 `SessionOpened`, 2 `SessionRevoked`, 1 `Withdrawn` on the deployed tab match the README table |
+| Event accounting | 5 `Charged`, 2 `SessionOpened`, 1 `SessionRevoked`, 1 `Withdrawn` in the main run (the adversarial run adds 2 opens, 1 revoke and 1 more `Charged`) |
 | Dashboard | reviewed against a frozen `/api/state` snapshot in a real browser: sessions (live / delegated / revoked with the refusing ancestor), resources, stepper with a refusal, receipts, owner controls |
 
 ## 7. Deployment history
@@ -146,17 +157,9 @@ new build cannot be dropped into an older tab. Three builds exist on chain 44005
 Nothing was migrated or destroyed: each older tab is still owned by the same owner key and its
 balance was withdrawn in full, so no test tUSD8 is stranded.
 
-## 8. Model usage
+## 8. Reproducing the review
 
-| Route | Model | Calls | Tokens |
-|---|---|---|---|
-| XingChi | `gpt-6.1-sol` | contract audit v1 | 9 970 in / 42 292 out (35 336 reasoning) |
-| XingChi | `gpt-6.1-sol` | off-chain audit | 15 323 in / 12 017 out |
-| XingChi | `gpt-6.1-sol` | contract verification (round 7) | 25 159 in / 14 534 out |
-| XingChi | `gpt-6.1-sol` | final verification (round 8) | 25 163 in / 8 263 out (6 235 reasoning) |
-| AgentRouter | `gpt-6.2-astra` | off-chain audit, 4 attempts | ~90 k output tokens, mostly reasoning; 3 attempts truncated, 1 usable (35 196 in / 5 304 out) |
-| Antigravity | `gemini-4-hydrogen-xhigh` | contracts second opinion, dashboard rebuild | not metered in tokens by the CLI |
-| Antigravity | `claude-opus-4-6-thinking` | front-end design pass | not metered in tokens by the CLI |
-
-All XingChi and AgentRouter calls used the user's existing credits; the whole audit consumed a
-small fraction of the available balance.
+Every finding below names the test or probe that shows it, so a reader can re-run the review
+without any model: `forge test` for the contract claims, `ops/demo.py` for the off-chain flow,
+`ops/adversarial_run.py` for the on-chain refusals, and the annotated curl exchange in
+`docs/ARCHITECTURE.md` for the 402 path.

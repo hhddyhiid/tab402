@@ -20,6 +20,7 @@ Design rules that matter for the judge and for the merchant:
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import secrets
@@ -35,6 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from eth_account import Account  # noqa: E402
 from eth_account.messages import encode_typed_data  # noqa: E402
+from eth_abi import encode as abi_encode  # noqa: E402
 from lib import tab402  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -94,6 +96,7 @@ def _has_charged_event(rc: dict, session_id: int, payee: str, amount: int, order
 
     want_order = "0x" + order_id.hex()
     tab_addr = int(TAB_ADDRESS, 16)
+    want_payee = payee.lower().removeprefix("0x")
     for log in rc.get("logs", []):
         topics = log.get("topics") or []
         if len(topics) < 4:
@@ -102,12 +105,44 @@ def _has_charged_event(rc: dict, session_id: int, payee: str, amount: int, order
             continue
         if int(hexstr(topics[1]), 16) != session_id:
             continue
+        # an indexed address topic is ABI-padded to 32 bytes; compare the 20 address bytes
+        if hexstr(topics[2]).lower()[-40:] != want_payee[-40:]:
+            continue
         if hexstr(topics[3]).lower() != want_order:
             continue
         if int(hexstr(log["address"]), 16) != tab_addr:
             continue
+        # amount is the first word of the data (indexed: sessionId, payee, orderId)
+        data = hexstr(log.get("data", "0x"))[2:]
+        if len(data) < 64 or int(data[:64], 16) != amount:
+            continue
         return True
     return False
+
+
+def _sig_hash(signature: str) -> str:
+    return hashlib.sha256(signature.encode("utf-8", "replace")).hexdigest()
+
+
+ERC1271_MAGIC = bytes.fromhex("1626ba7e")
+
+
+def _erc1271_ok(w3, tab, session_id: int, payee: str, amount: int, order_id: bytes, deadline: int,
+                memo: bytes, wallet: str, signature: str) -> bool:
+    """True when a contract wallet (Safe, ERC-4337 account, PQ wallet) approves this digest.
+
+    `SpendTab.charge` accepts ERC-1271 signers through OpenZeppelin `SignatureChecker`; the
+    merchant has to agree, so a contract session key is verified the same way on chain.
+    """
+    try:
+        digest = tab.functions.chargeDigest(session_id, payee, amount, order_id, deadline, memo).call()
+        raw = bytes.fromhex(signature.removeprefix("0x"))
+        selector = w3.keccak(text="isValidSignature(bytes32,bytes)")[:4]
+        data = selector + abi_encode(["bytes32", "bytes"], [digest, raw])
+        out = w3.eth.call({"to": w3.to_checksum_address(wallet), "data": data})
+    except Exception:
+        return False
+    return out[:4] == ERC1271_MAGIC
 
 
 def _short(exc: Exception | str) -> str:
@@ -198,18 +233,31 @@ class Quotes:
                 q["used"] = False
 
     # settled payments are kept so a retry after a lost response returns the original result
-    def remember(self, order_id: str, body: dict, receipt: dict) -> None:
+    def remember(self, order_id: str, body: dict, receipt: dict, signature: str = "") -> None:
         with self._lock:
             q = self._quotes.get(order_id)
             if q is not None:
-                q["result"] = {"body": body, "receipt": receipt}
+                q["result"] = {"body": body, "receipt": receipt, "sig": _sig_hash(signature)}
+                q.pop("tx", None)
 
-    def recall(self, order_id: str, resource: str) -> dict | None:
+    def recall(self, order_id: str, resource: str, signature: str | None = None) -> dict | None:
+        """The stored answer for a retry of the *same* signed payment, or None.
+
+        The order id and the resource are public (the id is an indexed topic in `Charged`), so a
+        cached body is only handed back when the caller also presents the exact signature that
+        paid for it. Without this, anyone reading the chain could read the paid data for free
+        for the lifetime of the quote.
+        """
         with self._lock:
             q = self._quotes.get(order_id)
             if q is None or q["resource"] != resource:
                 return None
-            return q.get("result")
+            result = q.get("result")
+            if result is None or signature is None:
+                return None
+            if result.get("sig") != _sig_hash(signature):
+                return None
+            return result
 
 
 class RoomError(Exception):
@@ -283,13 +331,16 @@ class Chain:
         from_block = DEPLOY_BLOCK if DEPLOY_BLOCK > 0 else max(0, self.w3.eth.block_number - 20_000)
         try:
             return tab402.charged_events(self.tab, from_block=from_block)
-        except Exception:  # some public RPCs cap the block range; fall back to recent windows
+        except Exception:  # some public RPCs cap the block range; page forward from the deploy block
             latest = self.w3.eth.block_number
             out: list[dict] = []
-            start = max(from_block, latest - 900 - 1)
-            while start < latest:
+            start = max(0, from_block)
+            while start <= latest:
                 end = min(start + 900, latest)
-                out.extend(tab402.charged_events(self.tab, from_block=start, to_block=end))
+                try:
+                    out.extend(tab402.charged_events(self.tab, from_block=start, to_block=end))
+                except Exception:
+                    pass  # a window the RPC refused must not drop the windows before it
                 start = end + 1
             return out
 
@@ -350,6 +401,7 @@ def _build_state() -> dict:
         ],
         "sessions": sessions,
         "receipts": CHAIN.receipts()[-50:],
+        "tabReceived": sum(int(r.get("amount", 0)) for r in CHAIN.receipts()),
         "serverTime": int(time.time()),
         "demoMode": DEMO_MODE,
     }
@@ -521,30 +573,14 @@ class Handler(BaseHTTPRequestHandler):
         #     read so a flood of invented ids costs nothing.
         order_hex = "0x" + order_id.hex()
         quote_ok, quote_why = QUOTES.check(order_hex, path, price)
-        settled = QUOTES.recall(order_hex, path)
-        if settled is not None:
-            # the same payment arriving again (lost response, client retry): same answer, no charge
-            return self._json(
-                200,
-                settled["body"],
-                {"X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(settled["receipt"]).encode()).decode()},
-            )
-        if not quote_ok:
-            return self._challenge(path, "quote not usable", quote_why)
         now = int(time.time())
         if deadline <= now + MIN_DEADLINE:
             return self._challenge(path, "expired quote", "sign a fresh Charge with a later deadline")
         if deadline > now + 600:
             return self._challenge(path, "deadline too far", "deadline must be within 10 minutes")
 
-        # 2. One payment per order id: reserved here, and refused on chain as well.
-        try:
-            if CHAIN.tab.functions.orderUsed(session_id, order_id).call():
-                return self._challenge(path, "order already settled", "each orderId can be paid once")
-        except Exception as exc:
-            return self._challenge(path, "cannot read order state", str(exc))
-
         # 3. The signature must come from the session key, and the policy must allow it.
+        s = tab402.session(CHAIN.tab, session_id)
         try:
             data = tab402.typed_data(
                 tab402.Web3.to_checksum_address(TAB_ADDRESS),
@@ -558,10 +594,46 @@ class Handler(BaseHTTPRequestHandler):
             )
             signer = Account.recover_message(encode_typed_data(full_message=data), signature=signature)
         except Exception:
-            return self._challenge(path, "bad signature", "could not recover the signer")
-        s = tab402.session(CHAIN.tab, session_id)
-        if signer.lower() != s["key"].lower():
-            return self._challenge(path, "bad signature", "signature is not from the session key")
+            signer = None
+        if signer is None or signer.lower() != s["key"].lower():
+            # a contract session key has no EOA to recover; ask it the ERC-1271 way instead
+            try:
+                has_code = len(CHAIN.w3.eth.get_code(s["key"])) > 0
+            except Exception:
+                has_code = False
+            if not has_code or not _erc1271_ok(
+                CHAIN.w3, CHAIN.tab, session_id, payee, amount, order_id, deadline, memo, s["key"], signature
+            ):
+                return self._challenge(path, "bad signature", "signature is not from the session key")
+
+        # Only now that the signature is known to be the session key's may a cached answer be
+        # released (see Quotes.recall).
+        settled = QUOTES.recall(order_hex, path, signature)
+        if settled is not None:
+            # the same payment arriving again (lost response, client retry): same answer, no charge
+            return self._json(
+                200,
+                settled["body"],
+                {"X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(settled["receipt"]).encode()).decode()},
+            )
+        if not quote_ok:
+            if quote_why == "order id already settled" and self._serve_if_pending(
+                order_hex, path, price, session_id, payee, amount, order_id, signature
+            ):
+                return
+            if quote_why == "order id already settled":
+                return self._challenge(
+                    path, "settlement pending", "a transaction for this order id was broadcast; retry in a moment"
+                )
+            return self._challenge(path, "quote not usable", quote_why)
+
+        # 2. One payment per order id: the contract has the final word. Checked after the cached
+        #    answer above, because a landed payment is exactly what makes the order id used.
+        try:
+            if CHAIN.tab.functions.orderUsed(session_id, order_id).call():
+                return self._challenge(path, "order already settled", "each orderId can be paid once")
+        except Exception as exc:
+            return self._challenge(path, "cannot read order state", str(exc))
 
         code, failing = tab402.preview(CHAIN.tab, session_id, payee, amount)
         if code != 0:
@@ -597,6 +669,13 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             pending = QUOTES.pending_tx(order_hex)
             if pending:
+                rc = self._receipt_or_none(pending)
+                if rc is not None and int(rc.get("status", 0)) != 1:
+                    QUOTES.release(order_hex)
+                    return self._challenge(path, "settlement reverted on chain", pending)
+                if rc is not None and _has_charged_event(rc, session_id, payee, amount, order_id):
+                    if self._deliver_settled(order_hex, path, payee, amount, order_id, session_id, pending, signature):
+                        return
                 # the transaction may still land: keep the quote reserved and say so
                 return self._challenge(
                     path, "settlement pending", f"transaction {pending} was broadcast; retry in a moment"
@@ -632,7 +711,7 @@ class Handler(BaseHTTPRequestHandler):
             "paid": {"amount": str(amount), "asset": "tUSD8", "txHash": tx_hash},
             "receipt": receipt,
         }
-        QUOTES.remember(order_hex, body, receipt)
+        QUOTES.remember(order_hex, body, receipt, signature)
         self._json(
             200,
             body,
@@ -640,6 +719,59 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     # -- demo controls (local only) -------------------------------------
+    def _receipt_or_none(self, tx_hash: str) -> dict | None:
+        try:
+            return CHAIN.w3.eth.get_transaction_receipt(tx_hash)
+        except Exception:
+            return None
+
+    def _deliver_settled(self, order_hex: str, path: str, payee: str, amount: int, order_id: bytes,
+                         session_id: int, tx_hash: str, signature: str) -> bool:
+        """Answer a payment whose transaction is already mined.
+
+        Used when the response of the original request was lost: the order id is `used` and the
+        transaction is on chain, so the money is spent and the data must still be delivered.
+        """
+        rc = self._receipt_or_none(tx_hash)
+        if rc is None or int(rc.get("status", 0)) != 1:
+            return False
+        if not _has_charged_event(rc, session_id, payee, amount, order_id):
+            return False
+        receipt = {
+            "success": True,
+            "network": NETWORK,
+            "txHash": tx_hash,
+            "explorer": tab402.explorer_tx(tx_hash) if CHAIN.w3.eth.chain_id == tab402.AEVUM_CHAIN_ID else "",
+            "blockNumber": int(rc.get("blockNumber", 0)),
+            "amount": str(amount),
+            "asset": "tUSD8",
+            "payTo": payee,
+            "orderId": "0x" + order_id.hex(),
+            "sessionId": session_id,
+            "settledAt": int(time.time()),
+        }
+        body = {
+            "resource": path,
+            "data": dataset(path),
+            "paid": {"amount": str(amount), "asset": "tUSD8", "txHash": tx_hash},
+            "receipt": receipt,
+        }
+        QUOTES.remember(order_hex, body, receipt, signature)
+        self._json(
+            200,
+            body,
+            {"X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(receipt).encode()).decode()},
+        )
+        return True
+
+    def _serve_if_pending(self, order_hex: str, path: str, price: int, session_id: int, payee: str,
+                          amount: int, order_id: bytes, signature: str) -> bool:
+        """A broadcast settlement may have landed after the client gave up: deliver it."""
+        pending = QUOTES.pending_tx(order_hex)
+        if not pending:
+            return False
+        return self._deliver_settled(order_hex, path, payee, amount, order_id, session_id, pending, signature)
+
     def _demo_guard(self) -> bool:
         if not DEMO_MODE:
             self._json(403, {"error": "demo endpoints are disabled", "hint": "set DEMO_MODE=1 locally"})
@@ -679,8 +811,20 @@ class Handler(BaseHTTPRequestHandler):
         if owner.address.lower() != CHAIN.tab.functions.owner().call().lower():
             return self._json(400, {"error": "OWNER_KEY does not control this tab"})
         fn = CHAIN.tab.functions.revokeSession(session_id)
-        rc = tab402.send(CHAIN.w3, owner, fn, gas=300_000)
-        self._json(200, {"revoked": session_id, "txHash": rc["transactionHash"].to_0x_hex(), "status": rc["status"]})
+        try:
+            rc = tab402.send(CHAIN.w3, owner, fn, gas=300_000)
+        except Exception as exc:
+            return self._json(502, {"error": _short(exc), "revoked": session_id, "status": 0})
+        ok = rc["status"] == 1
+        self._json(
+            200 if ok else 502,
+            {
+                "revoked": session_id,
+                "txHash": rc["transactionHash"].to_0x_hex(),
+                "status": rc["status"],
+                "error": None if ok else "transaction reverted on chain",
+            },
+        )
 
     def _demo_withdraw(self, body: dict) -> None:
         if not self._demo_guard():
@@ -689,9 +833,29 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "OWNER_KEY not configured"})
         assert CHAIN is not None
         amount = int(body.get("amount", 0))
+        if amount <= 0:
+            return self._json(400, {"error": "amount must be positive"})
+        available = CHAIN.balance()
+        if amount > available:
+            # withdraw what is there instead of reverting on a hard-coded amount
+            amount = available
+        if amount <= 0:
+            return self._json(400, {"error": "nothing left to withdraw", "balance": 0})
         owner = CHAIN.w3.eth.account.from_key(OWNER_KEY)
-        rc = tab402.send(CHAIN.w3, owner, CHAIN.tab.functions.withdraw(amount), gas=200_000)
-        self._json(200, {"withdrawn": amount, "txHash": rc["transactionHash"].to_0x_hex(), "status": rc["status"]})
+        try:
+            rc = tab402.send(CHAIN.w3, owner, CHAIN.tab.functions.withdraw(amount), gas=200_000)
+        except Exception as exc:
+            return self._json(502, {"error": _short(exc), "withdrawn": 0, "status": 0})
+        ok = rc["status"] == 1
+        self._json(
+            200 if ok else 502,
+            {
+                "withdrawn": amount if ok else 0,
+                "txHash": rc["transactionHash"].to_0x_hex(),
+                "status": rc["status"],
+                "error": None if ok else "transaction reverted on chain",
+            },
+        )
 
 
 class Server(ThreadingHTTPServer):

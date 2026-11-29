@@ -30,7 +30,7 @@
       "maxAmountRequired": "250000",
       "resource": "/api/v1/market-signal",
       "description": "Rolling mid-price and momentum for the Aevum tUSD8 pairs.",
-      "orderId": "0x9a99581a0bb8bb5fa753be7c2e0dffd0d4b85820f313e028c932b6d6e9737b49",
+      "orderId": "0x461017583f96f2bca365379668ccb43efb40fbd0afcd06ee80710f61c1fccd20",
       "expiresIn": 240,
       "settlement": "merchant relays an EIP-712 Charge signed by your session key",
       "memo": "must equal keccak256(resource path), the signature covers it"
@@ -66,7 +66,7 @@
         {
           "n": 4,
           "action": "sign",
-          "detail": "EIP-712 Charge signed by 0x70997970… for order 4c8d832f… (no gas, no token)",
+          "detail": "EIP-712 Charge signed by 0x70997970… for order 1b227260… (no gas, no token)",
           "ok": true
         },
         {
@@ -78,7 +78,7 @@
         {
           "n": 6,
           "action": "receipt",
-          "detail": "settled in tx 0x2c26bd3d850798a2… , 0.25 tUSD8 moved to the merchant",
+          "detail": "settled in tx 0x9f914a3f766b0f29… , 0.25 tUSD8 moved to the merchant",
           "ok": true
         }
       ],
@@ -86,42 +86,42 @@
         "resource": "/api/v1/market-signal",
         "data": {
           "pair": "tUSD8/QDAY",
-          "mid": 1.0003,
-          "momentum_15m": 0.006,
+          "mid": 1.00037,
+          "momentum_15m": 0.02,
           "samples": 15,
-          "as_of": "2026-11-29T03:37:10Z"
+          "as_of": "2026-11-29T04:13:37Z"
         },
         "paid": {
           "amount": "250000",
           "asset": "tUSD8",
-          "txHash": "0x2c26bd3d850798a2c0bb51dc3c36c92fc929f603ef1f2df494d9ddebf1151933"
+          "txHash": "0x9f914a3f766b0f293f178a46eca84be70a9a7afc0e2b62a91167759f24e3f1cf"
         },
         "receipt": {
           "success": true,
           "network": "qday-aevum-fork-440050",
-          "txHash": "0x2c26bd3d850798a2c0bb51dc3c36c92fc929f603ef1f2df494d9ddebf1151933",
+          "txHash": "0x9f914a3f766b0f293f178a46eca84be70a9a7afc0e2b62a91167759f24e3f1cf",
           "explorer": "",
-          "blockNumber": 4398039,
+          "blockNumber": 4400197,
           "amount": "250000",
           "asset": "tUSD8",
           "payTo": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
-          "orderId": "0x4c8d832fb5e05309b8b2ffa9c98bd0d3202b6a914d0fd935c443192fa81722d8",
+          "orderId": "0x1b227260093c2524a6dfb39860fe6fcd424952ea9063a1dae12d6ab191c7a04a",
           "sessionId": 1,
-          "settledAt": 1795923429
+          "settledAt": 1795925616
         }
       },
       "payment": {
         "success": true,
         "network": "qday-aevum-fork-440050",
-        "txHash": "0x2c26bd3d850798a2c0bb51dc3c36c92fc929f603ef1f2df494d9ddebf1151933",
+        "txHash": "0x9f914a3f766b0f293f178a46eca84be70a9a7afc0e2b62a91167759f24e3f1cf",
         "explorer": "",
-        "blockNumber": 4398039,
+        "blockNumber": 4400197,
         "amount": "250000",
         "asset": "tUSD8",
         "payTo": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
-        "orderId": "0x4c8d832fb5e05309b8b2ffa9c98bd0d3202b6a914d0fd935c443192fa81722d8",
+        "orderId": "0x1b227260093c2524a6dfb39860fe6fcd424952ea9063a1dae12d6ab191c7a04a",
         "sessionId": 1,
-        "settledAt": 1795923429
+        "settledAt": 1795925616
       }
     },
     {
@@ -153,7 +153,7 @@
         {
           "n": 4,
           "action": "sign",
-          "detail": "EIP-712 Charge signed by 0x70997970… for order 42078647… (no gas, no token)",
+          "detail": "EIP-712 Charge signed by 0x70997970… for order 5d92fb56… (no gas, no token)",
           "ok": true
         },
         {
@@ -165,48 +165,48 @@
         {
           "n": 6,
           "action": "receipt",
-          "detail": "settled in tx 0xe1dd201cde31fa7d… , 0.2 tUSD8 moved to the merchant",
+          "detail": "settled in tx 0x25bf57cc2ad900e8… , 0.2 tUSD8 moved to the merchant",
           "ok": true
         }
       ],
       "data": {
         "resource": "/api/v1/sentiment",
         "data": {
-          "score": -0.84,
-          "confidence": 0.71,
-          "items": 136
+          "score": -0.77,
+          "confidence": 0.78,
+          "items": 143
         },
         "paid": {
           "amount": "200000",
           "asset": "tUSD8",
-          "txHash": "0xe1dd201cde31fa7dc82fbc461e0b10e373b9bf3a31db593bb59d819a8a9084d8"
+          "txHash": "0x25bf57cc2ad900e8c4c80c2de480935695f21a4f8ee2a2cd4e567fd0d496ec48"
         },
         "receipt": {
           "success": true,
           "network": "qday-aevum-fork-440050",
-          "txHash": "0xe1dd201cde31fa7dc82fbc461e0b10e373b9bf3a31db593bb59d819a8a9084d8",
+          "txHash": "0x25bf57cc2ad900e8c4c80c2de480935695f21a4f8ee2a2cd4e567fd0d496ec48",
           "explorer": "",
-          "blockNumber": 4398040,
+          "blockNumber": 4400198,
           "amount": "200000",
           "asset": "tUSD8",
           "payTo": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
-          "orderId": "0x42078647865564a89616105d0a36e324a76b0eb1361e51255872a9c56850aaea",
+          "orderId": "0x5d92fb563bff94c68752e2c361110fa00e863955437cfb9cb4f7eedf9eb53b7d",
           "sessionId": 1,
-          "settledAt": 1795923430
+          "settledAt": 1795925617
         }
       },
       "payment": {
         "success": true,
         "network": "qday-aevum-fork-440050",
-        "txHash": "0xe1dd201cde31fa7dc82fbc461e0b10e373b9bf3a31db593bb59d819a8a9084d8",
+        "txHash": "0x25bf57cc2ad900e8c4c80c2de480935695f21a4f8ee2a2cd4e567fd0d496ec48",
         "explorer": "",
-        "blockNumber": 4398040,
+        "blockNumber": 4400198,
         "amount": "200000",
         "asset": "tUSD8",
         "payTo": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
-        "orderId": "0x42078647865564a89616105d0a36e324a76b0eb1361e51255872a9c56850aaea",
+        "orderId": "0x5d92fb563bff94c68752e2c361110fa00e863955437cfb9cb4f7eedf9eb53b7d",
         "sessionId": 1,
-        "settledAt": 1795923430
+        "settledAt": 1795925617
       }
     },
     {
@@ -238,7 +238,7 @@
         {
           "n": 4,
           "action": "sign",
-          "detail": "EIP-712 Charge signed by 0x70997970… for order 9c173154… (no gas, no token)",
+          "detail": "EIP-712 Charge signed by 0x70997970… for order d6a8dc19… (no gas, no token)",
           "ok": true
         },
         {
@@ -250,7 +250,7 @@
         {
           "n": 6,
           "action": "receipt",
-          "detail": "settled in tx 0x759bc792187be18d… , 0.35 tUSD8 moved to the merchant",
+          "detail": "settled in tx 0xcae6b900fc1822b9… , 0.35 tUSD8 moved to the merchant",
           "ok": true
         }
       ],
@@ -258,42 +258,42 @@
         "resource": "/api/v1/forecast",
         "data": {
           "horizon_hours": 4,
-          "p50": 1.0008,
-          "p10": 0.9958,
-          "p90": 1.0068,
+          "p50": 1.0015,
+          "p10": 0.9965,
+          "p90": 1.0075,
           "model": "tab402-demo-v1"
         },
         "paid": {
           "amount": "350000",
           "asset": "tUSD8",
-          "txHash": "0x759bc792187be18d73214b7c7d3d37e5c30b9d2beb97b19716a38ab7689cf8dd"
+          "txHash": "0xcae6b900fc1822b9f66187564401466a59183b663c5c76c442688defcbcce08f"
         },
         "receipt": {
           "success": true,
           "network": "qday-aevum-fork-440050",
-          "txHash": "0x759bc792187be18d73214b7c7d3d37e5c30b9d2beb97b19716a38ab7689cf8dd",
+          "txHash": "0xcae6b900fc1822b9f66187564401466a59183b663c5c76c442688defcbcce08f",
           "explorer": "",
-          "blockNumber": 4398041,
+          "blockNumber": 4400199,
           "amount": "350000",
           "asset": "tUSD8",
           "payTo": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
-          "orderId": "0x9c173154d51b32895b54e7d1790b2ac575ce58b588205232072af404bb5efe25",
+          "orderId": "0xd6a8dc194a43a350592196c4531de8b2b40c27e0390720ff6cb0835ae1c8d566",
           "sessionId": 1,
-          "settledAt": 1795923430
+          "settledAt": 1795925618
         }
       },
       "payment": {
         "success": true,
         "network": "qday-aevum-fork-440050",
-        "txHash": "0x759bc792187be18d73214b7c7d3d37e5c30b9d2beb97b19716a38ab7689cf8dd",
+        "txHash": "0xcae6b900fc1822b9f66187564401466a59183b663c5c76c442688defcbcce08f",
         "explorer": "",
-        "blockNumber": 4398041,
+        "blockNumber": 4400199,
         "amount": "350000",
         "asset": "tUSD8",
         "payTo": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
-        "orderId": "0x9c173154d51b32895b54e7d1790b2ac575ce58b588205232072af404bb5efe25",
+        "orderId": "0xd6a8dc194a43a350592196c4531de8b2b40c27e0390720ff6cb0835ae1c8d566",
         "sessionId": 1,
-        "settledAt": 1795923430
+        "settledAt": 1795925618
       }
     },
     {
@@ -325,7 +325,7 @@
         {
           "n": 4,
           "action": "sign",
-          "detail": "EIP-712 Charge signed by 0x3C44CdDd… for order b3425025… (no gas, no token)",
+          "detail": "EIP-712 Charge signed by 0x3C44CdDd… for order 3ca45dff… (no gas, no token)",
           "ok": true
         },
         {
@@ -337,48 +337,48 @@
         {
           "n": 6,
           "action": "receipt",
-          "detail": "settled in tx 0x0b9eaffef807ce50… , 0.2 tUSD8 moved to the merchant",
+          "detail": "settled in tx 0x0b0b84319263d64e… , 0.2 tUSD8 moved to the merchant",
           "ok": true
         }
       ],
       "data": {
         "resource": "/api/v1/sentiment",
         "data": {
-          "score": -0.84,
-          "confidence": 0.71,
-          "items": 136
+          "score": -0.77,
+          "confidence": 0.78,
+          "items": 143
         },
         "paid": {
           "amount": "200000",
           "asset": "tUSD8",
-          "txHash": "0x0b9eaffef807ce502ff1d152da61ee1920e2d94af9ad7d4b645d0ce4f215fb67"
+          "txHash": "0x0b0b84319263d64e96d63f4b5fffd3df3b213339a392dafd2a93f3b8b6e32d51"
         },
         "receipt": {
           "success": true,
           "network": "qday-aevum-fork-440050",
-          "txHash": "0x0b9eaffef807ce502ff1d152da61ee1920e2d94af9ad7d4b645d0ce4f215fb67",
+          "txHash": "0x0b0b84319263d64e96d63f4b5fffd3df3b213339a392dafd2a93f3b8b6e32d51",
           "explorer": "",
-          "blockNumber": 4398042,
+          "blockNumber": 4400200,
           "amount": "200000",
           "asset": "tUSD8",
           "payTo": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
-          "orderId": "0xb342502525d8f50137aa22d2cdeaf17d6fcc6edb7c907db3a73bd14afd2005fb",
+          "orderId": "0x3ca45dff9224584bfbc7272dacbab174631e9b06a36c66b10bdd12a64337625c",
           "sessionId": 2,
-          "settledAt": 1795923430
+          "settledAt": 1795925618
         }
       },
       "payment": {
         "success": true,
         "network": "qday-aevum-fork-440050",
-        "txHash": "0x0b9eaffef807ce502ff1d152da61ee1920e2d94af9ad7d4b645d0ce4f215fb67",
+        "txHash": "0x0b0b84319263d64e96d63f4b5fffd3df3b213339a392dafd2a93f3b8b6e32d51",
         "explorer": "",
-        "blockNumber": 4398042,
+        "blockNumber": 4400200,
         "amount": "200000",
         "asset": "tUSD8",
         "payTo": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
-        "orderId": "0xb342502525d8f50137aa22d2cdeaf17d6fcc6edb7c907db3a73bd14afd2005fb",
+        "orderId": "0x3ca45dff9224584bfbc7272dacbab174631e9b06a36c66b10bdd12a64337625c",
         "sessionId": 2,
-        "settledAt": 1795923430
+        "settledAt": 1795925618
       }
     },
     {
@@ -503,9 +503,9 @@
       "key": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
       "parent": 0,
       "depth": 1,
-      "expiresAt": 1796528225,
+      "expiresAt": 1796530411,
       "epochLength": 3600,
-      "windowStart": 1795923422,
+      "windowStart": 1795925608,
       "perChargeCap": 500000,
       "windowCap": 1500000,
       "totalCap": 2000000,
@@ -513,16 +513,16 @@
       "totalSpent": 1250000,
       "allowDelegate": true,
       "active": false,
-      "label": "bbbe55188fa063e06a62440aa172daee7a706115a5eea649fa6ea0e53ea8c77e"
+      "label": "72657365617263682d6167656e74000000000000000000000000000000000000"
     },
     {
       "id": 2,
       "key": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
       "parent": 1,
       "depth": 2,
-      "expiresAt": 1796009825,
+      "expiresAt": 1796012011,
       "epochLength": 3600,
-      "windowStart": 1795923422,
+      "windowStart": 1795925608,
       "perChargeCap": 200000,
       "windowCap": 400000,
       "totalCap": 400000,
@@ -530,7 +530,7 @@
       "totalSpent": 200000,
       "allowDelegate": false,
       "active": true,
-      "label": "b2207e04d2396156d84296c16b003f2bb7de8843491110272bed0a2b69fd8043"
+      "label": "737562636f6e74726163746f722d6167656e7400000000000000000000000000"
     }
   ],
   "rootSpent": 1250000,
@@ -541,68 +541,68 @@
       "sessionId": 1,
       "payee": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
       "amount": 250000,
-      "orderId": "0x4c8d832fb5e05309b8b2ffa9c98bd0d3202b6a914d0fd935c443192fa81722d8",
+      "orderId": "0x1b227260093c2524a6dfb39860fe6fcd424952ea9063a1dae12d6ab191c7a04a",
       "signer": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
       "windowSpent": 250000,
       "totalSpent": 250000,
       "memo": "0x0f86e177ae45b9708202b68b2eb7e8fa2c9ee9e1b9af0b3672d717bd0571c966",
-      "txHash": "0x2c26bd3d850798a2c0bb51dc3c36c92fc929f603ef1f2df494d9ddebf1151933",
-      "blockNumber": 4398039
+      "txHash": "0x9f914a3f766b0f293f178a46eca84be70a9a7afc0e2b62a91167759f24e3f1cf",
+      "blockNumber": 4400197
     },
     {
       "sessionId": 1,
       "payee": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
       "amount": 200000,
-      "orderId": "0x42078647865564a89616105d0a36e324a76b0eb1361e51255872a9c56850aaea",
+      "orderId": "0x5d92fb563bff94c68752e2c361110fa00e863955437cfb9cb4f7eedf9eb53b7d",
       "signer": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
       "windowSpent": 450000,
       "totalSpent": 450000,
       "memo": "0x5adcb9e727bc65e002fa90581a76950accc31aec7a8522d43d6718b13055a082",
-      "txHash": "0xe1dd201cde31fa7dc82fbc461e0b10e373b9bf3a31db593bb59d819a8a9084d8",
-      "blockNumber": 4398040
+      "txHash": "0x25bf57cc2ad900e8c4c80c2de480935695f21a4f8ee2a2cd4e567fd0d496ec48",
+      "blockNumber": 4400198
     },
     {
       "sessionId": 1,
       "payee": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
       "amount": 350000,
-      "orderId": "0x9c173154d51b32895b54e7d1790b2ac575ce58b588205232072af404bb5efe25",
+      "orderId": "0xd6a8dc194a43a350592196c4531de8b2b40c27e0390720ff6cb0835ae1c8d566",
       "signer": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
       "windowSpent": 800000,
       "totalSpent": 800000,
       "memo": "0x534d7501026e9fca4dde148d1e112484fba89e7768b5818cfeaa3da0ef472889",
-      "txHash": "0x759bc792187be18d73214b7c7d3d37e5c30b9d2beb97b19716a38ab7689cf8dd",
-      "blockNumber": 4398041
+      "txHash": "0xcae6b900fc1822b9f66187564401466a59183b663c5c76c442688defcbcce08f",
+      "blockNumber": 4400199
     },
     {
       "sessionId": 2,
       "payee": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
       "amount": 200000,
-      "orderId": "0xb342502525d8f50137aa22d2cdeaf17d6fcc6edb7c907db3a73bd14afd2005fb",
+      "orderId": "0x3ca45dff9224584bfbc7272dacbab174631e9b06a36c66b10bdd12a64337625c",
       "signer": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
       "windowSpent": 200000,
       "totalSpent": 200000,
       "memo": "0x5adcb9e727bc65e002fa90581a76950accc31aec7a8522d43d6718b13055a082",
-      "txHash": "0x0b9eaffef807ce502ff1d152da61ee1920e2d94af9ad7d4b645d0ce4f215fb67",
-      "blockNumber": 4398042
+      "txHash": "0x0b0b84319263d64e96d63f4b5fffd3df3b213339a392dafd2a93f3b8b6e32d51",
+      "blockNumber": 4400200
     },
     {
       "sessionId": 1,
       "payee": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
       "amount": 250000,
-      "orderId": "0xf09b7a2b9810575cc4d5f73519c238a34819bcc0818e018891929add292001d2",
+      "orderId": "0x1304745b10cf5179fb81380be76032a90814d15b42312b66419df403adc461e3",
       "signer": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
       "windowSpent": 1250000,
       "totalSpent": 1250000,
       "memo": "0x0f86e177ae45b9708202b68b2eb7e8fa2c9ee9e1b9af0b3672d717bd0571c966",
-      "txHash": "0xb99d045eec135e9aaf14d0a2fc779d22890aab19ba11adddc1e105cfe41046c3",
-      "blockNumber": 4398043
+      "txHash": "0x4e00cc8fe2f9c52785816f974b085d8172bec67191756685c1010a50bb261ac3",
+      "blockNumber": 4400201
     }
   ],
   "txs": [
     {
       "label": "fund owner with real tUSD8 on the fork",
       "txHash": "0x2f6fb1b1fb5eab4f0a4897afe472482b9d3805bc04ce4d0dd2c342c0eca56775",
-      "block": 4398032,
+      "block": 4400190,
       "gasUsed": 62383,
       "status": 1,
       "funder": "0x94ef5dB164e7BBf4149e298c5588C035Ea8E9C05",
@@ -611,7 +611,7 @@
     {
       "label": "create Tab (CREATE2)",
       "txHash": "0x9dd18a6bdad68848b2d4fd8795f9d448c7ea0ef73e87c41526499f3403d01376",
-      "block": 4398034,
+      "block": 4400192,
       "gasUsed": 2468998,
       "status": 1,
       "owner": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
@@ -619,23 +619,23 @@
     {
       "label": "approve tUSD8",
       "txHash": "0x7fd458b12a701ce8cf4354de27a703346f2a3f5112a9ac5a228cad1f2649ae16",
-      "block": 4398035,
+      "block": 4400193,
       "gasUsed": 55580,
       "status": 1
     },
     {
       "label": "deposit 3 tUSD8 into the tab",
       "txHash": "0xcefd10bbf4281b9c6d9a1bf2b9bf79d869ceedc6dd07ffca35d94afba61132cf",
-      "block": 4398036,
+      "block": 4400194,
       "gasUsed": 76056,
       "status": 1,
       "amount": 3000000
     },
     {
       "label": "open root session for agent A",
-      "txHash": "0xe74669a8d0d153c099418afb259ac24341520a8873c65f668666c772b558cf87",
-      "block": 4398037,
-      "gasUsed": 166926,
+      "txHash": "0x3a505d3fdd28dc9c9c89e92a63b11ac033fd46b4793f1c6be5b50e32115d4818",
+      "block": 4400195,
+      "gasUsed": 236155,
       "status": 1,
       "sessionId": 1,
       "perChargeCap": 500000,
@@ -644,9 +644,9 @@
     },
     {
       "label": "agent A delegates a sub-session to agent B",
-      "txHash": "0x054d8799d608ec1db9e0dae266bd9bf67145d2db04d3161d655b89a6947ff0ff",
-      "block": 4398038,
-      "gasUsed": 229186,
+      "txHash": "0x21c75a37f85bd5e8243c37f0ee17682f301038bec6c637fcd80acea8c992a26f",
+      "block": 4400196,
+      "gasUsed": 229042,
       "status": 1,
       "sessionId": 2,
       "parent": 1,
@@ -654,36 +654,36 @@
     },
     {
       "label": "charge: agent A -> /api/v1/market-signal",
-      "txHash": "0x2c26bd3d850798a2c0bb51dc3c36c92fc929f603ef1f2df494d9ddebf1151933",
-      "block": 4398039,
+      "txHash": "0x9f914a3f766b0f293f178a46eca84be70a9a7afc0e2b62a91167759f24e3f1cf",
+      "block": 4400197,
       "amount": 250000,
       "sessionId": 1
     },
     {
       "label": "charge: agent A -> /api/v1/sentiment",
-      "txHash": "0xe1dd201cde31fa7dc82fbc461e0b10e373b9bf3a31db593bb59d819a8a9084d8",
-      "block": 4398040,
+      "txHash": "0x25bf57cc2ad900e8c4c80c2de480935695f21a4f8ee2a2cd4e567fd0d496ec48",
+      "block": 4400198,
       "amount": 200000,
       "sessionId": 1
     },
     {
       "label": "charge: agent A -> /api/v1/forecast",
-      "txHash": "0x759bc792187be18d73214b7c7d3d37e5c30b9d2beb97b19716a38ab7689cf8dd",
-      "block": 4398041,
+      "txHash": "0xcae6b900fc1822b9f66187564401466a59183b663c5c76c442688defcbcce08f",
+      "block": 4400199,
       "amount": 350000,
       "sessionId": 1
     },
     {
       "label": "charge: agent B -> /api/v1/sentiment",
-      "txHash": "0x0b9eaffef807ce502ff1d152da61ee1920e2d94af9ad7d4b645d0ce4f215fb67",
-      "block": 4398042,
+      "txHash": "0x0b0b84319263d64e96d63f4b5fffd3df3b213339a392dafd2a93f3b8b6e32d51",
+      "block": 4400200,
       "amount": 200000,
       "sessionId": 2
     },
     {
       "label": "charge: replay test (first settlement)",
-      "txHash": "0xb99d045eec135e9aaf14d0a2fc779d22890aab19ba11adddc1e105cfe41046c3",
-      "block": 4398043,
+      "txHash": "0x4e00cc8fe2f9c52785816f974b085d8172bec67191756685c1010a50bb261ac3",
+      "block": 4400201,
       "amount": 250000,
       "sessionId": 1
     },
@@ -736,12 +736,12 @@
     },
     {
       "title": "open root session for agent A",
-      "detail": "tx 0xe74669a8d0d153c099418afb259ac24341520a8873c65f668666c772b558cf87 (gas 166926)",
+      "detail": "tx 0x3a505d3fdd28dc9c9c89e92a63b11ac033fd46b4793f1c6be5b50e32115d4818 (gas 236155)",
       "ok": true
     },
     {
       "title": "agent A delegates a sub-session to agent B",
-      "detail": "tx 0x054d8799d608ec1db9e0dae266bd9bf67145d2db04d3161d655b89a6947ff0ff (gas 229186)",
+      "detail": "tx 0x21c75a37f85bd5e8243c37f0ee17682f301038bec6c637fcd80acea8c992a26f (gas 229042)",
       "ok": true
     },
     {
@@ -756,22 +756,22 @@
     },
     {
       "title": "agent A buys /api/v1/market-signal",
-      "detail": "settled 0x2c26bd3d850798a2c0…",
+      "detail": "settled 0x9f914a3f766b0f293f…",
       "ok": true
     },
     {
       "title": "agent A buys /api/v1/sentiment",
-      "detail": "settled 0xe1dd201cde31fa7dc8…",
+      "detail": "settled 0x25bf57cc2ad900e8c4…",
       "ok": true
     },
     {
       "title": "agent A buys /api/v1/forecast",
-      "detail": "settled 0x759bc792187be18d73…",
+      "detail": "settled 0xcae6b900fc1822b9f6…",
       "ok": true
     },
     {
       "title": "agent B buys /api/v1/sentiment",
-      "detail": "settled 0x0b9eaffef807ce502f…",
+      "detail": "settled 0x0b0b84319263d64e96…",
       "ok": true
     },
     {
@@ -782,6 +782,11 @@
     {
       "title": "replay of a settled payment",
       "detail": "first HTTP 200, replay HTTP 200 (same receipt, no second charge)",
+      "ok": true
+    },
+    {
+      "title": "forged replay of a settled payment",
+      "detail": "same order id with a mangled signature -> HTTP 402 (402 expected)",
       "ok": true
     },
     {
@@ -806,5 +811,5 @@
     }
   ],
   "serveUrl": "http://127.0.0.1:8402",
-  "finishedAt": "2026-11-29T03:37:11Z"
+  "finishedAt": "2026-11-29T04:13:39Z"
 }

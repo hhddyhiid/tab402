@@ -131,10 +131,10 @@ lifetime budget and tab balance still allow, so an agent never signs a charge th
 | Deploy factory | ~1.3 M | ~0.0013 |
 | Create tab (CREATE2) | ~2.0 M | ~0.0020 |
 | Deposit | ~74 k | ~0.00007 |
-| Open session | ~166 k | ~0.00017 |
-| Delegated session | ~158 k | ~0.00016 |
-| Charge (merchant pays) | ~139 k | ~0.00014 |
-| Revoke | ~38 k | ~0.00004 |
+| Open session (with allowlist) | ~219 k | ~0.00022 |
+| Delegated session | ~229 k | ~0.00023 |
+| Charge (merchant pays) | ~124–164 k | ~0.00013–0.00016 |
+| Revoke (constant, any subtree) | ~31 k | ~0.00003 |
 | Withdraw | ~54 k | ~0.00005 |
 
 The merchant pays the charge gas; the user pays the tab's administration. A thousand agent
@@ -142,16 +142,18 @@ purchases cost the merchant about 0.14 tQDAY on this testnet.
 
 ## 6. Design decisions and their reasons
 
-* **No ERC-4337 dependency.** Aevum has the canonical EntryPoint v0.7 deployed, but requiring a
-  bundler would make the agent depend on one more service. The tab is a plain contract, so an EOA,
-  a script, a server or a smart account can all be a session key. Moving to 4337 later is a
-  client-side change, not a contract change.
+* **No ERC-4337 dependency, but ERC-1271 compatible.** Aevum has the canonical EntryPoint v0.7
+  deployed, but requiring a bundler would make the agent depend on one more service. `charge`
+  verifies through OpenZeppelin `SignatureChecker`, so the session key may be an EOA *or* any
+  ERC-1271 contract (Safe, 4337 account, a post-quantum wallet) — `testContractWalletKeyCanCharge`
+  proves both paths, and the merchant verifies contract keys with `isValidSignature` too.
 * **Funds in the tab, not in the session key.** If the agent leaks its key, the attacker gets a
   capped, expiring, revocable allowance — not a balance.
 * **Payee, amount and deadline inside the signature.** A relayer cannot redirect a payment, and a
   merchant cannot decide to charge more than was signed.
-* **Buyer-chosen order ids.** The agent sets the receipt id, so it can reconcile its own ledger
-  without trusting the merchant's numbering.
+* **Merchant-issued order ids.** The 402 challenge carries the order id, the agent must echo it, and
+  the merchant keeps the quote so the same id cannot be reused on another endpoint. The contract
+  stores it per session, so even a colluding relayer cannot settle it twice.
 * **`memo` in the event.** Lets a merchant attach an invoice or request hash and keep the payment
   auditable without storing anything off chain.
 * **Per-session windows rather than a global one.** Two agents serving different purposes should

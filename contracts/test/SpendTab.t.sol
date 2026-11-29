@@ -5,6 +5,8 @@ import {Test} from "forge-std/Test.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {SpendTab} from "../src/SpendTab.sol";
 import {SpendTabFactory} from "../src/SpendTabFactory.sol";
+import {IERC1271} from "@openzeppelin/contracts/interfaces/IERC1271.sol";
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 
 /// @dev 6-decimal test stablecoin, same shape as tUSD8 (USDC-style ERC-20).
 contract MockUSD8 is ERC20 {
@@ -16,6 +18,23 @@ contract MockUSD8 is ERC20 {
 
     function mint(address to, uint256 amount) external {
         _mint(to, amount);
+    }
+}
+
+
+/// @dev A minimal smart wallet: accepts an ECDSA signature from its designated signer.
+///      Stands in for a Safe / ERC-4337 account / post-quantum wallet holding the agent key.
+contract MockERC1271Wallet is IERC1271 {
+    address public immutable signer;
+
+    constructor(address signer_) {
+        signer = signer_;
+    }
+
+    function isValidSignature(bytes32 hash, bytes memory signature) external view returns (bytes4) {
+        (address recovered, ECDSA.RecoverError err,) = ECDSA.tryRecover(hash, signature);
+        if (err == ECDSA.RecoverError.NoError && recovered == signer) return 0x1626ba7e;
+        return 0xffffffff;
     }
 }
 
@@ -1021,5 +1040,45 @@ contract SpendTabTest is Test {
         (live,, code) = tab.status(999);
         assertFalse(live);
         assertEq(code, 11);
+    }
+
+    // -----------------------------------------------------------------
+    // ERC-1271 contract-wallet session keys
+    // -----------------------------------------------------------------
+
+    function testContractWalletKeyCanCharge() public {
+        MockERC1271Wallet wallet = new MockERC1271Wallet(agent);
+        SpendTab.Policy memory p =
+            _policy(PER_CHARGE, WINDOW_CAP, TOTAL_CAP, EPOCH, uint64(block.timestamp + 7 days));
+        vm.prank(owner);
+        uint16 sid = tab.openSession(address(wallet), 0, p, _onePayee(merchant));
+
+        bytes32 orderId = keccak256("contract-wallet-order");
+        uint256 deadline = block.timestamp + 300;
+        bytes32 digest = tab.chargeDigest(sid, merchant, 100_000, orderId, deadline, bytes32(0));
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(AGENT_PK, digest);
+        bytes memory sig = abi.encodePacked(r, s, v);
+
+        uint256 before = token.balanceOf(merchant);
+        tab.charge(sid, merchant, 100_000, orderId, deadline, bytes32(0), sig);
+        assertEq(token.balanceOf(merchant) - before, 100_000, "a contract wallet key can pay");
+        assertEq(tab.session(sid).totalSpent, 100_000);
+    }
+
+    function testContractWalletWrongSignerReverts() public {
+        MockERC1271Wallet wallet = new MockERC1271Wallet(agent);
+        SpendTab.Policy memory p =
+            _policy(PER_CHARGE, WINDOW_CAP, TOTAL_CAP, EPOCH, uint64(block.timestamp + 7 days));
+        vm.prank(owner);
+        uint16 sid = tab.openSession(address(wallet), 0, p, _onePayee(merchant));
+
+        bytes32 orderId = keccak256("contract-wallet-bad");
+        uint256 deadline = block.timestamp + 300;
+        bytes32 digest = tab.chargeDigest(sid, merchant, 100_000, orderId, deadline, bytes32(0));
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(AGENT2_PK, digest); // not the wallet's signer
+        bytes memory sig = abi.encodePacked(r, s, v);
+
+        vm.expectRevert(SpendTab.BadSignature.selector);
+        tab.charge(sid, merchant, 100_000, orderId, deadline, bytes32(0), sig);
     }
 }

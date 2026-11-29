@@ -2,9 +2,16 @@
   "use strict";
 
   const POLL_MS = 8000;
-  const WITHDRAW_AMOUNT = 1000000;
   const STAGES = [["challenge", "Challenge"], ["policy", "Policy check"], ["sign", "Sign"], ["settle", "Settle"], ["receipt", "Receipt"]];
   const STAGE_MAP = { request: 0, challenge: 0, budget: 1, refuse: 1, sign: 2, settle: 3, receipt: 4, refused: 4 };
+  // A token-protected instance is opened with ?token=...; the header is then sent on demo calls.
+  const DEMO_TOKEN = (() => {
+    try {
+      const t = new URLSearchParams(window.location.search).get("token");
+      if (t) sessionStorage.setItem("tab402-token", t);
+      return sessionStorage.getItem("tab402-token") || "";
+    } catch { return ""; }
+  })();
 
   let lastState = null, serverOffsetMs = 0, pollBusy = false, buySeq = 0;
   let sigSessions = "", sigResources = "", sigReceipts = "", prevStats = null;
@@ -77,9 +84,15 @@
 
   async function fetchJson(url, opts = {}) {
     const ctrl = typeof AbortController === "function" ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), 7000) : null;
+    // a settlement waits for a block (~6s on Aevum), so mutating calls get a much longer budget
+    const ms = opts.timeoutMs || 7000;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), ms) : null;
+    const headers = { ...(opts.headers || {}) };
+    if (DEMO_TOKEN) headers["X-Demo-Token"] = DEMO_TOKEN;
+    const init = { ...opts, headers, signal: ctrl ? ctrl.signal : undefined };
+    delete init.timeoutMs;
     try {
-      const res = await fetch(url, { ...opts, signal: ctrl ? ctrl.signal : undefined });
+      const res = await fetch(url, init);
       const rawText = await res.text();
       let data = null;
       try { data = rawText ? JSON.parse(rawText) : null; } catch { data = null; }
@@ -117,7 +130,10 @@
   function renderHeader(state) {
     $("network-text").textContent = (state.network || "Unknown network") + (state.chainId != null ? " · Chain " + state.chainId : "");
     $("network-badge").classList.remove("is-offline");
-    const bal = formatUsd(state.balance), merch = formatUsd(state.merchantBalance);
+    // "Merchant received" is what THIS tab paid out (sum of its Charged events), not the whole
+    // merchant wallet, which may hold funds from other tabs and runs.
+    const bal = formatUsd(state.balance);
+    const merch = formatUsd(Number.isFinite(Number(state.tabReceived)) ? state.tabReceived : 0);
     const count = Array.isArray(state.receipts) ? state.receipts.length : 0;
     const balEl = $("stat-tab-balance"), merchEl = $("stat-merchant-balance"), countEl = $("stat-charges-count");
     balEl.textContent = bal; merchEl.textContent = merch; countEl.textContent = String(count);
@@ -343,7 +359,7 @@
     const seq = ++buySeq;
     inFlightCards.set(path, agent); syncCardButtons(card, path); renderStepperPending(agent, path);
     try {
-      const res = await fetchJson("/demo/buy?agent=" + encodeURIComponent(agent) + "&resource=" + encodeURIComponent(path));
+      const res = await fetchJson("/demo/buy?agent=" + encodeURIComponent(agent) + "&resource=" + encodeURIComponent(path), { timeoutMs: 60000 });
       if (seq === buySeq) renderStepperResult(agent, path, res, lastState ? lastState.explorer : "");
     } finally {
       inFlightCards.delete(path); syncCardButtons(card, path); refreshState();
@@ -354,7 +370,7 @@
     const fb = $("owner-feedback");
     btn.disabled = true; fb.hidden = false; fb.textContent = pendingMsg;
     try {
-      const res = await fetchJson(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      const res = await fetchJson(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), timeoutMs: 60000 });
       const d = res.data && typeof res.data === "object" && !Array.isArray(res.data) ? res.data : null;
       if (res.ok && d) {
         const msg = d.status === 1 ? "Confirmed" : (d.revoked != null ? "Revoked session " + d.revoked : (d.withdrawn != null ? "Withdrew " + formatUsd(d.withdrawn) : "Done"));
@@ -368,11 +384,18 @@
     renderStepperStages(["idle", "idle", "idle", "idle", "idle"]);
     $("btn-revoke").addEventListener("click", () => {
       const sessions = lastState && Array.isArray(lastState.sessions) ? lastState.sessions : [];
-      const root = sessions.find((s) => num(s && s.depth) === 0) || sessions.find((s) => !s || !s.parent || /^0x0+$/.test(String(s.parent))) || sessions[0];
+      const root = sessions.find((s) => num(s && s.depth) === 1) || sessions.find((s) => !s || !s.parent || /^0x0+$/.test(String(s.parent))) || sessions[0];
       if (!root || !root.id) { $("owner-feedback").hidden = false; $("owner-feedback").textContent = "No root session available to revoke."; return; }
       handleOwnerPost($("btn-revoke"), "/demo/revoke", { sessionId: root.id }, "Revoking root session…");
     });
-    $("btn-withdraw").addEventListener("click", () => handleOwnerPost($("btn-withdraw"), "/demo/withdraw", { amount: WITHDRAW_AMOUNT }, "Withdrawing 1.00 tUSD8…"));
+    $("btn-withdraw").addEventListener("click", () => {
+      const available = lastState ? num(lastState.balance) : 0;
+      if (available <= 0) {
+        $("owner-feedback").hidden = false; $("owner-feedback").textContent = "Nothing left to withdraw.";
+        return;
+      }
+      handleOwnerPost($("btn-withdraw"), "/demo/withdraw", { amount: available }, "Withdrawing " + formatUsd(available) + "…");
+    });
     refreshState();
     setInterval(refreshState, POLL_MS);
     setInterval(() => { if (lastState) updateCountdowns(); }, 1000);

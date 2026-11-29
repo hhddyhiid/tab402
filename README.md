@@ -65,6 +65,24 @@ reached the chain:
 14 transactions in total, 5 of them `Charged` receipts. Full machine-readable evidence: [`evidence/testnet-run.json`](evidence/testnet-run.json) ·
 readable log: [`evidence/ONCHAIN_RUN.md`](evidence/ONCHAIN_RUN.md).
 
+### 1b. The same refusals, made by the contract (adversarial run)
+
+The run above is the polite path: the agent checks first and does not sign, so those refusals never
+reach the chain. A judge should not have to take that on trust, so [`ops/adversarial_run.py`](ops/adversarial_run.py)
+plays a **rogue key that ignores its guard** and has the merchant relay the charges anyway. Every
+refusal below is a mined transaction with `status 0` and a named contract error:
+
+| rogue attempt | contract error | gas | transaction |
+|---|---|---|---|
+| agent B signs 0.25 against a 0.10 per-charge cap | `PerChargeCapExceeded(4, 250000, 100000)` | 51,234 | [`0xabd829c8…`](https://explorer-test.qday.info/tx/0xabd829c80f5ccebd3c692d30cf2c6d6293e003784e06b7b37936b7bdf163fea3) |
+| agent A pays an address that is not on the allowlist | `PayeeNotAllowed(3, 0x…dEaD)` | 48,815 | [`0x2b441d12…`](https://explorer-test.qday.info/tx/0x2b441d1266d42e77f5b7459068c4af30381b5be3b7c21c9b2f3c9fade3601552) |
+| agent B keeps spending after its parent was revoked | `SessionInactive(3)` | 60,472 | [`0x75434909…`](https://explorer-test.qday.info/tx/0x7543490972f98d80ba9311e458d64c244337546e21bc8a8ab88a76ee771d094d) |
+
+The same run opens its root session **with** a payee allowlist (the main run opened one without,
+which is the correct criticism of it), proves a legitimate child payment debits both levels
+(`root 0.10/0.40`, `child 0.10/0.20`), and shows `status()` naming session 3 as the ancestor that
+killed session 4. Readable log: [`evidence/ADVERSARIAL_RUN.md`](evidence/ADVERSARIAL_RUN.md).
+
 ### The dashboard
 
 ![Tab402 dashboard](evidence/ui-dashboard.png)
@@ -136,7 +154,7 @@ the resource the payment is for, so a charge cannot be moved to another endpoint
 | Field | Meaning |
 |---|---|
 | `perChargeCap` | largest amount a single charge may move |
-| `windowCap` + `epochLength` | budget inside one rolling window (e.g. 1.50 per hour) |
+| `windowCap` + `epochLength` | budget inside one fixed window (e.g. 1.50 per hour); the window starts on the session's first charge and resets every `epochLength` |
 | `totalCap` | budget over the whole life of the session |
 | `expiresAt` | after this timestamp the session is dead |
 | `allowDelegate` | may this session open sub-sessions? |
@@ -181,10 +199,13 @@ settlement time, checking and debiting **every** level. So:
 | Audit trail | `Charged(sessionId, payee, amount, orderId, signer, windowSpent, totalSpent, memo)` plus `SessionOpened`, `SessionRevoked`, `PayeeAllowlisted` |
 
 **Known limits.** The payee list is per session and optional; a session with no allowlist can pay
-anyone within its caps. Window accounting is per session and rolls on first use after
-`epochLength` (a rolling window, not a calendar day). Session keys are plain EOAs — the design
-deliberately does not require ERC-4337 so that any wallet or script can be the agent, and an
-Aevum deployment can later swap the key for a smart account without changing the tab.
+anyone within its caps (the main run below opened its root session that way; the adversarial run
+opens one properly allowlisted). Window accounting is per session, a **fixed window** that starts
+on the first charge and resets every `epochLength` — two charges around a boundary can therefore
+touch `windowCap` twice, still bounded by `totalCap`. Session keys are EOAs by default; the
+contract accepts any ERC-1271 wallet (Safe, ERC-4337 account, a post-quantum wallet) as the key
+today — see `testContractWalletKeyCanCharge` and the merchant's `isValidSignature` check — and
+the design deliberately does not require ERC-4337, so any wallet or script can be the agent.
 Contracts are not verified on the Aevum explorer yet (its verifier is offline — QDay's own
 starter kit says the same); the exact source and commit are linked in
 [`docs/SUBMISSION.md`](docs/SUBMISSION.md).
@@ -199,11 +220,40 @@ Prerequisites: [Foundry](https://book.getfoundry.sh) and Python 3.10+ with
 make build test demo testnet serve
 
 # without make
-cd contracts && forge build && forge test          # compile + 55 tests
+cd contracts && forge build && forge test          # compile + 59 tests
 python3 ops/demo.py                                # end-to-end run on a local Aevum fork
 python3 ops/testnet_run.py                         # deploy to Aevum testnet and run the flow
+python3 ops/adversarial_run.py                     # rogue keys, refused on chain (see §1b)
 env $(grep -v '^#' .env.testnet | xargs) python3 server/app.py   # API + dashboard on :8402
 ```
+
+### Docker
+
+The merchant API and the dashboard also run as a container, which is enough for the "live
+deployment" requirement:
+
+```bash
+docker build -t tab402 .
+docker run --rm -p 8402:8402 --env-file .env tab402
+```
+
+`.env` is copied from [`.env.example`](.env.example): every variable the server and the agent read
+is listed there, with the deployed tab as the default. With `DEMO_MODE=1` on a public host,
+`DEMO_ADMIN_TOKEN` is **required** — the server refuses to start otherwise, and the dashboard picks
+the token up from `?token=...`.
+
+### Environment variables
+
+| variable | used by | meaning |
+|---|---|---|
+| `RPC_URL`, `CHAIN_ID` | server, agent, ops | Aevum testnet endpoint and chain id (44005) |
+| `TAB_ADDRESS`, `DEPLOY_BLOCK` | server, agent | the deployed `SpendTab` and the block it was created in |
+| `MERCHANT_KEY` | server | relayer key: pays gas, receives the tUSD8 |
+| `AGENT_A_KEY` / `AGENT_A_SESSION` | server, agent | agent A's session key and session id |
+| `AGENT_B_KEY` / `AGENT_B_SESSION` | server, agent | agent B's (delegated) session key and id |
+| `DEMO_MODE`, `DEMO_ADMIN_TOKEN` | server | dashboard buy/revoke/withdraw, and the token a public host requires |
+| `OWNER_KEY` | server (optional) | only for the demo revoke / withdraw buttons; never needed for payments |
+| `HOST`, `PORT`, `NETWORK_NAME` | server | bind address, port, label shown in the dashboard |
 
 `ops/testnet_run.py` needs `secrets/deployer.txt` (a funded test key) and writes
 `secrets/testnet-keys.json`, `secrets/testnet-state.json` and `.env.testnet`; all three are
@@ -217,19 +267,21 @@ plain-language refusal and the on-chain
 receipts table.
 
 `make demo` writes `evidence/demo-run.json` and `evidence/DEMO_RUN.md`;
-`make testnet` writes `evidence/testnet-run.json` and `evidence/ONCHAIN_RUN.md`.
+`make testnet` writes `evidence/testnet-run.json` and `evidence/ONCHAIN_RUN.md`;
+`ops/adversarial_run.py` writes `evidence/adversarial-run.json` and `evidence/ADVERSARIAL_RUN.md`.
 
 ## 6. Tests
 
 ```
-52 tests passed (unit, boundary, permission, failure-rollback, audit regressions, fuzz with 256 runs each)
+56 tests passed (unit, boundary, permission, failure-rollback, audit regressions, fuzz with 256 runs each)
  3 tests passed (fork of live Aevum: real tUSD8, real EntryPoint, real chain id)
 ```
 
 `contracts/test/SpendTab.t.sol` covers deposit/withdraw permissions, every policy limit, window
 rollover, replay, signature binding, revocation cascades, delegation limits, the depth cap,
-preview-vs-charge agreement, factory determinism and three fuzz invariants (accounting, lifetime
-cap, child never exceeds parent). `contracts/test/fork/AevumFork.t.sol` proves the same contracts
+preview-vs-charge agreement, factory determinism, ERC-1271 contract-wallet keys (accepted with the
+wallet's signer, rejected with anyone else's) and three fuzz invariants (accounting, lifetime cap,
+child never exceeds parent). `contracts/test/fork/AevumFork.t.sol` proves the same contracts
 work against the **real tUSD8** on Aevum state, including the merchant-relayed gasless path.
 See [`TEST_REPORT.md`](TEST_REPORT.md).
 
@@ -238,11 +290,11 @@ See [`TEST_REPORT.md`](TEST_REPORT.md).
 | Criterion | Where it shows |
 |---|---|
 | 1. UX and presentation | dashboard with budget bars and plain-language refusals; agent log shows every step of a payment |
-| 2. Demo and verifiable on-chain activity | 14 real transactions above, 5 `Charged` receipts with explorer links; `evidence/` holds the machine-readable run |
-| 3. Documentation | this README, `docs/ARCHITECTURE.md` (sequence + state machine + failure table), `docs/DEMO_SCRIPT.md`, `docs/SUBMISSION.md`, environment spec, deploy block and addresses |
+| 2. Demo and verifiable on-chain activity | 14 real transactions in the main run, 5 `Charged` receipts, plus 3 **mined refusals** in the adversarial run (§1b), all with explorer links; `evidence/` holds the machine-readable runs |
+| 3. Documentation | this README, `docs/ARCHITECTURE.md` (sequence + state machine + failure table), `docs/AUDIT_REPORT.md`, `docs/COMPETITIVE_REVIEW.md`, `docs/DEMO_SCRIPT.md`, `docs/SUBMISSION.md`, the env-var table in §5 and `ops/verify_create2.py` (source ↔ deployment check) |
 | 4. Innovation | spending *mandates* with hierarchical delegation (agent sub-contracts part of its budget) instead of a plain checkout template |
-| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, agentic payment primitive, 55 tests, merchant relayer so the agent needs no gas |
-| 6. Real-world utility | metered API billing for agents: the buyer is a program, the seller is an API, the risk is a leaked key — exactly the product shape QDay is building for |
+| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, agentic payment primitive, 59 tests, merchant relayer so the agent needs no gas |
+| 6. Real-world utility | metered API billing for agents: the buyer is a program, the seller is an API, the risk is a leaked key — exactly the product shape QDay is building for. Revenue model: the merchant keeps the spread it already charges per call and pays the ~0.00014 tQDAY of gas; a hosted facilitator (settle-and-verify as a service) is the later paid tier, and the tab stays the policy layer under it |
 | 7. Safety and controls | caps, expiry, allowlist, instant revocation, least privilege, audit events, no lock-up, documented limits |
 
 ## 8. Roadmap
@@ -261,10 +313,11 @@ contracts/          Foundry project: SpendTab.sol, SpendTabFactory.sol, tests, f
 server/             merchant API: 402 challenges, verification, settlement, dashboard API
 agent/              agent client: reads the challenge, guards locally, signs, pays
 web/                dashboard (no build step)
-ops/                demo.py (local fork run), testnet_run.py (live run), fund_fork.py
+ops/                demo.py (local fork run), testnet_run.py (live run), adversarial_run.py
+                    (rogue keys refused on chain), verify_create2.py (source ↔ deployment)
 lib/                shared chain helpers (web3, EIP-712 signing, receipts)
 evidence/           recorded runs (json + markdown) for both the fork and the testnet
-docs/               architecture, demo script, submission checklist
+docs/               architecture, audit report, competitive review, demo script, submission checklist
 ```
 
 MIT licensed. Built during the Aevum Builder Challenge #1 build window.

@@ -32,6 +32,12 @@ sys.path.insert(0, str(ROOT))
 from eth_account import Account  # noqa: E402
 from lib import tab402  # noqa: E402
 
+
+def _label(text: str) -> bytes:
+    """A human-readable bytes32 tag: ASCII, zero-padded, so the dashboard shows the purpose."""
+    raw = text.encode("ascii", "replace")[:32]
+    return raw.ljust(32, b"\x00")
+
 SECRETS = ROOT / "secrets"
 STATE_FILE = SECRETS / "testnet-state.json"
 KEYS_FILE = SECRETS / "testnet-keys.json"
@@ -156,9 +162,9 @@ class Runner:
             ROOT_POLICY["epochLength"],
             expiry,
             True,
-            tab402.Web3.keccak(text="research-agent"),
+            _label("research-agent"),
         )
-        rc = tab402.send(self.w3, self.owner, tab.functions.openSession(self.agent_a.address, 0, policy, []), gas=600_000)
+        rc = tab402.send(self.w3, self.owner, tab.functions.openSession(self.agent_a.address, 0, policy, [self.merchant.address]), gas=600_000)
         self.tx("open root session for agent A", rc, sessionId=1, policy=ROOT_POLICY)
 
         child_policy = (
@@ -168,7 +174,7 @@ class Runner:
             CHILD_POLICY["epochLength"],
             int(time.time()) + CHILD_POLICY["expiryDays"] * 86400,
             False,
-            tab402.Web3.keccak(text="subcontractor-agent"),
+            _label("subcontractor-agent"),
         )
         rc = tab402.send(self.w3, self.agent_a, tab.functions.openSession(self.agent_b.address, 1, child_policy, [self.merchant.address]), gas=600_000)
         self.tx("agent A delegates a sub-session to agent B", rc, sessionId=2, parent=1, policy=CHILD_POLICY)
@@ -318,7 +324,18 @@ class Runner:
             + (" — same receipt, no second charge" if same_tx else " — NO RECEIPT MATCH"),
             bool(replay) and replay["status"] == 200 and second == 200 and same_tx,
         )
-        purchases.append({"agent": "A", "resource": "/api/v1/market-signal", "replay": True, "first": replay and replay["status"], "second": second})
+        purchases.append(
+            {
+                "agent": "A",
+                "resource": "/api/v1/market-signal",
+                "replay": True,
+                "ok": bool(same_tx),
+                "expectedOk": True,
+                "payment": replay.get("payment") if replay else None,
+                "first": replay and replay["status"],
+                "second": second,
+            }
+        )
         if replay and replay.get("payment"):
             self.txs.append(
                 {

@@ -2,7 +2,7 @@
 
 Generated 2026-11-29 from `forge test` (solc 0.8.24, `evm_version = shanghai`, optimizer on, via-ir).
 
-**57 tests passed, 0 failed** — 54 unit, boundary, permission, audit-regression and fuzz tests, plus 3 integration tests that fork the live QDay Aevum testnet state (chain 44005).
+**59 tests passed, 0 failed** — 56 unit, boundary, permission, audit-regression and fuzz tests, plus 3 integration tests that fork the live QDay Aevum testnet state (chain 44005).
 
 ## Unit, boundary, audit-regression and fuzz suite — `contracts/test/SpendTab.t.sol`
 
@@ -15,6 +15,8 @@ Generated 2026-11-29 from `forge test` (solc 0.8.24, `evm_version = shanghai`, o
 | `testChargeWithExpiredDeadlineReverts` | pass | 169,141 |
 | `testChargeWithWrongSignerReverts` | pass | 178,611 |
 | `testChargeZeroAmountAndZeroPayeeRevert` | pass | 178,941 |
+| `testContractWalletKeyCanCharge` | pass | 504,896 |
+| `testContractWalletWrongSignerReverts` | pass | 417,178 |
 | `testChildCannotBeBroaderThanParent` | pass | 170,933 |
 | `testChildCannotOutliveParentAndParentCanRevokeChild` | pass | 285,865 |
 | `testChildSharesParentWindowBudget` | pass | 452,404 |
@@ -84,3 +86,16 @@ cd contracts
 forge test                              # everything
 forge test --match-path 'test/fork/*'   # live-state integration only
 ```
+
+## Adversarial run (not `forge test`, but part of the evidence)
+
+`ops/adversarial_run.py` sends charges that a rogue key signed and that the contract refuses, so the
+refusal is a mined transaction rather than a local check:
+
+| attempt | contract error | gas | tx |
+|---|---|---|---|
+| child session signs 0.25 against a 0.10 per-charge cap | `PerChargeCapExceeded(4, 250000, 100000)` | 51,234 | `0xabd829c80f5ccebd…` |
+| root session pays an address outside its allowlist | `PayeeNotAllowed(3, 0x…dEaD)` | 48,815 | `0x2b441d1266d42e77…` |
+| child keeps spending after the parent is revoked | `SessionInactive(3)` | 60,472 | `0x7543490972f98d80…` |
+
+Full log: `evidence/ADVERSARIAL_RUN.md`.

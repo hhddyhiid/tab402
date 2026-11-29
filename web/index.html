@@ -40,7 +40,7 @@
           <div id="stat-tab-addr" class="stat-meta mono">—</div>
         </div>
         <div class="stat-tile">
-          <span class="stat-label">Merchant received</span>
+          <span class="stat-label">Paid by this tab</span>
           <strong id="stat-merchant-balance" class="stat-value">—</strong>
           <div id="stat-merchant-addr" class="stat-meta mono">—</div>
         </div>
@@ -58,7 +58,7 @@
     <section class="section" aria-labelledby="how-heading">
       <h2 id="how-heading" class="section-title">How it works</h2>
       <ol class="how-strip">
-        <li class="how-beat"><span class="beat-num mono">01</span><div><strong>Agent holds a key, not money</strong><p>Session keys carry spending rules while funds stay locked inside the Tab contract.</p></div></li>
+        <li class="how-beat"><span class="beat-num mono">01</span><div><strong>Agent holds a key, not money</strong><p>Session keys carry spending rules while funds stay in the Tab contract — withdrawable by the owner at any time.</p></div></li>
         <li class="how-beat"><span class="beat-num mono">02</span><div><strong>Every debit is a signed charge</strong><p>An HTTP 402 challenge returns terms; the agent signs an EIP-712 charge per call.</p></div></li>
         <li class="how-beat"><span class="beat-num mono">03</span><div><strong>The chain enforces the caps</strong><p>Per-charge, epoch window, lifetime, expiry, and revocation checks settle on chain.</p></div></li>
       </ol>

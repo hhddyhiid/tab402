@@ -1,5 +1,11 @@
 # Tab402 - live run on QDay Aevum testnet (chain 44005)
 
+> **Read with the README.** This is the main happy-path run. Its root session was opened **without**
+> a payee allowlist and every refusal in it was caught by the agent's local guard before signing.
+> `evidence/ADVERSARIAL_RUN.md` is the companion run that fixes both points: an allowlisted root and
+> three refusals made by the contract itself. `ops/testnet_run.py` now opens the root with the
+> merchant on the allowlist, so a fresh run differs from this recording in that one field.
+
 - explorer: https://explorer-test.qday.info
 - tab: [`0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5`](https://explorer-test.qday.info/address/0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5)
 - factory: `0x5dD71BbaFeB36CF99D221303D8509C75735081aC`

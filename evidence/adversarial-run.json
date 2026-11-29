@@ -1,0 +1,186 @@
+{
+ "network": "qday-aevum-44005",
+ "explorer": "https://explorer-test.qday.info",
+ "tab": "0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5",
+ "owner": "0xA903d243889f868D39b8C57dE309355F95ee9F11",
+ "agentA": "0x32926aBB5bbbbFeCFEdb2b49f7D9AC302378849D",
+ "agentB": "0xE2C04086a2688bae81f9f528CD273632362130e9",
+ "merchant": "0x9fc008E16F826Db6dA94671925C4412231277720",
+ "deposit": 500000,
+ "rootSession": 3,
+ "childSession": 4,
+ "steps": [
+  {
+   "label": "owner tUSD8",
+   "detail": "0.5 available for the adversarial run",
+   "ok": true
+  },
+  {
+   "label": "approve tUSD8 to the tab",
+   "detail": "0xa604eff29f4cc94de6a14fcd4b919fbacb429fa5a21bedbaa8b585d657723227 (gas 55580)",
+   "ok": true
+  },
+  {
+   "label": "deposit tUSD8 into the tab",
+   "detail": "0xbb8e9718aebaabcf1d481dd212215ab76da51f7fbdf1717136ab61e85f648b49 (gas 71256)",
+   "ok": true
+  },
+  {
+   "label": "open a root session WITH a payee allowlist",
+   "detail": "0xb8472571959f435fe7a6e34e1eeb2b447db3647acc7aab6cf38698e32c23e374 (gas 218983)",
+   "ok": true
+  },
+  {
+   "label": "agent A delegates a narrower session to agent B",
+   "detail": "0x295b4a0a8c95276c079ce5916394917a1278f791af0bacd3f8b258730dec5117 (gas 228934)",
+   "ok": true
+  },
+  {
+   "label": "charge: agent B pays 0.10",
+   "detail": "0x2c26ccbcddcdce054b661f3cef6b24ede2c1d82e04b5ea26ab414d9340807b0e (gas 164268)",
+   "ok": true
+  },
+  {
+   "label": "the child charge debited the parent too",
+   "detail": "root window 0.1/0.4, child 0.1/0.2",
+   "ok": true
+  },
+  {
+   "label": "rogue attempt: agent B signs 0.25 against a 0.10 per-charge cap",
+   "detail": "status 0, PerChargeCapExceeded(4, 250000, 100000) - tx 0xabd829c80f5ccebd3c692d30cf2c6d6293e003784e06b7b37936b7bdf163fea3",
+   "ok": true
+  },
+  {
+   "label": "rogue attempt: agent A signs a payment to an address that is not on the allowlist",
+   "detail": "status 0, PayeeNotAllowed(3, 0x000000000000000000000000000000000000dead) - tx 0x2b441d1266d42e77f5b7459068c4af30381b5be3b7c21c9b2f3c9fade3601552",
+   "ok": true
+  },
+  {
+   "label": "owner revokes the root session",
+   "detail": "0x487843ba567562c83e55443522eea28ecbab45eb007bab11124fceaa6b5da353 (gas 30764)",
+   "ok": true
+  },
+  {
+   "label": "rogue attempt: agent B keeps spending after the parent was revoked",
+   "detail": "status 0, SessionInactive(3) - tx 0x7543490972f98d80ba9311e458d64c244337546e21bc8a8ab88a76ee771d094d",
+   "ok": true
+  },
+  {
+   "label": "status() names the ancestor that refused",
+   "detail": "live=False failing=3 reason=session revoked (inactive)",
+   "ok": true
+  },
+  {
+   "label": "owner withdraws the unspent balance",
+   "detail": "0x5b5b9173d640f054e9d0531cbb1b3b53ad9efc6d6cc34d46f199e12515b57648 (gas 65975)",
+   "ok": true
+  }
+ ],
+ "transactions": [
+  {
+   "label": "approve tUSD8 to the tab",
+   "txHash": "0xa604eff29f4cc94de6a14fcd4b919fbacb429fa5a21bedbaa8b585d657723227",
+   "explorer": "https://explorer-test.qday.info/tx/0xa604eff29f4cc94de6a14fcd4b919fbacb429fa5a21bedbaa8b585d657723227",
+   "block": 4400266,
+   "gasUsed": 55580,
+   "status": 1
+  },
+  {
+   "label": "deposit tUSD8 into the tab",
+   "txHash": "0xbb8e9718aebaabcf1d481dd212215ab76da51f7fbdf1717136ab61e85f648b49",
+   "explorer": "https://explorer-test.qday.info/tx/0xbb8e9718aebaabcf1d481dd212215ab76da51f7fbdf1717136ab61e85f648b49",
+   "block": 4400268,
+   "gasUsed": 71256,
+   "status": 1,
+   "amount": 500000
+  },
+  {
+   "label": "open a root session WITH a payee allowlist",
+   "txHash": "0xb8472571959f435fe7a6e34e1eeb2b447db3647acc7aab6cf38698e32c23e374",
+   "explorer": "https://explorer-test.qday.info/tx/0xb8472571959f435fe7a6e34e1eeb2b447db3647acc7aab6cf38698e32c23e374",
+   "block": 4400270,
+   "gasUsed": 218983,
+   "status": 1
+  },
+  {
+   "label": "agent A delegates a narrower session to agent B",
+   "txHash": "0x295b4a0a8c95276c079ce5916394917a1278f791af0bacd3f8b258730dec5117",
+   "explorer": "https://explorer-test.qday.info/tx/0x295b4a0a8c95276c079ce5916394917a1278f791af0bacd3f8b258730dec5117",
+   "block": 4400273,
+   "gasUsed": 228934,
+   "status": 1
+  },
+  {
+   "label": "charge: agent B pays 0.10 through the child session",
+   "txHash": "0x2c26ccbcddcdce054b661f3cef6b24ede2c1d82e04b5ea26ab414d9340807b0e",
+   "explorer": "https://explorer-test.qday.info/tx/0x2c26ccbcddcdce054b661f3cef6b24ede2c1d82e04b5ea26ab414d9340807b0e",
+   "block": 4400276,
+   "gasUsed": 164268,
+   "status": 1,
+   "sessionId": 4,
+   "amount": 100000
+  },
+  {
+   "label": "owner revokes the root session",
+   "txHash": "0x487843ba567562c83e55443522eea28ecbab45eb007bab11124fceaa6b5da353",
+   "explorer": "https://explorer-test.qday.info/tx/0x487843ba567562c83e55443522eea28ecbab45eb007bab11124fceaa6b5da353",
+   "block": 4400285,
+   "gasUsed": 30764,
+   "status": 1
+  },
+  {
+   "label": "owner withdraws the unspent balance",
+   "txHash": "0x5b5b9173d640f054e9d0531cbb1b3b53ad9efc6d6cc34d46f199e12515b57648",
+   "explorer": "https://explorer-test.qday.info/tx/0x5b5b9173d640f054e9d0531cbb1b3b53ad9efc6d6cc34d46f199e12515b57648",
+   "block": 4400291,
+   "gasUsed": 65975,
+   "status": 1,
+   "amount": 400000
+  }
+ ],
+ "rogueAttempts": [
+  {
+   "label": "agent B signs 0.25 against a 0.10 per-charge cap",
+   "sessionId": 4,
+   "payee": "0x9fc008E16F826Db6dA94671925C4412231277720",
+   "amount": 250000,
+   "expectedError": "PerChargeCapExceeded",
+   "dryRunRevert": "PerChargeCapExceeded(4, 250000, 100000)",
+   "txHash": "0xabd829c80f5ccebd3c692d30cf2c6d6293e003784e06b7b37936b7bdf163fea3",
+   "explorer": "https://explorer-test.qday.info/tx/0xabd829c80f5ccebd3c692d30cf2c6d6293e003784e06b7b37936b7bdf163fea3",
+   "block": 4400280,
+   "gasUsed": 51234,
+   "status": 0,
+   "ok": true
+  },
+  {
+   "label": "agent A signs a payment to an address that is not on the allowlist",
+   "sessionId": 3,
+   "payee": "0x000000000000000000000000000000000000dEaD",
+   "amount": 100000,
+   "expectedError": "PayeeNotAllowed",
+   "dryRunRevert": "PayeeNotAllowed(3, 0x000000000000000000000000000000000000dead)",
+   "txHash": "0x2b441d1266d42e77f5b7459068c4af30381b5be3b7c21c9b2f3c9fade3601552",
+   "explorer": "https://explorer-test.qday.info/tx/0x2b441d1266d42e77f5b7459068c4af30381b5be3b7c21c9b2f3c9fade3601552",
+   "block": 4400283,
+   "gasUsed": 48815,
+   "status": 0,
+   "ok": true
+  },
+  {
+   "label": "agent B keeps spending after the parent was revoked",
+   "sessionId": 4,
+   "payee": "0x9fc008E16F826Db6dA94671925C4412231277720",
+   "amount": 50000,
+   "expectedError": "SessionInactive",
+   "dryRunRevert": "SessionInactive(3)",
+   "txHash": "0x7543490972f98d80ba9311e458d64c244337546e21bc8a8ab88a76ee771d094d",
+   "explorer": "https://explorer-test.qday.info/tx/0x7543490972f98d80ba9311e458d64c244337546e21bc8a8ab88a76ee771d094d",
+   "block": 4400288,
+   "gasUsed": 60472,
+   "status": 0,
+   "ok": true
+  }
+ ],
+ "generatedAt": "2026-11-29T04:15:09Z"
+}
