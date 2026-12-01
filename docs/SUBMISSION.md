@@ -30,7 +30,7 @@ Everything the challenge asks for is in this repository and live on chain 44005.
 > constant-cost revocation cuts off the whole subtree. Every settlement splits 97/3 between the
 > merchant and the tab's facilitator inside the same transaction, and leaves a receipt on chain.
 > The merchant relays so the agent needs no gas. Live on QDay Aevum with a three-line Python SDK,
-> 79 contract tests and 74 off-chain tests.
+> 79 contract tests and 116 off-chain tests.
 
 **Tags:** stablecoin payments, AI agents, account abstraction (ERC-1271), ERC-8004, x402-style 402,
 facilitator fee, Solidity, QDay, Aevum, developer SDK

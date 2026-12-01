@@ -140,21 +140,29 @@ Neither needs a chain or a network beyond localhost.
 
 | suite | tests | what it pins |
 |---|---|---|
-| `tests/test_server.py::QuotesTest` | 7 | an order id is bound to its resource and price; issuing a new quote never evicts a live pending or settled one; a settled answer is handed back only to the exact signature that paid; a settled order and its body survive a merchant restart, an unused quote does not |
+| `tests/test_server.py::PaymentRequestTest` | 17 | HTTP level: an invented order id and an out-of-`uint16` session id are refused **before any RPC call**; a settled retry inside the deadline margin still delivers **with** a fresh `X-PAYMENT-REFETCH` proof and is refused **without** one; a stale proof and another key's proof are refused; a mangled signature cannot read the paid body; recovery rebuilds a lost body with the session key and rejects a one-wei receipt or a receipt paid to another payee |
+| `tests/test_server.py::QuotesTest` | 14 | an order id is bound to its resource and price; issuing a new quote never evicts a live pending or settled one; a settled answer is handed back only to the exact signature that paid; a settled order and its body survive a merchant restart, an unused quote does not; a claim that cannot be saved is rolled back, a corrupt store is kept aside, and a write failure after a charge is reported rather than swallowed |
+| `tests/test_server.py::PaidDeliveryTest` | 10 | the settlement is written before the data is read; a failed data read still hands back the receipt; a rebuild needs no local quote but still checks the payee and the price; a recovery cannot bind a receipt to another session or another resource |
 | `tests/test_server.py::Erc1271Test` | 6 | the pre-check accepts only the ABI-padded 32-byte magic and is gas-bounded (matches OpenZeppelin `SignatureChecker`) |
-| `tests/test_server.py::DeliverSettledTest` | 3 | a reverted pending transaction releases its quote; a mined one without the `Charged` event keeps it reserved; a mined one with the event delivers and replays |
-| `tests/test_server.py::PaymentRequestTest` | 12 | HTTP level: an invented order id and an out-of-`uint16` session id are refused **before any RPC call**; a settled retry inside the deadline margin still delivers **with** a fresh `X-PAYMENT-REFETCH` proof and is refused **without** one; a stale proof and another key's proof are refused; a mangled signature cannot read the paid body |
+| `tests/test_server.py::TabInspectTest` | 6 | the read-only tab inspector: the rules and the session tree come from chain, the owner is resolved through the factory before deployment, a token without metadata does not break the read, a non-contract address is a 404, label decoding keeps only readable text |
 | `tests/test_server.py::ClientIpTest` | 5 | behind nginx the limit key comes from `CF-Connecting-IP`, or the rightmost `X-Forwarded-For` entry, and a forged or malformed value falls back safely |
-| `tests/test_server.py::RateLimitTest` | 2 | the challenge window refills, and the public-buy budget is separate from it |
-| `tests/test_server.py::DemoGuardTest` | 2 | owner actions need the demo token, buying does not, and demo mode off refuses everything |
-| `tests/test_server.py::VerifyReceiptTest` | 2 | a malformed hash is refused before any RPC; a full hash reaches the chain read |
+| `tests/test_server.py::HeadRequestTest` | 5 | `HEAD` never settles a payment, and mirrors `GET`'s status on the page, the assets, the health check and a missing path |
+| `tests/test_server.py::DeliverSettledTest` | 3 | a reverted pending transaction releases its quote; a mined one without the `Charged` event keeps it reserved; a mined one with the event delivers and replays |
 | `tests/test_server.py::VerifyLogFilterTest` | 3 | only `Charged` events emitted by this tab are reported; two charges in one transaction each get their own `FeePaid` |
 | `tests/test_server.py::ReceiptSplitTest` | 3 | the receipt header states the split the chain applied (fee, merchant net), a tab without a fee reports none, and the stored on-chain receipt is read back |
-| `sdk/test_client.py` | 21 | the client signs exactly what the merchant verifies (tab, chain, payee, amount, order id, memo); a missing tab, a foreign tab or another chain is refused before signing; the price ceiling refuses; `discover_session` picks the newest **live** session and refuses a dead one; header lookup is case-insensitive; `quote()` reports the split |
+| `tests/test_server.py::TabEndpointTest` | 3 | a chain that cannot answer is a 503 rather than a crash; a non-address and an empty address are refused |
+| `tests/test_server.py::RateLimitTest` | 2 | the challenge window refills, and the public-buy budget is separate from it |
+| `tests/test_server.py::DemoGuardTest` | 2 | owner actions need the demo token, buying does not, and demo mode off refuses everything |
+| `tests/test_server.py::VerifyReceiptTest` | 2 | a malformed hash is refused before any RPC; the hash must be a full transaction hash |
+| `tests/test_server.py::RefreshGuardTest` | 2 | a stale tab snapshot is rebuilt in the background, and only one rebuild runs at a time |
+| `tests/test_server.py::SettledPurchaseTest` | 2 | a store that cannot be written refuses before any charge; one charge survives a failed data read and still recovers its data |
+| `tests/test_server.py::BroadcastRecordingTest` | 2 | the signed transaction hash is recorded even when the send raises |
+| `tests/test_server.py::TabViewConcurrencyTest` | 1 | concurrent reads of one tab share a single build |
+| `sdk/test_client.py` | 28 | the client signs exactly what the merchant verifies (tab, chain, payee, amount, order id, memo); a missing tab, a foreign tab, another chain, a past or far-future deadline and a price over the local ceiling are refused before signing; `discover_session` picks the newest **live** session and refuses a dead one; header lookup is case-insensitive; `quote()` reports the split; a lost response hands back the order id and URL, a settled charge whose data never arrived is an `IncompleteDelivery` rather than a purchase, and `recover()` finishes it |
 
 ```bash
-python3 tests/test_server.py     # 47 passed
-python3 sdk/test_client.py       # 21 passed
+python3 tests/test_server.py     # 88 passed
+python3 sdk/test_client.py       # 28 passed
 ```
 
 ## Adversarial run (not `forge test`, but part of the evidence)
