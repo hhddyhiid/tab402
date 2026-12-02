@@ -31,7 +31,7 @@ Everything the challenge asks for is in this repository and live on chain 44005.
 > merchant and the tab's facilitator inside the same transaction, and leaves a receipt on chain.
 > The merchant relays so the agent needs no gas. Live on QDay Aevum with a three-line buyer SDK and a
 > ten-line merchant middleware, 86 contract tests (six of them invariants over a fuzzed handler) and
-> 169 off-chain tests (255 in total).
+> 171 off-chain tests (257 in total).
 
 **Tags:** stablecoin payments, AI agents, account abstraction (ERC-1271), ERC-8004, x402-style 402,
 facilitator fee, Solidity, QDay, Aevum, developer SDK

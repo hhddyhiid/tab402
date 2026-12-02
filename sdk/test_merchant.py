@@ -456,6 +456,41 @@ class MerchantTest(unittest.TestCase):
         self.assertEqual(calls["n"], 2)
         self.assertEqual(len(self.chain.settlements), 1)
 
+    def test_a_re_download_cannot_unlock_another_route(self):
+        """A paid order is bound to its resource: the chain record alone must not unlock a second."""
+        self.merchant.price("/other", "0.002")
+        terms = self.challenge()
+        self.pay(terms)
+        self.merchant.store._entries[terms["orderId"].lower()].body = None   # cache lost
+        order = bytes.fromhex(terms["orderId"][2:])
+        proof = tab402.sign_refetch(SESSION_KEY, TAB, CHAIN_ID, 5, order)
+        status, _, body = get(self.server.base + "/other", {"X-PAYMENT-REFETCH": _b64(proof)})
+        self.assertEqual(status, 403)
+        self.assertIn("not paid for this resource", body["error"])
+
+    def test_duplicate_response_headers_and_write_are_preserved(self):
+        def two_cookies(environ, start_response):
+            write = start_response("200 OK", [("content-type", "application/json"),
+                                              ("content-length", "13"),
+                                              ("set-cookie", "a=1; Path=/"),
+                                              ("set-cookie", "b=2; Path=/")])
+            write(b'{"ok": 1}')
+            return []
+
+        server = Server(self.merchant, app=two_cookies)
+        self.addCleanup(server.close)
+        status, headers, _ = get(server.base + "/quote")
+        self.assertEqual(status, 402)
+        terms = _terms(headers)
+        req = urllib.request.Request(server.base + "/quote", headers={
+            "user-agent": "tab402-test/1.0", "X-PAYMENT": self.buyer.payment(terms)})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            cookies = resp.headers.get_all("set-cookie") or []
+            body = json.loads(resp.read())
+        self.assertEqual(body["ok"], 1)
+        self.assertIn("receipt", body)
+        self.assertEqual(cookies, ["a=1; Path=/", "b=2; Path=/"])
+
     def test_an_unknown_settlement_outcome_keeps_the_order_reserved(self):
         self.chain.settle_raises = True
         terms = self.challenge()

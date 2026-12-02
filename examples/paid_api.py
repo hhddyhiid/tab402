@@ -48,8 +48,11 @@ def main() -> int:
         payee_key=os.environ["MERCHANT_KEY"],
         rpc_url=os.environ.get("RPC_URL"),
     )
-    tab.price("/quote", PRICE)
-    tab.price("/health", "0.0001")  # a second route, priced differently
+    # behind a reverse proxy the path the client signs is the *public* one (/shop/...), so the
+    # proxy must forward the URI unchanged and the price is set on the full path
+    base = os.environ.get("BASE_PATH", "").rstrip("/")
+    tab.price(f"{base}/quote", PRICE)
+    tab.price(f"{base}/health", "0.0001")  # a second route, priced differently
     serve(quote, tab, host=os.environ.get("HOST", "127.0.0.1"),
           port=int(os.environ.get("PORT", "8403")))
     return 0

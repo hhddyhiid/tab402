@@ -149,7 +149,7 @@ python3 -m pytest sdk/test_client.py sdk/test_merchant.py -q   # or run either f
 ```
 
 `sdk/test_client.py` (28) runs a fake merchant over real HTTP and verifies the client's signature
-the same way the merchant does. `sdk/test_merchant.py` (31) runs the **real middleware** behind a
+the same way the merchant does. `sdk/test_merchant.py` (33) runs the **real middleware** behind a
 real WSGI server and pays it with the **real client**: the 402 terms, a wrong key, a tampered
 amount, an invented order id, the contract's refusal passed through, one settlement per order under
 concurrency, the re-download proof, and a handler that fails after the charge (the buyer gets the

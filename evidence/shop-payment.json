@@ -1,0 +1,31 @@
+{
+  "tx": "0x8bbb0223f6021dda89f736baf83433222ada0636de79384845d1a462f72436bd",
+  "amount": "1000",
+  "merchant": "",
+  "fee": "30",
+  "orderId": "0xcd69b8709aa4372729a30192774fc26a217558f3b2dc755e4aa8e9aab0704056",
+  "sessionId": 15,
+  "resource": "/shop/quote",
+  "explorer": "https://explorer-test.qday.info/tx/0x8bbb0223f6021dda89f736baf83433222ada0636de79384845d1a462f72436bd",
+  "body": {
+    "pair": "TUSD8/USDT",
+    "price": "1.0000",
+    "as_of": 1796253072,
+    "source": "example merchant \u2014 replace this with your own data",
+    "receipt": {
+      "success": true,
+      "network": "qday-aevum-44005",
+      "txHash": "0x8bbb0223f6021dda89f736baf83433222ada0636de79384845d1a462f72436bd",
+      "blockNumber": 4723304,
+      "amount": "1000",
+      "asset": "tUSD8",
+      "payTo": "0x9fc008E16F826Db6dA94671925C4412231277720",
+      "fee": "30",
+      "merchantNet": "970",
+      "orderId": "0xcd69b8709aa4372729a30192774fc26a217558f3b2dc755e4aa8e9aab0704056",
+      "sessionId": 15,
+      "settledAt": 1796253072,
+      "explorer": "https://explorer-test.qday.info/tx/0x8bbb0223f6021dda89f736baf83433222ada0636de79384845d1a462f72436bd"
+    }
+  }
+}

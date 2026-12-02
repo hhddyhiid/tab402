@@ -42,6 +42,6 @@ policy check, EIP-712 signature, the merchant relays settlement, the receipt sta
 gross charge, the 3% fee and the merchant net.
 
 **1:20 — closing card (15 s).** The three-line SDK and the counts. The recorded card says 86
-contract + 133 off-chain (219); the repository is now at 86 + 161 (247) after the merchant SDK, so
+contract + 133 off-chain (219); the repository is now at 86 + 171 (257) after the merchant SDK, so
 re-record the card if the video is refreshed.
 

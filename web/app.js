@@ -788,7 +788,7 @@
         el("div", { className: "tree-meta" }, "key ", explorerNode(explorer, "address", s.key), " · " + allow + (num(s.parent) > 0 ? " · parent #" + num(s.parent) : " · root")),
         el("div", { className: "tree-budgets" },
           el("div", { className: "tree-budget" }, el("span", { text: "Per charge" }), el("strong", { text: formatUsd(num(s.perChargeCap)) })),
-          el("div", { className: "tree-budget" }, el("span", { text: "This window" }), el("strong", { text: formatUsd(remWin) + " of " + formatUsd(winCap) }), bar, el("span", { text: "epoch " + (num(s.epochLength) ? num(s.epochLength) / 3600 + "h" : "—") })),
+          el("div", { className: "tree-budget" }, el("span", { text: "This window" }), el("strong", { text: formatUsd(remWin) + " of " + formatUsd(winCap) }), bar, el("span", { text: "epoch " + formatEpoch(num(s.epochLength)) })),
           el("div", { className: "tree-budget" }, el("span", { text: "Lifetime" }), el("strong", { text: formatUsd(remTotal) + " of " + formatUsd(totalCap) })),
           el("div", { className: "tree-budget" }, el("span", { text: "Expires" }), el("strong", { text: formatExpiry(s.expiresAt, Date.now() + serverOffsetMs), attrs: { "data-expires-at": String(s.expiresAt || "") } }))
         )
@@ -1112,6 +1112,14 @@
   // ---- the policy lab: ask the contract, no wallet ----------------------
   // Every card is one free `previewCharge` eth_call against the tab's real session tree. The
   // verdict is the contract's, and the transaction under it is a mined answer of the same kind.
+  // a 60-second demo epoch should not read as "0.016666666666666666h"
+  function formatEpoch(seconds) {
+    if (!seconds) return "—";
+    if (seconds % 3600 === 0) return seconds / 3600 + "h";
+    if (seconds % 60 === 0) return seconds / 60 + "m";
+    return seconds + "s";
+  }
+
   function labBadge(r) {
     if (!r) return el("span", { className: "badge badge-muted", text: "no answer" });
     return el("span", { className: r.allowed ? "badge badge-ok" : "badge badge-err",

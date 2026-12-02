@@ -135,6 +135,20 @@ server {{
     proxy_read_timeout 120s;
     proxy_send_timeout 120s;
 
+    # the example paid API (ops/deploy_shop.py): a separate process that prices /shop/... through
+    # the merchant SDK. It keeps the URI, so the path a client signs is the public one.
+    location /shop/ {{
+        proxy_pass http://127.0.0.1:8403;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        real_ip_header CF-Connecting-IP;
+        real_ip_recursive on;
+{realip}        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+    }}
+
     location / {{
         proxy_pass http://127.0.0.1:{args.port};
         proxy_http_version 1.1;

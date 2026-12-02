@@ -8,7 +8,7 @@ the off-chain suites re-run the same day after the "ask the contract" lab and th
 19 v2 tests (fee / registry / adapter), 6 invariants over a fuzzed handler plus 1 scripted test of that
 handler, plus 3 integration tests that fork the live QDay Aevum testnet state (chain
 44005). Off-chain, `tests/test_server.py` adds 110,
-`sdk/test_client.py` adds 28 and `sdk/test_merchant.py` adds 31, for **255 tests** (86 contract, 169
+`sdk/test_client.py` adds 28 and `sdk/test_merchant.py` adds 33, for **257 tests** (86 contract, 171
 off-chain) in total.
 
 The tree case has two proofs now: `testTwoSiblingsCannotJointlyOverdrawTheParentBudget` in Foundry,

@@ -696,8 +696,14 @@ class Tab402Merchant:
                           "the order must have been settled under this resource")
         if str(receipt.get("payee", "")).lower() != self.payee.lower():
             raise Refused("that order was paid to another merchant", "", status=403)
-        if int(receipt.get("amount") or 0) < int(self._prices[path]):
-            raise Refused("that order paid less than this resource costs", "", status=403)
+        # The chain record does not say which resource the order was for (the memo lives in the
+        # `Charged` log, not in `receiptOf`), so the catalogue price is the binding: an exact match
+        # only. A cheaper purchase cannot unlock a dearer route, and a dearer purchase is not
+        # silently accepted for a cheaper one.
+        if int(receipt.get("amount") or 0) != int(self._prices[path]):
+            raise Refused("that order was not paid for this resource",
+                          f"the receipt shows {tab402.fmt(int(receipt.get('amount') or 0))} tUSD8, "
+                          f"this resource costs {tab402.fmt(int(self._prices[path]))}", status=403)
         settled = {"success": True, "network": self.network,
                    "txHash": "", "amount": str(receipt["amount"]), "asset": "tUSD8",
                    "payTo": receipt["payee"], "fee": str(receipt.get("fee", 0)),
@@ -769,12 +775,12 @@ class Tab402Middleware:
             except Exception as exc:  # a store failure must not cost the buyer the answer
                 sys.stderr.write(f"[tab402] warn: could not record order {answer.grant.order}: {exc}\n")
                 payload = parsed if parsed is not None else body
-            merged = {k: v for k, v in inner_headers
-                      if k.lower() not in ("content-length", "content-type")}
+            keep = [(k, v) for k, v in inner_headers
+                    if k.lower() not in ("content-length", "content-type")]
             if parsed is None:  # a non-JSON body keeps the handler's own type
-                merged.update({k: v for k, v in inner_headers if k.lower() == "content-type"})
-            merged.update(answer.grant.headers())
-            return _send(start_response, status, payload, merged)
+                keep += [(k, v) for k, v in inner_headers if k.lower() == "content-type"]
+            keep += list(answer.grant.headers().items())
+            return _send(start_response, status, payload, keep)
 
         return _send(start_response, answer.status, answer.body, answer.headers)
 
@@ -805,9 +811,10 @@ class Tab402Middleware:
                 close()
         if "status" not in captured:
             raise RuntimeError("the wrapped app returned without calling start_response")
-        for early in captured.get("write", []):
-            chunks.insert(0, early)
-        return captured["status"], captured.get("headers", []), b"".join(chunks)
+        early = list(captured.get("write", []))
+        if len(b"".join(early)) + size > self.max_body:
+            raise ValueError(f"a paid response over {self.max_body} bytes needs the core API")
+        return captured["status"], captured.get("headers", []), b"".join(early + chunks)
 
 
 # ---------------------------------------------------------------------------
@@ -839,10 +846,12 @@ def _as_json(body: bytes | str | dict) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def _send(start_response: Callable, status: int, body: Any, headers: Mapping[str, str]) -> Iterable[bytes]:
+def _send(start_response: Callable, status: int, body: Any,
+          headers: Mapping[str, str] | list[tuple[str, str]]) -> Iterable[bytes]:
     from http import HTTPStatus
 
-    given = {k.lower(): v for k, v in headers.items()}
+    pairs = list(headers.items()) if isinstance(headers, Mapping) else list(headers)
+    given = {k.lower(): v for k, v in pairs}
     if isinstance(body, bytes):
         raw = body
         content_type = given.get("content-type", "application/octet-stream")
@@ -851,7 +860,7 @@ def _send(start_response: Callable, status: int, body: Any, headers: Mapping[str
         content_type = "application/json; charset=utf-8"
     out = [("content-type", content_type), ("content-length", str(len(raw))),
            ("cache-control", "no-store")]
-    out += [(k, v) for k, v in headers.items() if k.lower() not in ("content-type", "content-length")]
+    out += [(k, v) for k, v in pairs if k.lower() not in ("content-type", "content-length")]
     try:
         phrase = HTTPStatus(status).phrase
     except ValueError:
