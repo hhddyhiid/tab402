@@ -1216,7 +1216,7 @@ TAB_SESSIONS_LIMIT = 48  # an inspector page must stay one cheap read, not a sca
 _TAB_VIEWS: dict[str, tuple[float, dict]] = {}
 _TAB_INFLIGHT: dict[str, threading.Event] = {}
 _TAB_VIEW_LOCK = threading.Lock()
-TAB_VIEW_TTL = 20.0     # a fresh read is reused this long
+TAB_VIEW_TTL = 90.0     # a fresh read is reused this long (the demo tab is pre-warmed every minute)
 TAB_VIEW_STALE = 300.0  # a stale read may still be served when a refresh fails
 TAB_INFLIGHT_WAIT = 25.0
 _TAB_ABI = None
@@ -2620,6 +2620,18 @@ def main() -> int:
     threading.Thread(target=lambda: state() if True else None, daemon=True).start()
     # the lab reads the tree a second time; warm it too, so its first visitor gets an answer at once
     threading.Thread(target=lambda: _lab_snapshot(force=True) if True else None, daemon=True).start()
+
+    def warm_inspector() -> None:
+        """Keep the demo tab's inspector payload warm: a cold read is 70 `eth_call`s over a session
+        tree of a dozen sessions, and the page asks for it on load."""
+        while True:
+            try:
+                inspect_tab(TAB_ADDRESS)
+            except Exception:
+                pass
+            time.sleep(60)
+
+    threading.Thread(target=warm_inspector, daemon=True).start()
     server = Server((HOST, PORT), Handler)
     print(f"tab402 merchant on http://{HOST}:{PORT}  chain={CHAIN.w3.eth.chain_id}  tab={TAB_ADDRESS}")
     print(f"merchant={MERCHANT_ADDRESS}  demo_mode={DEMO_MODE}")
