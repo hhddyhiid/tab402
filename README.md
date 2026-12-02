@@ -136,6 +136,30 @@ the gross charge, the 3% fee and what the merchant actually netted:
 
 ![Payment flow](evidence/ui-payment-flow.png)
 
+### Ask the contract (no wallet, no gas)
+
+The most interesting claim is that a sub-agent can never outspend the agent that hired it, and it is
+enforced by `SpendTab`, not by the merchant. So the page lets a reader check it against the live
+contract without a wallet, a session key or any gas: **<https://tab402.amerb.com/#lab-heading>**.
+
+`GET /api/lab` picks the scenarios the tab's *real* session tree can support right now, then asks
+`previewCharge()` about each — a free `eth_call` that runs the same checks, in the same order, as a
+real `charge` — and returns the refusal code and **the session in the chain that refuses it**. Under
+each answer it shows a mined transaction where the same answer actually happened, so the refusal is
+something a judge can verify twice over:
+
+| asked | the contract answers |
+|---|---|
+| a live sub-agent pays 0.20 through its own session | accepted: 0.194 to the merchant, 0.006 to the facilitator |
+| the same sub-session asks for 0.250001 against a 0.25 cap | `4` — amount above the per-charge cap (`PerChargeCapExceeded` mined) |
+| it pays an address the registry does not own | `11` — payee not registered (`PayeeNotRegistered` mined) |
+| a sub-agent whose *parent* was revoked tries to spend | `1` — and the refusal names **#1**, the ancestor, while the child's own permit is still live (`SessionInactive` mined) |
+| someone presents session 65535, which was never issued | `12` — unknown session, no zero-cap fallback |
+
+Any number can be probed by hand — `GET /api/preview?session=11&amount=0.3` — and the page has the
+same form. Nothing is signed, nothing is spent, and the answer comes from the contract rather than
+from this server's opinion.
+
 ### The owner console (browser + wallet, no key on the server)
 
 The top of the page is an owner console. It is read-only until you press a button:
@@ -497,11 +521,11 @@ is the captured `forge test` output the test report is generated from (79 passed
  6 invariants passed over a fuzzed handler (64 runs x 64 calls each: ledger, caps, ancestors, revocation, replay, fee split)
  1 scripted test proving that handler settles, delegates and freezes for real
  3 tests passed (fork of live Aevum: real tUSD8, real EntryPoint, real chain id)
-94 tests passed (merchant server: quote binding, replay + re-download proof, lost-response recovery, restart durability, settlement-before-delivery, store write failures, pending-tx revert release, ERC-1271, HTTP, verifier, fee pairing, receipt/payee/amount checks on a rebuilt body, HEAD probes, the read-only tab inspector and its single-flight cache, the visitor session endpoint and the browser-signable challenge)
+105 tests passed (merchant server: quote binding, replay + re-download proof, lost-response recovery, restart durability, settlement-before-delivery, store write failures, pending-tx revert release, ERC-1271, HTTP, verifier, fee pairing, receipt/payee/amount checks on a rebuilt body, HEAD probes, the read-only tab inspector and its single-flight cache, the visitor session endpoint and the browser-signable challenge, the policy lab's scenario selection and its two endpoints)
 28 tests passed (Python SDK: strict terms, live-session discovery, preflight, quote split, SettlementUnknown and DeliveryIncomplete carrying a recoverable order)
 ```
 
-**86 contract + 122 off-chain = 208 tests.**
+**86 contract + 105 server + 28 SDK = 219 tests.**
 
 `tests/test_server.py` and `sdk/test_client.py` need no chain and no network beyond localhost:
 
@@ -547,11 +571,11 @@ test with them), so the suite is not passing vacuously. `make test` runs them in
 
 | Criterion | Where it shows |
 |---|---|
-| 1. UX and presentation | a three-step "try it as the agent" tour that gives the visitor's own wallet a real session and watches the contract refuse an overspend; a dashboard with budget bars and plain-language refusals; a receipt that states gross, fee and merchant net; a payee-registry lookup a visitor can run; the agent log shows every step of a payment |
-| 2. Demo and verifiable on-chain activity | 5 settled charges (1.25 tUSD8 gross, 0.0375 fee) plus deployment, revoke and withdraw in the main run; 4 **mined refusals** in the adversarial run; every hash links to the explorer; `/api/verify` re-reads the receipt, the `Charged` and the `FeePaid` events (paired per charge) from chain |
+| 1. UX and presentation | an **"ask the contract" lab** that needs no wallet at all: the page asks the live contract about five current refusals and pairs each with a mined transaction; a three-step "try it as the agent" tour that gives the visitor's own wallet a real session and watches the contract refuse an overspend; a dashboard with budget bars and plain-language refusals; a receipt that states gross, fee and merchant net; a payee-registry lookup a visitor can run; the agent log shows every step of a payment |
+| 2. Demo and verifiable on-chain activity | the lab's verdicts are re-asked from chain on every visit, so the demo cannot drift from the deployment; 5 settled charges (1.25 tUSD8 gross, 0.0375 fee) plus deployment, revoke and withdraw in the main run; 4 **mined refusals** in the adversarial run; every hash links to the explorer; `/api/verify` re-reads the receipt, the `Charged` and the `FeePaid` events (paired per charge) from chain |
 | 3. Documentation | this README, `docs/ARCHITECTURE.md` (sequence + state machine + failure table), `docs/AUDIT_REPORT.md`, `docs/DEMO_SCRIPT.md`, `docs/SUBMISSION.md`, the env-var table in §5 and `ops/verify_create2.py` (source ↔ deployment check) |
 | 4. Innovation | spending *mandates* with hierarchical delegation (agent sub-contracts part of its budget), an identity-verified payee set, and a facilitator fee split inside the settlement — not a plain checkout template |
-| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, ERC-1271, an ERC-8004 identity adapter, on-chain receipts, merchant relayer so the agent needs no gas, 86 contract tests (six of them invariants over a fuzzed handler) plus 122 off-chain tests (208 in total) |
+| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, ERC-1271, an ERC-8004 identity adapter, on-chain receipts, merchant relayer so the agent needs no gas, 86 contract tests (six of them invariants over a fuzzed handler) plus 133 off-chain tests (219 in total) |
 | 6. Real-world utility | metered API billing for agents: the buyer is a program, the seller is an API, the risk is a leaked key. The 97/3 split is **live**, not a slide: the collector holds exactly the fees of the recorded run, so the operator's revenue is on chain and auditable. A three-line Python **buyer** SDK lets any agent pay; a merchant-side SDK that turns an endpoint into a paid one is roadmap item 4 (§9) |
 | 7. Safety and controls | caps, expiry, allowlist, payee identity registry, instant revocation, least privilege, audit events + on-chain receipts, no lock-up, documented limits; the invariants above assert them over random sequences instead of a few examples; the site never holds a visitor's key |
 
@@ -604,7 +628,23 @@ evidence/           recorded runs (json + markdown), screenshots, deployment txs
 docs/               architecture, audit report, competitive review, demo script, submission checklist
 ```
 
-## 11. What changed in v2 (29 Nov 2026)
+## 11. What changed on 2 Dec 2026
+
+1. **The lab ("ask the contract").** A blind review round scored the project 14th of 25 strong
+   builds and named the same three gaps three times: no tx hash in the build description, no browser
+   owner UI, and no evidence for "two siblings jointly exhaust the parent". The first two were fixed
+   on 30 Nov; this round fixes the third *and* the deeper problem behind all three — a judge had to
+   trust the page. `GET /api/lab` now asks the live contract `previewCharge()` about five scenarios
+   picked from the tab's real session tree, names the session in the chain that refuses, and pairs
+   each answer with a mined transaction. It needs no wallet, no test tokens and no gas.
+2. **A restart no longer looks broken.** The whole-page snapshot is persisted to the state directory
+   and reloaded at startup, so a deploy or a crash serves the previous minute's numbers while the
+   fresh snapshot builds, instead of making the first visitor wait for a scan of every `Charged` log.
+   Cold builds are also single-flight: two requests no longer scan the same logs twice.
+3. **Tests: 219.** 13 new off-chain tests cover the lab's selection (which session, how much, which
+   refusal), the ancestor naming, the input guards and both endpoints.
+
+## 12. What changed in v2 (29 Nov 2026)
 
 The first submitted build was a working v1. Two gaps decided the v2 work:
 

@@ -29,6 +29,11 @@ today (#10 / #11) — the dashboard names whichever pair is current.
 
 **0:00 — title (9 s).** "Give an AI agent a budget, not your wallet."
 
+**0:00 before anything else, if the judge has no wallet:** open <https://tab402.amerb.com/#lab-heading>.
+Five cards ask the live contract what it would do — a real settlement, a per-charge refusal, an
+unregistered payee, a sub-agent under a revoked ancestor, and a session that was never issued — and each
+answer carries a mined transaction where the same thing happened. Thirty seconds, no wallet, no gas.
+
 **0:09 — the dashboard, live (7 s).**
 > "Everything here is chain 44005, read from the tab contract: balance, what this tab has paid, and
 > how many charges settled."

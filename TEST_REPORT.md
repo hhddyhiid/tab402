@@ -1,12 +1,13 @@
 # Tab402 test report
 
-Generated 2026-12-02 from `forge test` (solc 0.8.24, `evm_version = shanghai`, optimizer on, via-ir).
+Generated 2026-12-02 from `forge test` (solc 0.8.24, `evm_version = shanghai`, optimizer on, via-ir);
+the off-chain suites re-run the same day after the "ask the contract" lab was added.
 
 **86 tests passed, 0 failed** — 57 unit, boundary, permission, audit-regression and fuzz tests,
 19 v2 tests (fee / registry / adapter), 6 invariants over a fuzzed handler plus 1 scripted test of that
 handler, plus 3 integration tests that fork the live QDay Aevum testnet state (chain
-44005). Off-chain, `tests/test_server.py` adds 94 and
-`sdk/test_client.py` adds 28, for **208 tests** (86 contract, 122 off-chain)
+44005). Off-chain, `tests/test_server.py` adds 105 and
+`sdk/test_client.py` adds 28, for **219 tests** (86 contract, 133 off-chain)
 in total.
 
 ## Unit, boundary, audit-regression and fuzz suite — `contracts/test/SpendTab.t.sol`
@@ -176,6 +177,9 @@ Neither needs a chain or a network beyond localhost.
 | `tests/test_server.py::TabEndpointTest` | 3 | a chain that cannot answer is a 503 rather than a crash; a non-address and an empty address are refused |
 | `tests/test_server.py::RateLimitTest` | 2 | the challenge window refills, and the public-buy budget is separate from it |
 | `tests/test_server.py::DemoGuardTest` | 2 | owner actions need the demo token, buying does not, and demo mode off refuses everything |
+| `tests/test_server.py::LabPlanTest` | 5 | the policy lab's scenario selection over a recorded tree: the deepest live sub-session is asked for a healthy charge, one base unit past its cap for the per-charge refusal, an exhausted budget gets its own question, the identity question appears only when the gate is on, a quiet tab still offers the unknown-session proof, and every scenario is a valid uint128 charge on a uint16 session |
+| `tests/test_server.py::PreviewAnswerTest` | 3 | one free preview: a refusal from an ancestor is named **as the ancestor** (while the signing session stays live), a refusal on the session itself is not called an ancestor, and out-of-range session ids, a zero amount, a bad payee and an amount over uint128 are refused before any chain call |
+| `tests/test_server.py::LabEndpointTest` | 3 | `/api/lab` answers with the split, the block it was asked at and the mined proof link; `/api/preview` refuses malformed input with a 400 before reading the chain and answers a valid probe with the code and the named session |
 | `tests/test_server.py::VerifyReceiptTest` | 2 | a malformed hash is refused before any RPC; the hash must be a full transaction hash |
 | `tests/test_server.py::RefreshGuardTest` | 2 | a stale tab snapshot is rebuilt in the background, and only one rebuild runs at a time |
 | `tests/test_server.py::SettledPurchaseTest` | 2 | a store that cannot be written refuses before any charge; one charge survives a failed data read and still recovers its data |
