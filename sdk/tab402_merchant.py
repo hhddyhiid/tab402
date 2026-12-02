@@ -51,7 +51,6 @@ Read-only, no key: `Tab402Merchant.quote(path, session_id)` shows what the contr
 from __future__ import annotations
 
 import base64
-import io
 import json
 import secrets
 import threading
@@ -103,6 +102,19 @@ def _kei(path: str) -> bytes:
     return tab402.resource_memo(path)
 
 
+def typed_digest(data: dict) -> bytes:
+    """The 32-byte EIP-712 digest a wallet signs, from a `full_message` typed-data dict.
+
+    `SignableMessage.body` is *not* that digest: it is the encoded body, and eth_account signs
+    `keccak(0x19 ‖ version ‖ header ‖ body)`. ERC-1271 wallets are asked about the digest, so a
+    contract session key would reject every `Refetch` proof if this module passed `.body`.
+    """
+    from eth_utils import keccak
+
+    message = encode_typed_data(full_message=data)
+    return keccak(b"\x19" + message.version + (message.header or b"") + message.body)
+
+
 # ---------------------------------------------------------------------------
 # quote store
 # ---------------------------------------------------------------------------
@@ -140,8 +152,10 @@ class QuoteStore:
         return order
 
     def _prune(self) -> None:
+        """Forget old quotes — never one that is mid-settlement: its `remember` is still coming."""
         now = _now()
-        for key in [k for k, e in self._entries.items() if e.expires_at + 3600 < now and not e.settled]:
+        for key in [k for k, e in self._entries.items()
+                    if e.expires_at + 3600 < now and not e.settled and not e.claimed]:
             self._entries.pop(key, None)
 
     def get(self, order: str) -> Entry | None:
@@ -190,13 +204,19 @@ class QuoteStore:
                 e.claimed = False
                 e.session_id = None
 
-    def remember(self, order: str, receipt: dict, body: dict, session_id: int) -> None:
+    def remember(self, order: str, receipt: dict, body: dict | None, session_id: int,
+                 resource: str = "", price: int = 0) -> None:
+        """Record a settlement (and its body, when there is one) for a later re-download."""
         with self._lock:
             e = self._entries.get(order.lower())
             if e is None:
-                e = self._entries[order.lower()] = Entry(resource="", price=0, expires_at=_now() + 86400)
+                e = self._entries[order.lower()] = Entry(
+                    resource=resource, price=price, expires_at=_now() + 86400)
+            elif resource and e.resource and e.resource != resource:
+                return  # an order is bound to one resource; never widen it
             e.settled = receipt
-            e.body = body
+            if body is not None:
+                e.body = body
             e.session_id = int(session_id)
 
     def recall(self, order: str, resource: str) -> Entry | None:
@@ -225,6 +245,7 @@ class Chain:
     def session_key(self, session_id: int) -> str: ...       # noqa: D401
     def preview(self, session_id: int, payee: str, amount: int) -> tuple[int, int]: ...
     def order_used(self, session_id: int, order_id: bytes) -> bool: ...
+    def receipt_for(self, session_id: int, order_id: bytes) -> dict | None: ...
     def fee_bps(self) -> int: ...
     def settle(self, session_id: int, payee: str, amount: int, order_id: bytes, deadline: int,
                memo: bytes, signature: str) -> dict: ...
@@ -262,6 +283,22 @@ class LiveChain(Chain):
     def order_used(self, session_id: int, order_id: bytes) -> bool:
         return bool(self._tab.functions.orderUsed(int(session_id), order_id).call())
 
+    def receipt_for(self, session_id: int, order_id: bytes) -> dict | None:
+        """The chain's own record of a settlement, or None when the order never settled.
+
+        This is how a merchant that lost its cache (a restart, a failed handler) knows it was paid:
+        `receiptOf` is the authority, and it names the payee, the signer and the amount.
+        """
+        try:
+            r = self._tab.functions.receiptOf(int(session_id), order_id).call()
+        except Exception:
+            return None
+        amount = int(r[2])
+        if amount <= 0:
+            return None
+        return {"payee": r[0], "signer": r[1], "amount": amount, "fee": int(r[3]),
+                "settledAt": int(r[4])}
+
     def fee_bps(self) -> int:
         stamp, value = self._fee
         if time.time() - stamp < 60:
@@ -281,13 +318,15 @@ class LiveChain(Chain):
             fn.call({"from": self._account.address})  # a revert here costs no gas
         except Exception as exc:
             raise Refused("settlement would revert", str(exc)[:200]) from exc
+        fee = self._fee_for(int(amount))  # read before the send: nothing after it may fail
         with self._lock:
             rc = tab402.charge(
                 self._w3, self._account, self._tab, int(session_id),
                 tab402.Web3.to_checksum_address(payee), int(amount), order_id, int(deadline),
                 memo, signature,
             )
-        fee = int(rc["status"]) == 1 and self._fee_for(int(amount)) or 0
+        if int(rc["status"]) != 1:
+            fee = 0
         return {
             "success": int(rc["status"]) == 1,
             "network": NETWORK,
@@ -344,9 +383,12 @@ class Grant:
     receipt: dict
     session_id: int
     merchant: "Tab402Merchant" = field(repr=False)
+    path: str = ""
 
-    def remember(self, body: dict) -> None:
-        self.merchant.store.remember(self.order, self.receipt, body, self.session_id)
+    def remember(self, body: dict | None) -> None:
+        price = self.merchant._prices.get(self.path, 0)
+        self.merchant.store.remember(self.order, self.receipt, body, self.session_id,
+                                     resource=self.path, price=price)
 
     def headers(self) -> dict:
         return {"X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(self.receipt).encode()).decode()}
@@ -421,7 +463,11 @@ class Tab402Merchant:
                 return self._challenge(path, "payment required")
             return self._settle(path, price, payment, refetch)
         except Refused as exc:
-            return self._challenge(path, exc.reason, exc.detail, status=exc.status)
+            try:
+                return self._challenge(path, exc.reason, exc.detail, status=exc.status)
+            except Exception as inner:  # even the challenge could not be built
+                return Answer(status=503, body={"error": "the merchant could not answer",
+                                                "detail": str(inner)[:200], "charged": False})
         except Exception as exc:  # an internal failure is never a free resource
             return Answer(status=503, body={
                 "error": "the merchant could not check this payment; nothing was charged",
@@ -518,6 +564,10 @@ class Tab402Merchant:
         # 3. a settled order: same body, but only for a caller that still holds the key
         entry = self.store.recall(order, path)
         if entry is not None:
+            if entry.session_id is not None and int(entry.session_id) != session_id:
+                # the order id is public (it is an indexed topic in `Charged`); the body is not
+                raise Refused("this order was settled by another session",
+                              "recover with the session that paid for it", status=403)
             if not self._refetch_ok(refetch, session_id, order_id, key):
                 raise Refused("payment already settled — re-download needs a fresh signature",
                               "add X-PAYMENT-REFETCH: base64({issuedAt, signature}) signed by the "
@@ -552,14 +602,20 @@ class Tab402Merchant:
         try:
             receipt = self.chain.settle(session_id, payee, amount, order_id, deadline, memo, signature)
         except Exception as exc:
-            self.store.release(order)
-            raise Refused("settlement failed", str(exc)[:200], status=502) from exc
+            # The broadcast may have landed even though this call failed (a timeout, an RPC error
+            # after the send). The claim stays, so a retry cannot settle the same order twice; the
+            # buyer recovers by order id, and a fresh quote is one request away.
+            raise Refused(
+                "settlement state unknown",
+                f"the charge may have landed; do not retry this order id, recover it instead "
+                f"({str(exc)[:140]})", status=502) from exc
         if not receipt.get("success", receipt.get("_status", 0) == 1):
-            self.store.release(order)
+            self.store.release(order)  # mined and reverted: nothing moved, the quote is free again
             raise Refused("settlement reverted on chain", receipt.get("txHash", ""))
         receipt.pop("_status", None)
         return Answer(status=200, body={}, headers={"X-PAYMENT-RESPONSE": base64.b64encode(
-            json.dumps(receipt).encode()).decode()}, grant=Grant(order, receipt, session_id, self))
+            json.dumps(receipt).encode()).decode()},
+            grant=Grant(order, receipt, session_id, self, path=path))
 
     def _signature_ok(self, session_id: int, payee: str, amount: int, order_id: bytes, deadline: int,
                       memo: bytes, key: str, signature: str) -> bool:
@@ -597,7 +653,7 @@ class Tab402Merchant:
                 return True
         except Exception:
             pass
-        return self.chain.contract_digest_ok(key, encode_typed_data(full_message=data).body, signature)
+        return self.chain.contract_digest_ok(key, typed_digest(data), signature)
 
     def _redownload(self, path: str, header: str) -> Answer:
         """The 'my response was lost' path: same body, no second payment."""
@@ -621,14 +677,36 @@ class Tab402Merchant:
                           "sign Refetch(sessionId, orderId, issuedAt) with the session key, within "
                           "5 minutes", status=403)
         entry = self.store.recall(order, path)
-        if entry is None:
+        if entry is not None:
+            if entry.session_id is not None and int(entry.session_id) != session_id:
+                raise Refused("this order was settled by another session",
+                              "recover with the session that paid for it", status=403)
+            return Answer(status=200, body=entry.body or {}, headers={
+                "X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(entry.settled).encode()).decode()})
+
+        # no body in memory: the answer may have been lost after the charge landed (a restart, or a
+        # handler that raised). The chain knows; if it says this session paid this merchant for this
+        # order, the middleware re-runs the handler instead of asking the buyer to pay again.
+        try:
+            receipt = self.chain.receipt_for(session_id, order_id)
+        except Exception:
+            receipt = None
+        if receipt is None:
             raise Refused("no settled payment for that order id",
                           "the order must have been settled under this resource")
-        if entry.session_id is not None and int(entry.session_id) != session_id:
-            raise Refused("this order was settled by another session",
-                          "recover with the session that paid for it", status=403)
-        return Answer(status=200, body=entry.body or {}, headers={
-            "X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(entry.settled).encode()).decode()})
+        if str(receipt.get("payee", "")).lower() != self.payee.lower():
+            raise Refused("that order was paid to another merchant", "", status=403)
+        if int(receipt.get("amount") or 0) < int(self._prices[path]):
+            raise Refused("that order paid less than this resource costs", "", status=403)
+        settled = {"success": True, "network": self.network,
+                   "txHash": "", "amount": str(receipt["amount"]), "asset": "tUSD8",
+                   "payTo": receipt["payee"], "fee": str(receipt.get("fee", 0)),
+                   "merchantNet": str(int(receipt["amount"]) - int(receipt.get("fee", 0))),
+                   "orderId": order, "sessionId": session_id,
+                   "settledAt": int(receipt.get("settledAt") or 0),
+                   "rebuiltFromChain": True}
+        return Answer(status=200, body={}, headers={},
+                      grant=Grant(order, settled, session_id, self, path=path))
 
     # -- read-only helpers -------------------------------------------------
     def quote(self, path: str, session_id: int) -> dict:
@@ -667,6 +745,8 @@ class Tab402Middleware:
             # the money has moved: the handler runs now, and its body is what was paid for
             try:
                 status, inner_headers, body = self._call_app(environ)
+                if status >= 400:  # an error page is not the thing that was paid for
+                    raise RuntimeError(f"the handler answered {status}")
             except Exception as exc:  # never lose a settled sale to a handler bug
                 payload = {"resource": path, "data": None,
                            "dataUnavailable": f"handler failed: {exc}",
@@ -675,38 +755,59 @@ class Tab402Middleware:
                                     "resource with X-PAYMENT-REFETCH for the same orderId"}
                 return _send(start_response, 200, payload, answer.grant.headers())
             parsed = _as_json(body)
-            if parsed is not None:
-                answer.grant.remember(parsed)
-                payload = parsed
-                if "receipt" not in parsed:
-                    payload = {**parsed, "receipt": answer.grant.receipt}
-            else:  # a non-JSON body is still paid for, just not re-downloadable
-                payload = body
-            merged = {k: v for k, v in inner_headers.items()
+            try:
+                if parsed is not None:
+                    answer.grant.remember(parsed)
+                    payload = parsed
+                    if "receipt" not in parsed:
+                        payload = {**parsed, "receipt": answer.grant.receipt}
+                else:
+                    # a non-JSON body is still paid for: record the receipt, keep no body, and let
+                    # a re-download re-run the handler (the chain says the order was paid)
+                    answer.grant.remember(None)
+                    payload = body
+            except Exception as exc:  # a store failure must not cost the buyer the answer
+                sys.stderr.write(f"[tab402] warn: could not record order {answer.grant.order}: {exc}\n")
+                payload = parsed if parsed is not None else body
+            merged = {k: v for k, v in inner_headers
                       if k.lower() not in ("content-length", "content-type")}
+            if parsed is None:  # a non-JSON body keeps the handler's own type
+                merged.update({k: v for k, v in inner_headers if k.lower() == "content-type"})
             merged.update(answer.grant.headers())
             return _send(start_response, status, payload, merged)
 
         return _send(start_response, answer.status, answer.body, answer.headers)
 
-    def _call_app(self, environ: dict) -> tuple[int, dict, bytes]:
+    def _call_app(self, environ: dict) -> tuple[int, list[tuple[str, str]], bytes]:
+        """Run the handler and buffer its body, honouring the parts of PEP 3333 that matter here:
+        `write()`, duplicate headers, `close()`, and an app that never called `start_response`."""
         captured: dict = {}
 
         def collect(status: str, headers: list, exc_info=None) -> Callable:
             captured["status"] = int(status.split(" ", 1)[0])
-            captured["headers"] = {k: v for k, v in headers}
-            return lambda data: None
+            captured["headers"] = [(str(k), str(v)) for k, v in headers]
+            return captured.setdefault("write", []).append
 
         chunks: list[bytes] = []
         size = 0
-        for chunk in self.app(environ, collect):
-            chunks.append(chunk)
-            size += len(chunk)
-            if size > self.max_body:
-                raise ValueError(f"a paid response over {self.max_body} bytes needs the core API, "
-                                 "not the buffering middleware (raise max_body)")
-        body = b"".join(chunks)
-        return captured.get("status", 200), captured.get("headers", {}), body
+        result = self.app(environ, collect)
+        try:
+            for chunk in result:
+                chunks.append(chunk)
+                size += len(chunk)
+                if size > self.max_body:
+                    raise ValueError(
+                        f"a paid response over {self.max_body} bytes needs the core API, not the "
+                        "buffering middleware (raise max_body)")
+        finally:
+            close = getattr(result, "close", None)
+            if callable(close):
+                close()
+        if "status" not in captured:
+            raise RuntimeError("the wrapped app returned without calling start_response")
+        for early in captured.get("write", []):
+            chunks.insert(0, early)
+        return captured["status"], captured.get("headers", []), b"".join(chunks)
 
 
 # ---------------------------------------------------------------------------
@@ -741,15 +842,16 @@ def _as_json(body: bytes | str | dict) -> dict | None:
 def _send(start_response: Callable, status: int, body: Any, headers: Mapping[str, str]) -> Iterable[bytes]:
     from http import HTTPStatus
 
+    given = {k.lower(): v for k, v in headers.items()}
     if isinstance(body, bytes):
         raw = body
-        content_type = "application/octet-stream"
+        content_type = given.get("content-type", "application/octet-stream")
     else:
         raw = json.dumps(body, separators=(",", ":")).encode()
         content_type = "application/json; charset=utf-8"
     out = [("content-type", content_type), ("content-length", str(len(raw))),
            ("cache-control", "no-store")]
-    out += [(k, v) for k, v in headers.items()]
+    out += [(k, v) for k, v in headers.items() if k.lower() not in ("content-type", "content-length")]
     try:
         phrase = HTTPStatus(status).phrase
     except ValueError:

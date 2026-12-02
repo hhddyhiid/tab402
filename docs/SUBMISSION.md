@@ -10,7 +10,7 @@ Everything the challenge asks for is in this repository and live on chain 44005.
 | Requirement (from the official page) | Status | Where |
 |---|---|---|
 | Public GitHub repository with clean, readable code | **public** | <https://github.com/hhddyhiid/tab402> |
-| Aevum blockchain integration evidence | **done on chain** | factory `0xecC6c2Bfcc589F8F8Dc2dcF1BDE90e796845f446`, tab `0x64b6549d64De6B51CC75948932135f9C4203E4AD`, registry `0xc662A004c9AaaE0cb6a0Aaea1f0e70f0201df65D`; 5 `Charged` + 5 `FeePaid` settlements, 4 mined refusals in the adversarial run and 1 more for the sibling overdraw (status 0, `TotalCapExceeded` on the parent), all in README §1, §1b and `evidence/SIBLING_RUN.md` |
+| Aevum blockchain integration evidence | **done on chain** | factory `0xecC6c2Bfcc589F8F8Dc2dcF1BDE90e796845f446`, tab `0x64b6549d64De6B51CC75948932135f9C4203E4AD`, registry `0xc662A004c9AaaE0cb6a0Aaea1f0e70f0201df65D`; 5 `Charged` + 5 `FeePaid` settlements, 4 mined refusals in the adversarial run, 1 for the sibling overdraw (`TotalCapExceeded` on the parent) and 1 for an unissued session (`UnknownSession`), all in README §1, §1b, `evidence/SIBLING_RUN.md` and `evidence/unknown-session-run.json` |
 | Live deployment / working demo | **live** | <https://tab402.amerb.com> — dashboard and the 402 merchant API against the funded tab; `Dockerfile` packages the same server |
 | Project documentation | done | `README.md`, `docs/ARCHITECTURE.md`, `docs/AUDIT_REPORT.md`, `TEST_REPORT.md`, `sdk/README.md` |
 | Video pitch and demo (required field) | **recorded** (2:15, 1080p, captioned, no narration) | <https://tab402.amerb.com/demo.mp4> (also [`docs/tab402-demo.mp4`](tab402-demo.mp4)), script in `docs/DEMO_SCRIPT.md` |
@@ -31,7 +31,7 @@ Everything the challenge asks for is in this repository and live on chain 44005.
 > merchant and the tab's facilitator inside the same transaction, and leaves a receipt on chain.
 > The merchant relays so the agent needs no gas. Live on QDay Aevum with a three-line buyer SDK and a
 > ten-line merchant middleware, 86 contract tests (six of them invariants over a fuzzed handler) and
-> 161 off-chain tests (247 in total).
+> 169 off-chain tests (255 in total).
 
 **Tags:** stablecoin payments, AI agents, account abstraction (ERC-1271), ERC-8004, x402-style 402,
 facilitator fee, Solidity, QDay, Aevum, developer SDK

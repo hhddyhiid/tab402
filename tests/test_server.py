@@ -1533,22 +1533,37 @@ class RefreshGuardTest(unittest.TestCase):
 
         original, original_lazy = merchant._build_state, merchant._REFRESHING
         original_chain = merchant.CHAIN
+        # a background rebuild leaked by an earlier test can still be running; let it finish first,
+        # otherwise it is counted as one of ours
+        merchant._build_state = lambda: {"balance": 0}
+        deadline = time.time() + 5
+        while merchant._REFRESHING and time.time() < deadline:
+            time.sleep(0.02)
         merchant.CHAIN = SimpleNamespace(
             _snapshot=None, _snapshot_at=0.0, _snapshot_lock=threading.Lock(), invalidate=lambda: None,
         )
         merchant._build_state = slow_state
         merchant._REFRESHING = False
+
+        def wait_until(pred, timeout: float = 5.0) -> bool:
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                if pred():
+                    return True
+                time.sleep(0.02)
+            return False
+
         try:
             for _ in range(5):
                 merchant.refresh_state_async()
-            self.assertTrue(started.wait(2))
+            self.assertTrue(started.wait(5))
             time.sleep(0.05)
-            self.assertEqual(len(calls), 1)
-            time.sleep(0.4)
-            # once the running rebuild finishes, a new one is allowed again
+            self.assertEqual(len(calls), 1)  # five calls, one rebuild
+            # once the running rebuild finishes, a new one is allowed again (waited for, not slept
+            # for: a loaded machine made a fixed sleep flaky)
+            self.assertTrue(wait_until(lambda: merchant._REFRESHING is False))
             merchant.refresh_state_async()
-            time.sleep(0.4)
-            self.assertEqual(len(calls), 2)
+            self.assertTrue(wait_until(lambda: len(calls) == 2))
         finally:
             merchant._build_state, merchant._REFRESHING, merchant.CHAIN = original, original_lazy, original_chain
 
@@ -1739,12 +1754,28 @@ class LabPlanTest(unittest.TestCase):
                       spent=200_000, window_spent=200_000),
         ])
         sc = self._by_key(snap)["siblings"]
-        self.assertEqual(sc["sessionId"], 18)          # the sibling that spent the most
+        # the mined transaction asked #19 for 0.10 of #17's budget, so the card asks exactly that:
+        # the evidence and the live question are then the same charge, not merely the same rule
+        self.assertEqual(sc["sessionId"], 19)
         self.assertEqual(sc["parent"], 17)
         self.assertEqual(sc["expect"], 6)              # TotalCapExceeded, named on the parent
-        self.assertEqual(sc["amount"], 60_000)         # 0.05 left at the parent, one step above
+        self.assertEqual(sc["amount"], 100_000)
         self.assertIn("TotalCapExceeded", sc["evidence"]["error"])
         self.assertTrue(sc["evidence"]["tx"].startswith("0xdcd5"))
+
+    def test_the_sibling_claim_falls_back_when_the_mined_session_is_gone(self):
+        snap = self._snap([
+            self._row(27, cap=500_000, window=500_000, total=500_000, spent=450_000, window_spent=450_000),
+            self._row(28, parent=27, depth=2, cap=500_000, window=500_000, total=500_000,
+                      spent=250_000, window_spent=250_000),
+            self._row(29, parent=27, depth=2, cap=500_000, window=500_000, total=500_000,
+                      spent=200_000, window_spent=200_000),
+        ])
+        sc = self._by_key(snap)["siblings"]
+        self.assertEqual(sc["parent"], 27)
+        self.assertEqual(sc["sessionId"], 28)          # the sibling that spent the most
+        self.assertEqual(sc["amount"], 60_000)         # 0.05 left at the parent, one step above
+        self.assertNotIn("evidence", sc)               # so the lab cites the rule, not this charge
 
     def test_no_sibling_card_without_two_live_children(self):
         snap = self._snap([
@@ -1835,6 +1866,19 @@ class PreviewAnswerTest(unittest.TestCase):
             merchant.preview_answer(1, "0x1234", 1)
         with self.assertRaises(ValueError):
             merchant.preview_answer(1, merchant.MERCHANT_ADDRESS, 2 ** 128)
+
+
+class RefetchDigestTest(unittest.TestCase):
+    """The EIP-712 digest a wallet signs, which is what an ERC-1271 session key is asked about."""
+
+    def test_the_digest_is_the_signed_message_not_the_encoded_body(self):
+        from eth_account.messages import encode_typed_data, _hash_eip191_message
+
+        data = tab402.refetch_typed_data(merchant.TAB_ADDRESS, 44005, 5, bytes(range(32)), 1_700_000_000)
+        signed = _hash_eip191_message(encode_typed_data(full_message=data))
+        self.assertEqual(merchant._typed_digest(data), signed)
+        # the regression this guards: `SignableMessage.body` is not that digest
+        self.assertNotEqual(encode_typed_data(full_message=data).body, signed)
 
 
 class LabEndpointTest(unittest.TestCase):

@@ -95,7 +95,10 @@ The middleware answers `402` with terms, verifies the EIP-712 `Charge` against t
 or ERC-1271 contract wallet), asks the contract's `previewCharge` before anything moves, relays
 `charge()` and pays the gas, then runs your handler and returns its body with
 `X-PAYMENT-RESPONSE`. A settled body is kept for one `X-PAYMENT-REFETCH` re-download by the session
-that paid, so a lost response is never a second payment.
+that paid, so a lost response is never a second payment. If the body was never kept (the handler
+raised after the charge landed, or the process restarted), the merchant asks the chain's
+`receiptOf`: a settled order paid to this merchant by this session re-runs your handler instead of
+charging again.
 
 ```python
 Tab402Merchant(tab, payee_key, *, rpc_url=None, chain=None, store=None, network=…, ttl=240)
@@ -109,6 +112,13 @@ merchant.gate(path, headers)      # the decision without the middleware (WSGI, A
 `gate()` returns an `Answer`: a `402` with the terms, a `200` with a cached body, or a `200` with a
 `Grant` — the settlement that happened, whose `remember(body)` keeps the body for a re-download.
 That is how a streaming handler (or a non-JSON body) is paid for without buffering.
+
+Two hard edges are handled rather than documented away: a settled body is only re-served to the
+session that paid (the order id is public chain data, the body is not), and if the chain says an
+order settled but no body was kept (the handler raised, or the process restarted) the middleware
+re-runs the handler instead of asking the buyer to pay again. If the settlement's outcome is
+unknown — the send failed after the broadcast — the claim is kept, so a retry cannot settle the same
+order twice; the buyer recovers by order id.
 
 Honest limits: the quote store and body cache are **in-process** (pass a shared `store=` behind
 several workers), and the middleware buffers the paid response (1 MiB default) so it can attach the
@@ -139,7 +149,7 @@ python3 -m pytest sdk/test_client.py sdk/test_merchant.py -q   # or run either f
 ```
 
 `sdk/test_client.py` (28) runs a fake merchant over real HTTP and verifies the client's signature
-the same way the merchant does. `sdk/test_merchant.py` (25) runs the **real middleware** behind a
+the same way the merchant does. `sdk/test_merchant.py` (31) runs the **real middleware** behind a
 real WSGI server and pays it with the **real client**: the 402 terms, a wrong key, a tampered
 amount, an invented order id, the contract's refusal passed through, one settlement per order under
 concurrency, the re-download proof, and a handler that fails after the charge (the buyer gets the

@@ -158,7 +158,7 @@ verify. The tree case is the exception: its evidence is the same tree and the sa
 | the same sub-session asks for 0.250001 against a 0.25 cap | `4` — amount above the per-charge cap (`PerChargeCapExceeded` mined) |
 | it pays an address the registry does not own | `11` — payee not registered (`PayeeNotRegistered` mined) |
 | a sub-agent whose *parent* was revoked tries to spend | `1` — and the refusal names **#1**, the ancestor, while the child's own permit is still live (`SessionInactive` mined) |
-| someone presents session 65535, which was never issued | `12` — unknown session, no zero-cap fallback |
+| someone presents session 65535, which was never issued | `12` — unknown session, no zero-cap fallback ([mined status 0](https://explorer-test.qday.info/tx/0xc34ac9d6530185a22b5dd035be5208c29e05b69ec5cc0e304f9bd5bdf6719956)) |
 
 Any number can be probed by hand — `GET /api/preview?session=11&amount=0.3` — and the page has the
 same form. Nothing is signed, nothing is spent, and the answer comes from the contract rather than
@@ -495,12 +495,14 @@ Per request the middleware answers `402` with the terms, verifies the EIP-712 ch
 session key (EOA or ERC-1271 contract wallet), asks the contract's `previewCharge` **before**
 anything moves, relays `charge()` and pays the gas, runs the handler, and returns its body with
 `X-PAYMENT-RESPONSE`. A settled body is kept for one `X-PAYMENT-REFETCH` re-download by the same
-session key, so a lost response is never a second payment. The price is the merchant's and the
+session key, so a lost response is never a second payment — and when no body was kept (a handler
+that raised after the charge, a restart), the merchant re-reads `receiptOf` and re-runs the handler
+rather than charging again. The price is the merchant's and the
 limits are the contract's — a client cannot talk either down.
 
 `examples/paid_api.py` is the whole thing in one runnable file (a priced `/quote` and `/health`).
 `sdk/test_merchant.py` runs the middleware behind a real WSGI server and pays it with the real
-client: **25 tests**, no chain needed (that is the one piece a merchant already has). See
+client: **31 tests**, no chain needed (that is the one piece a merchant already has). See
 [`sdk/README.md`](sdk/README.md#merchant-side).
 
 ### Docker
@@ -578,12 +580,12 @@ suite had then; the current suite is 86).
  6 invariants passed over a fuzzed handler (64 runs x 64 calls each: ledger, caps, ancestors, revocation, replay, fee split)
  1 scripted test proving that handler settles, delegates and freezes for real
  3 tests passed (fork of live Aevum: real tUSD8, real EntryPoint, real chain id)
-108 tests passed (merchant server: quote binding, replay + re-download proof, lost-response recovery, restart durability, settlement-before-delivery, store write failures, pending-tx revert release, ERC-1271, HTTP, verifier, fee pairing, receipt/payee/amount checks on a rebuilt body, HEAD probes, the read-only tab inspector and its single-flight cache, the visitor session endpoint and the browser-signable challenge, the policy lab's scenario selection and its two endpoints, the sibling-overdraw scenario)
+110 tests passed (merchant server: quote binding, replay + re-download proof, lost-response recovery, restart durability, settlement-before-delivery, store write failures, pending-tx revert release, ERC-1271, HTTP, verifier, fee pairing, receipt/payee/amount checks on a rebuilt body, HEAD probes, the read-only tab inspector and its single-flight cache, the visitor session endpoint and the browser-signable challenge, the policy lab's scenario selection and its two endpoints, the sibling-overdraw scenario)
 28 tests passed (Python SDK client: strict terms, live-session discovery, preflight, quote split, SettlementUnknown and DeliveryIncomplete carrying a recoverable order)
 25 tests passed (Python SDK merchant: the 402 terms, EIP-712 and wrong-key refusal, the contract's refusal passed through, one settlement per order under concurrency, re-download proof, handler failure after a charge, real client paying the middleware over HTTP)
 ```
 
-**86 contract + 108 server + 28 client SDK + 25 merchant SDK = 247 tests.**
+**86 contract + 110 server + 28 client SDK + 31 merchant SDK = 255 tests.**
 
 `tests/test_server.py`, `sdk/test_client.py` and `sdk/test_merchant.py` need no chain and no network
 beyond localhost:
@@ -635,7 +637,7 @@ test with them), so the suite is not passing vacuously. `make test` runs them in
 | 2. Demo and verifiable on-chain activity | the lab's verdicts are re-asked from chain on every visit, so the demo cannot drift from the deployment; 5 settled charges (1.25 tUSD8 gross, 0.0375 fee) plus deployment, revoke and withdraw in the main run; 4 **mined refusals** in the adversarial run, 1 more for the sibling overdraw (status 0, `TotalCapExceeded` on the parent); every hash links to the explorer; `/api/verify` re-reads the receipt, the `Charged` and the `FeePaid` events (paired per charge) from chain |
 | 3. Documentation | this README, `docs/ARCHITECTURE.md` (sequence + state machine + failure table), `docs/AUDIT_REPORT.md`, `docs/DEMO_SCRIPT.md`, `docs/SUBMISSION.md`, the env-var table in §5 and `ops/verify_create2.py` (source ↔ deployment check) |
 | 4. Innovation | spending *mandates* with hierarchical delegation (agent sub-contracts part of its budget), an identity-verified payee set, and a facilitator fee split inside the settlement — not a plain checkout template; a ten-line merchant SDK so an ordinary API can become a paid resource |
-| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, ERC-1271, an ERC-8004 identity adapter, on-chain receipts, merchant relayer so the agent needs no gas, 86 contract tests (six of them invariants over a fuzzed handler) plus 161 off-chain tests (247 in total) |
+| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, ERC-1271, an ERC-8004 identity adapter, on-chain receipts, merchant relayer so the agent needs no gas, 86 contract tests (six of them invariants over a fuzzed handler) plus 169 off-chain tests (255 in total) |
 | 6. Real-world utility | metered API billing for agents: the buyer is a program, the seller is an API, the risk is a leaked key. The 97/3 split is **live**, not a slide: the collector holds exactly the fees of the recorded run, so the operator's revenue is on chain and auditable. A three-line Python **buyer** SDK lets any agent pay; a merchant-side SDK that turns an endpoint into a paid one is roadmap item 4 (§9) |
 | 7. Safety and controls | caps, expiry, allowlist, payee identity registry, instant revocation, least privilege, audit events + on-chain receipts, no lock-up, documented limits; the invariants above assert them over random sequences instead of a few examples; the site never holds a visitor's key |
 
@@ -708,12 +710,12 @@ docs/               architecture, audit report, competitive review, demo script,
    refusal), the ancestor naming, the input guards and both endpoints.
 4. **A merchant-side SDK.** `sdk/tab402_merchant.py`: price a route, mount one middleware, done.
    The client half already existed; this is the half that makes an integration out of a demo
-   merchant. 25 new tests, run against the real client over HTTP.
+   merchant. 27 new tests, run against the real client over HTTP.
 5. **The sibling proof, mined.** `ops/sibling_run.py` opened a 0.50 parent and two 0.50 siblings,
    settled 0.25 + 0.20, and then had a sibling ask for 0.10 with 0.30 of its own budget left. The
    contract refused it and named the *parent*: `TotalCapExceeded(17, 100000, 500000)`, a status-0
    transaction. The lab now asks that question live and cites that hash.
-6. **Tests: 247.** 86 contract + 108 server + 53 SDK.
+6. **Tests: 255.** 86 contract + 110 server + 59 SDK.
 
 ## 12. What changed in v2 (29 Nov 2026)
 

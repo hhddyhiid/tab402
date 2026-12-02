@@ -18,9 +18,9 @@ import time
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
 from pathlib import Path
-from wsgiref.simple_server import WSGIRequestHandler, make_server
+from socketserver import ThreadingMixIn
+from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -53,8 +53,10 @@ class FakeChain(Chain):
         self.preview_answer: tuple[int, int] = (0, 0)
         self.used: set[tuple[int, bytes]] = set()
         self.settlements: list[dict] = []
+        self.receipts: dict[tuple[int, bytes], dict] = {}
         self.settle_delay = 0.0
         self.settle_reverts = False
+        self.settle_raises = False
 
     def payee(self) -> str:
         return PAYEE
@@ -70,6 +72,9 @@ class FakeChain(Chain):
     def order_used(self, session_id: int, order_id: bytes) -> bool:
         return (int(session_id), bytes(order_id)) in self.used
 
+    def receipt_for(self, session_id: int, order_id: bytes) -> dict | None:
+        return self.receipts.get((int(session_id), bytes(order_id)))
+
     def fee_bps(self) -> int:
         return self.bps
 
@@ -77,11 +82,17 @@ class FakeChain(Chain):
                memo: bytes, signature: str) -> dict:
         if self.settle_delay:
             time.sleep(self.settle_delay)
+        if self.settle_raises:
+            raise TimeoutError("the receipt never arrived")
         self.settlements.append({"sessionId": session_id, "amount": amount})
         self.used.add((int(session_id), bytes(order_id)))
         if self.settle_reverts:
             return {"success": False, "txHash": "0x" + "00" * 32, "_status": 0}
         fee = amount * self.bps // 10_000
+        self.receipts[(int(session_id), bytes(order_id))] = {
+            "payee": payee, "signer": self.session_key(session_id), "amount": amount,
+            "fee": fee, "settledAt": int(time.time()),
+        }
         return {
             "success": True, "network": "qday-aevum-44005",
             "txHash": "0x" + secrets.token_bytes(32).hex(), "blockNumber": 1,
@@ -110,11 +121,17 @@ class QuietHandler(WSGIRequestHandler):
         pass
 
 
+class ThreadingWSGIServer(ThreadingMixIn, WSGIServer):
+    """A real multi-threaded WSGI server: the concurrency test must exercise the claim lock."""
+    daemon_threads = True
+
+
 class Server:
     """The middleware on a real socket, so the buyer is a real HTTP client."""
 
     def __init__(self, merchant: Tab402Merchant, app=app_handler):
-        self.httpd = make_server("127.0.0.1", 0, Tab402Middleware(app, merchant), handler_class=QuietHandler)
+        self.httpd = make_server("127.0.0.1", 0, Tab402Middleware(app, merchant),
+                                 server_class=ThreadingWSGIServer, handler_class=QuietHandler)
         self.port = self.httpd.server_address[1]
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()
@@ -385,6 +402,87 @@ class MerchantTest(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertIn("does not convince", body["error"])
 
+
+    def test_another_session_cannot_read_a_settled_body_through_x_payment(self):
+        """The order id is public; the body must not be. A second session signing the same order
+        gets 403, not the paying session's answer."""
+        terms = self.challenge()
+        self.assertEqual(self.pay(terms)[0], 200)
+        self.chain.sessions[6] = Account.from_key(OTHER_KEY).address
+        other = Buyer(key=OTHER_KEY, session_id=6)
+        order = bytes.fromhex(terms["orderId"][2:])
+        proof = tab402.sign_refetch(OTHER_KEY, TAB, CHAIN_ID, 6, order)
+        status, _, body = get(self.server.base + "/quote",
+                              {"X-PAYMENT": other.payment(terms), "X-PAYMENT-REFETCH": _b64(proof)})
+        self.assertEqual(status, 403)
+        self.assertIn("another session", body["error"])
+        self.assertEqual(len(self.chain.settlements), 1)
+
+    def test_a_non_json_body_is_paid_for_and_keeps_its_content_type(self):
+        calls = {"n": 0}
+
+        def text(environ, start_response):
+            calls["n"] += 1
+            body = b"col_a,col_b\n1,2\n"
+            start_response("200 OK", [("content-type", "text/csv; charset=utf-8"),
+                                      ("content-length", str(len(body)))])
+            return [body]
+
+        server = Server(self.merchant, app=text)
+        self.addCleanup(server.close)
+
+        def raw(headers: dict) -> tuple[int, dict, bytes]:
+            req = urllib.request.Request(server.base + "/quote", headers={
+                "user-agent": "tab402-test/1.0", **headers})
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    return resp.status, dict(resp.headers), resp.read()
+            except urllib.error.HTTPError as exc:
+                return exc.code, dict(exc.headers), exc.read()
+
+        status, headers, _ = raw({})
+        terms = _terms(headers)
+        status, headers, body = raw({"X-PAYMENT": self.buyer.payment(terms)})
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"col_a,col_b\n1,2\n")
+        self.assertIn("text/csv", _header(headers, "content-type"))
+        self.assertTrue(_header(headers, "x-payment-response"))
+
+        # no body was cached, so the re-download re-runs the handler — and does not charge again
+        order = bytes.fromhex(terms["orderId"][2:])
+        proof = tab402.sign_refetch(SESSION_KEY, TAB, CHAIN_ID, 5, order)
+        status, headers, body = raw({"X-PAYMENT-REFETCH": _b64(proof)})
+        self.assertEqual(status, 200)
+        self.assertEqual(calls["n"], 2)
+        self.assertEqual(len(self.chain.settlements), 1)
+
+    def test_an_unknown_settlement_outcome_keeps_the_order_reserved(self):
+        self.chain.settle_raises = True
+        terms = self.challenge()
+        header = self.buyer.payment(terms)
+        status, _, body = get(self.server.base + terms["resource"], {"X-PAYMENT": header})
+        self.assertEqual(status, 502)
+        self.assertEqual(body["error"], "settlement state unknown")
+        self.assertIn("recover", body["detail"])
+        # the same order is not settled twice by a retry
+        status, _, body = get(self.server.base + terms["resource"], {"X-PAYMENT": header})
+        self.assertEqual(status, 402)
+        self.assertIn("already being settled", body["detail"])
+
+    def test_a_handler_error_page_is_not_delivered_as_the_paid_answer(self):
+        def broken(environ, start_response):
+            body = b"<h1>500</h1>"
+            start_response("500 Internal Server Error", [("content-type", "text/html")])
+            return [body]
+
+        server = Server(self.merchant, app=broken)
+        self.addCleanup(server.close)
+        terms = self.challenge()
+        status, _, body = get(server.base + terms["resource"], {"X-PAYMENT": self.buyer.payment(terms)})
+        self.assertEqual(status, 200)
+        self.assertIn("dataUnavailable", body)
+        self.assertIsNone(body["data"])
+
     # -- deployment behaviour -------------------------------------------
     def test_unpriced_paths_pass_straight_through(self):
         status, _, body = get(self.server.base + "/free")
@@ -402,6 +500,43 @@ class MerchantTest(unittest.TestCase):
         self.assertIsNone(body["data"])
         self.assertIn("data source down", body["dataUnavailable"])
         self.assertEqual(len(self.chain.settlements), 1)
+
+    def test_a_body_lost_after_settlement_is_rebuilt_from_chain(self):
+        """The handler fails once; the chain says the order was paid; a re-download re-runs it."""
+        calls = {"n": 0}
+
+        def flaky(environ, start_response):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("data source down")
+            body = json.dumps({"pair": "TUSD8/USDT", "path": environ.get("PATH_INFO")}).encode()
+            start_response("200 OK", [("content-type", "application/json"),
+                                      ("content-length", str(len(body)))])
+            return [body]
+
+        server = Server(self.merchant, app=flaky)
+        self.addCleanup(server.close)
+        client = Tab402Client(SESSION_KEY, TAB, session_id=5, chain_id=CHAIN_ID,
+                              max_price=PRICE, preflight=False)
+        with self.assertRaises(DeliveryIncomplete) as ctx:
+            client.pay(server.base + "/quote")
+        self.assertEqual(len(self.chain.settlements), 1)
+        recovered = client.recover(server.base + "/quote", ctx.exception.order_id)
+        self.assertEqual(recovered.body["pair"], "TUSD8/USDT")
+        self.assertEqual(len(self.chain.settlements), 1)      # still one payment
+        self.assertTrue(recovered.body["receipt"].get("rebuiltFromChain"))
+
+    def test_a_re_download_of_an_order_paid_to_another_merchant_is_refused(self):
+        terms = self.challenge()
+        self.pay(terms)
+        order_hex = terms["orderId"].lower()
+        self.merchant.store._entries[order_hex].body = None          # the cache lost the body
+        self.chain.receipts[(5, bytes.fromhex(terms["orderId"][2:]))]["payee"] = Account.create().address
+        order = bytes.fromhex(terms["orderId"][2:])
+        proof = tab402.sign_refetch(SESSION_KEY, TAB, CHAIN_ID, 5, order)
+        status, _, body = get(self.server.base + "/quote", {"X-PAYMENT-REFETCH": _b64(proof)})
+        self.assertEqual(status, 403)
+        self.assertIn("another merchant", body["error"])
 
     def test_the_client_treats_a_post_charge_handler_failure_as_incomplete(self):
         def broken(environ, start_response):

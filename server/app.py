@@ -146,6 +146,12 @@ ERC1271_WORD = ERC1271_MAGIC + b"\x00" * 28
 ERC1271_GAS = 100_000  # a staticcall from the contract is gas-bounded; the pre-check is too
 
 
+def _typed_digest(data: dict) -> bytes:
+    """The 32-byte EIP-712 digest a wallet signs for a `full_message` typed-data dict."""
+    message = encode_typed_data(full_message=data)
+    return tab402.Web3.keccak(b"\x19" + message.version + (message.header or b"") + message.body)
+
+
 def _erc1271_ok(w3, tab, session_id: int, payee: str, amount: int, order_id: bytes, deadline: int,
                 memo: bytes, wallet: str, signature: str) -> bool:
     """True when a contract wallet (Safe, ERC-4337 account, PQ wallet) approves this digest.
@@ -197,10 +203,11 @@ def _refetch_ok(w3, tab, header: str | None, session_id: int, order_id: bytes, s
             return True
     except Exception:
         pass
-    # a contract session key has no EOA to recover: ask it the ERC-1271 way. eth_account's
-    # `body` for typed data is already the EIP-712 digest (0x1901 || domain || struct hash).
+    # a contract session key has no EOA to recover: ask it the ERC-1271 way, about the digest the
+    # wallet actually signs (keccak(0x19 ‖ version ‖ header ‖ body) — NOT `SignableMessage.body`,
+    # which is only the encoded body; a wallet would reject every refetch proof otherwise)
     try:
-        digest = encode_typed_data(full_message=data).body
+        digest = _typed_digest(data)
         raw = bytes.fromhex(signature.removeprefix("0x"))
         selector = w3.keccak(text="isValidSignature(bytes32,bytes)")[:4]
         data_bytes = selector + abi_encode(["bytes32", "bytes"], [digest, raw])
@@ -1444,6 +1451,9 @@ LAB_EVIDENCE = {
     6: {"error": "TotalCapExceeded(17, 100000, 500000)",
         "tx": "0xdcd55236ff15a43de6cb0ce022c834c1274ab0b86ae188394c1b85bed2fd5c1b",
         "of": "two siblings spent 0.45 of their parent's 0.50 and the next call was refused by the parent"},
+    12: {"error": "UnknownSession(65535)",
+         "tx": "0xc34ac9d6530185a22b5dd035be5208c29e05b69ec5cc0e304f9bd5bdf6719956",
+         "of": "a charge was relayed for session 65535, which this tab never issued"},
     11: {"error": "PayeeNotRegistered(0x…dEaD)",
          "tx": "0xab8c8d162022bfab5724196dffeb0cb46ed2b1504806baedfe3cc3fbafba63c2",
          "of": "an agent tries to pay an address the payee registry does not know"},
@@ -1454,6 +1464,7 @@ LAB_EVIDENCE = {
 SIBLING_EVIDENCE = {
     "error": "TotalCapExceeded(17, 100000, 500000)",
     "tx": "0xdcd55236ff15a43de6cb0ce022c834c1274ab0b86ae188394c1b85bed2fd5c1b",
+    "sessionId": 19, "parent": 17, "amount": 100_000, "code": 6,
     "of": "two sibling sub-sessions settled 0.25 and 0.20 of their parent's 0.50; the next 0.10 was "
           "refused by the parent, though the paying sibling had 0.30 of its own budget left",
 }
@@ -1515,8 +1526,14 @@ def lab_plan(snap: dict) -> list[dict]:
         break
 
     # 1b. The tree claim: a sibling with budget of its own, refused by the parent it shares.
-    #     Asked live with `previewCharge`; the mined status-0 transaction below proved the same
-    #     outcome on 2 Dec (ops/sibling_run.py).
+    #     Preferred parameters are the ones the mined transaction used (#19 asking 0.10 of #17), so
+    #     the card and its evidence agree exactly; otherwise the live tree decides and the evidence
+    #     is only "the same kind of refusal".
+    def _sibling_own(kid: dict) -> tuple[int, int]:
+        own_window = max(0, int(kid.get("windowCap") or 0) - _window_spent(kid))
+        own_total = max(0, int(kid.get("totalCap") or 0) - int(kid.get("totalSpent") or 0))
+        return own_total, min(own_window, own_total, int(kid.get("perChargeCap") or 0))
+
     for p in sorted(live, key=lambda r: int(r.get("depth") or 0)):
         pid = int(p["id"])
         kids = [s for s in live if int(s.get("parent") or 0) == pid and int(s["id"]) != pid]
@@ -1525,31 +1542,43 @@ def lab_plan(snap: dict) -> list[dict]:
         p_window_left = max(0, int(p.get("windowCap") or 0) - _window_spent(p))
         p_total_left = max(0, int(p.get("totalCap") or 0) - int(p.get("totalSpent") or 0))
         chain_left = min(p_window_left, p_total_left)
-        expect = 5 if p_window_left < p_total_left else 6
-        for kid in sorted(kids, key=lambda r: -int(r.get("totalSpent") or 0)):
-            own_window = max(0, int(kid.get("windowCap") or 0) - _window_spent(kid))
-            own_total = max(0, int(kid.get("totalCap") or 0) - int(kid.get("totalSpent") or 0))
-            own_cap = min(own_window, own_total, int(kid.get("perChargeCap") or 0))
-            step = 10_000
-            amount = ((chain_left // step) + 1) * step
-            if amount > own_cap:
-                amount = chain_left + 1
-            if amount > own_cap or own_cap < step:
-                continue
-            spent = sum(int(k.get("totalSpent") or 0) for k in kids)
-            add("siblings", "Two siblings cannot jointly overdraw the parent",
-                f"{_session_name(int(kid['id']), pid)} asks for {tab402.fmt(amount)} tUSD8 after the "
-                f"two siblings together spent {tab402.fmt(spent)} of their parent's "
-                f"{tab402.fmt(int(p['totalCap']))} — it still has {tab402.fmt(own_total)} of its own",
-                "Its own permit allows the charge: the per-charge cap, its window and its lifetime "
-                f"budget all clear it. The parent has {tab402.fmt(chain_left)} left, and the contract "
-                "names the parent, not the sibling.",
-                int(kid["id"]), pid, MERCHANT_ADDRESS, "this merchant", amount, expect,
-                evidence=SIBLING_EVIDENCE)
-            break
-        else:
+        expected = 5 if p_window_left < p_total_left else 6
+        spent = sum(int(k.get("totalSpent") or 0) for k in kids)
+        choice = None
+        # a) the mined evidence's own charge, if this tree would still refuse exactly that
+        for kid in kids:
+            if int(kid["id"]) == SIBLING_EVIDENCE["sessionId"]:
+                own_total, own_cap = _sibling_own(kid)
+                amount = SIBLING_EVIDENCE["amount"]
+                if chain_left < amount <= own_cap and pid == SIBLING_EVIDENCE["parent"]:
+                    choice = (kid, amount, SIBLING_EVIDENCE["code"], True, own_total)
+        # b) otherwise one step above whatever the parent has left
+        if choice is None:
+            for kid in sorted(kids, key=lambda r: -int(r.get("totalSpent") or 0)):
+                own_total, own_cap = _sibling_own(kid)
+                amount = ((chain_left // 10_000) + 1) * 10_000
+                if amount > own_cap:
+                    amount = chain_left + 1
+                if not 0 < amount <= own_cap:
+                    continue
+                choice = (kid, amount, expected, False, own_total)
+                break
+        if choice is None:
             continue
+        kid, amount, expect, exact, own_left = choice
+        add("siblings", "Two siblings cannot jointly overdraw the parent",
+            f"{_session_name(int(kid['id']), pid)} asks for {tab402.fmt(amount)} tUSD8 after the "
+            f"two siblings together spent {tab402.fmt(spent)} of their parent's "
+            f"{tab402.fmt(int(p.get('totalCap') or 0))} — it still has {tab402.fmt(own_left)} of its own",
+            "Its own permit allows the charge: the per-charge cap, its window and its lifetime "
+            f"budget all clear it. The parent has {tab402.fmt(chain_left)} left, and the contract "
+            "names the parent, not the sibling.",
+            int(kid["id"]), pid, MERCHANT_ADDRESS, "this merchant", amount,
+            expect if exact else expected,
+            evidence=SIBLING_EVIDENCE if exact else None)
         break
+    else:
+        pass
 
     # 2. One charge above the per-charge cap, on a session whose window could still afford it.
     for s in sorted(live, key=lambda r: -int(r.get("depth") or 0)):
@@ -1664,7 +1693,12 @@ def lab_payload(force: bool = False) -> dict:
             row["error"] = _short(exc)
             code = -1
         ev = own_evidence or LAB_EVIDENCE.get(code)
-        row["evidence"] = ({**ev, "exact": own_evidence is not None,
+        exact = bool(own_evidence) and (
+            int(own_evidence.get("code", -1)) == code
+            and int(own_evidence.get("parent", -1)) == int(row.get("result", {}).get("failingSession", -1))
+            and int(own_evidence.get("sessionId", -1)) == int(sc["sessionId"])
+            and int(own_evidence.get("amount", -1)) == int(sc["amount"]))
+        row["evidence"] = ({**ev, "exact": exact,
                             "explorer": tab402.explorer_tx(ev["tx"])} if ev else None)
         out.append(row)
     payload = {

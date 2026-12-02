@@ -1,0 +1,15 @@
+{
+  "network": "qday-aevum-44005",
+  "chainId": 44005,
+  "tab": "0x64b6549d64De6B51CC75948932135f9C4203E4AD",
+  "sessionId": 65535,
+  "amount": 50000,
+  "expectedError": "UnknownSession",
+  "dryRunRevert": "UnknownSession(65535)",
+  "txHash": "0xc34ac9d6530185a22b5dd035be5208c29e05b69ec5cc0e304f9bd5bdf6719956",
+  "explorer": "https://explorer-test.qday.info/tx/0xc34ac9d6530185a22b5dd035be5208c29e05b69ec5cc0e304f9bd5bdf6719956",
+  "block": 4722018,
+  "gasUsed": 35024,
+  "status": 0,
+  "runAt": "2026-12-02T22:49:28Z"
+}

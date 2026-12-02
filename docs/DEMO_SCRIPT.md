@@ -41,5 +41,7 @@ the child's window and lifetime budgets are the ones the contract enforces at se
 policy check, EIP-712 signature, the merchant relays settlement, the receipt states the tx, the
 gross charge, the 3% fee and the merchant net.
 
-**1:20 — closing card (15 s).** The three-line SDK and the counts: 86 contract, 133 off-chain tests.
+**1:20 — closing card (15 s).** The three-line SDK and the counts. The recorded card says 86
+contract + 133 off-chain (219); the repository is now at 86 + 161 (247) after the merchant SDK, so
+re-record the card if the video is refreshed.
 
