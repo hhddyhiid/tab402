@@ -102,6 +102,30 @@
         <p class="try-foot muted">Nothing here holds your key. The signature is produced by your wallet over the EIP-712 <span class="mono">Charge</span> described in the 402 challenge, the merchant relays it and pays the gas, and the tab pays the merchant 97% with 3% to the facilitator in the same transaction. You can revoke the session yourself whenever you like.</p>
       </div>
     </section>
+<section id="lab-section" class="section" aria-labelledby="lab-heading">
+      <div class="section-head">
+        <h2 id="lab-heading" class="section-title">Ask the contract <span class="badge badge-ok">no wallet · no gas</span></h2>
+        <p class="section-lead">Every rule here is checked by <span class="mono">SpendTab</span> itself, so you can check it too. Each card below asks the live contract <span class="mono">previewCharge()</span> — a free read that runs the same checks, in the same order, as a real charge — about the tab's own current session tree. Under each answer is a transaction where that same answer actually happened on chain, so the interesting half needs no wallet, no test tokens and no signing.</p>
+      </div>
+      <div class="panel lab-panel">
+        <div class="lab-toolbar">
+          <span id="lab-meta" class="muted">Asking the contract…</span>
+          <button id="lab-refresh" type="button" class="btn btn-ghost">Ask again</button>
+        </div>
+        <div id="lab-cards" class="lab-cards" aria-live="polite"></div>
+        <form id="lab-form" class="lab-form">
+          <strong class="lab-form-title">Probe any charge yourself</strong>
+          <label for="lab-session">Session</label>
+          <input id="lab-session" type="text" inputmode="numeric" autocomplete="off" value="11">
+          <label for="lab-amount">Amount (tUSD8)</label>
+          <input id="lab-amount" type="text" inputmode="decimal" autocomplete="off" value="0.30">
+          <label for="lab-payee">Payee</label>
+          <input id="lab-payee" type="text" spellcheck="false" autocomplete="off" placeholder="0x… (default: this merchant)">
+          <button type="submit" class="btn btn-secondary">Ask</button>
+        </form>
+        <div id="lab-answer" class="lab-answer" aria-live="polite" hidden></div>
+      </div>
+    </section>
 <section id="owner-console" class="section" aria-labelledby="owner-console-heading">
       <div class="section-head">
         <h2 id="owner-console-heading" class="section-title">Owner console <span class="badge badge-ok">your wallet, your rules</span></h2>

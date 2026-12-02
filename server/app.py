@@ -1354,6 +1354,221 @@ def inspect_tab(address: str, owner: str = "") -> dict:
         flight.set()
 
 
+# --- the policy lab --------------------------------------------------------
+# The strongest claim - a sub-agent can never outspend the agent that hired it - is enforced by the
+# contract, so a reader should be able to check it too: without a wallet, a session key or any gas.
+# `previewCharge` is a free `eth_call` that runs the same checks, in the same order, as `charge`.
+# Each scenario below is picked from the tab's *real* session tree, evaluated against the live
+# contract, and paired with a mined transaction where that same answer happened for real.
+LAB_BURNED = "0x000000000000000000000000000000000000dEaD"
+LAB_UNISSUED = 65535  # an id this tab never issued
+LAB_TTL = 20.0
+LAB_EVIDENCE = {
+    0: {"error": "Charged (status 1)",
+        "tx": "0x26481b4d0035c2958e80a7c3b53ad3b34e8bb64ec889eef467a53aa4f574473f",
+        "of": "agent A buys one call for 0.25 and the tab settles 0.2425 to the merchant plus 0.0075 fee"},
+    1: {"error": "SessionInactive(6)",
+        "tx": "0x73d2300f8f4f12aaa35317a26fa7a5898360e870b48513068cdff5dc4eacc838",
+        "of": "agent B keeps spending after the parent session was revoked"},
+    3: {"error": "PayeeNotAllowed(6, 0x…bEEF)",
+        "tx": "0x78204b177b7b5a8565c81c8e8d47fe144381b56c92df5c4d9c779975c2b0d1cc",
+        "of": "agent A pays a registered agent that is not on its allowlist"},
+    4: {"error": "PerChargeCapExceeded(7, 250000, 100000)",
+        "tx": "0x02aec10b5e64a93733a34c5db4a33b2d221ebb9b32c11f8aa58a2c17693603c2",
+        "of": "a rogue agent B signs 0.25 against its 0.10 per-charge cap"},
+    11: {"error": "PayeeNotRegistered(0x…dEaD)",
+         "tx": "0xab8c8d162022bfab5724196dffeb0cb46ed2b1504806baedfe3cc3fbafba63c2",
+         "of": "an agent tries to pay an address the payee registry does not know"},
+}
+_LAB_LOCK = threading.Lock()
+_LAB: dict = {"at": 0.0, "payload": None}
+
+
+def _session_name(sid: int, parent: int = 0) -> str:
+    return f"sub-session #{sid}" if parent else f"session #{sid}"
+
+
+def lab_plan(snap: dict) -> list[dict]:
+    """Pick what this tab can demonstrate right now, from its real tree.
+
+    Pure function over a `/api/state`-shaped snapshot, so the selection can be tested against a
+    recorded tree instead of a live chain. Every scenario carries the exact session, payee and
+    amount to ask `previewCharge` about - nothing here is simulated.
+    """
+    sessions = [s for s in (snap.get("sessions") or []) if isinstance(s, dict) and s.get("id")]
+    by_id = {int(s["id"]): s for s in sessions}
+    live = [s for s in sessions if (s.get("status") or {}).get("live")]
+    scenarios: list[dict] = []
+
+    def rem(row: dict, key: str) -> int:
+        return max(0, int((row.get("remaining") or {}).get(key) or 0))
+
+    def add(key: str, title: str, ask: str, note: str, session_id: int, parent: int, payee: str,
+            payee_label: str, amount: int, expect: int) -> None:
+        scenarios.append({
+            "key": key, "title": title, "ask": ask, "note": note,
+            "sessionId": int(session_id), "sessionName": _session_name(int(session_id), parent),
+            "parent": int(parent), "payee": payee, "payeeLabel": payee_label,
+            "amount": int(amount), "amountHuman": tab402.fmt(int(amount)), "expect": int(expect),
+        })
+
+    # 1. Something that works: a live session (a delegated one first) buys one ordinary call.
+    for s in sorted(live, key=lambda r: (-int(r.get("depth") or 0), -rem(r, "perCharge"))):
+        cap = min(rem(s, "perCharge"), rem(s, "window"), rem(s, "total"))
+        if cap < 50_000:
+            continue
+        amount = max(10_000, (min(200_000, cap) // 10_000) * 10_000)
+        add("allowed", "A live sub-agent buys one call",
+            f"{_session_name(int(s['id']), int(s.get('parent') or 0))} pays {tab402.fmt(amount)} tUSD8 to this merchant",
+            "Accepted: the split below is what the contract would apply in the same transaction.",
+            int(s["id"]), int(s.get("parent") or 0), MERCHANT_ADDRESS, "this merchant", amount, 0)
+        break
+
+    # 2. One charge above the per-charge cap, on a session whose window could still afford it.
+    for s in sorted(live, key=lambda r: -int(r.get("depth") or 0)):
+        policy_cap = int(s.get("perChargeCap") or 0)
+        if policy_cap > 0 and rem(s, "window") > policy_cap and rem(s, "total") > policy_cap:
+            amount = policy_cap + 1
+            add("per-charge", "One charge above the per-charge cap",
+                f"{_session_name(int(s['id']), int(s.get('parent') or 0))} asks for {tab402.fmt(amount)} tUSD8, one base unit past its cap of {tab402.fmt(policy_cap)}",
+                "The budget is there; only the per-charge rule refuses, so the reason is unambiguous.",
+                int(s["id"]), int(s.get("parent") or 0), MERCHANT_ADDRESS, "this merchant", amount, 4)
+            break
+
+    # 3. One call more than a budget still holds (the window or the lifetime cap bites first).
+    for s in sorted(live, key=lambda r: -int(r.get("depth") or 0)):
+        policy_cap = int(s.get("perChargeCap") or 0)
+        left = min(rem(s, "window"), rem(s, "total"))
+        if policy_cap > 0 and left < policy_cap:
+            amount = left + 1
+            add("budget", "One call more than the budget left",
+                f"{_session_name(int(s['id']), int(s.get('parent') or 0))} asks for {tab402.fmt(amount)} tUSD8 with {tab402.fmt(left)} tUSD8 left",
+                "Under the per-charge cap, over what remains: whichever session in the chain is exhausted is the one named as the refusal.",
+                int(s["id"]), int(s.get("parent") or 0), MERCHANT_ADDRESS, "this merchant", amount, 5)
+            break
+
+    # 4. A payee the identity gate does not know (before that, the allowlist would catch it).
+    if (snap.get("registry") or {}).get("enforced") and live:
+        s = sorted(live, key=lambda r: -int(r.get("depth") or 0))[0]
+        add("payee", "A payee the identity gate does not know",
+            f"{_session_name(int(s['id']), int(s.get('parent') or 0))} pays 0.20 tUSD8 to 0x…dEaD, an address no registry entry owns",
+            "Identity is checked before any budget: an unregistered payee never gets as far as the caps.",
+            int(s["id"]), int(s.get("parent") or 0), LAB_BURNED, "0x…dEaD (unregistered)", 200_000, 11)
+
+    # 5. A sub-agent whose own row is fine but whose ancestor was revoked - the cascade.
+    for s in sessions:
+        st = s.get("status") or {}
+        failing = int(st.get("failing") or 0)
+        if int(st.get("code") or 0) == 1 and failing and failing != int(s["id"]):
+            add("revoked", "A sub-agent under a revoked ancestor",
+                f"{_session_name(int(s['id']), int(s.get('parent') or 0))} tries to pay 0.05 tUSD8 after {_session_name(failing)} was revoked",
+                "Its own permit is untouched (still active, still unexpired): the refusal comes from the ancestor, and the contract says which one.",
+                int(s["id"]), int(s.get("parent") or 0), MERCHANT_ADDRESS, "this merchant", 50_000, 1)
+            break
+
+    # 6. An agent that was never issued a session at all.
+    add("unknown", "A session id the tab never issued",
+        f"someone presents session #{LAB_UNISSUED}, which does not exist on this tab",
+        "No row, no budget, no fallback: the tab answers UNKNOWN instead of treating a stranger as a zero-cap session.",
+        LAB_UNISSUED, 0, MERCHANT_ADDRESS, "this merchant", 50_000, 12)
+
+    return scenarios
+
+
+def _lab_snapshot() -> dict:
+    """Just what the lab needs: the session tree, the fee rate and whether identity is enforced.
+
+    Deliberately not `state()`: that also scans every `Charged` receipt, which is the expensive
+    part and tells the lab nothing. A lab request should stay fast even on a cold server.
+    """
+    sessions = [CHAIN.session_row(sid) for sid in range(1, CHAIN.session_count() + 1)]
+    return {
+        "sessions": sessions,
+        "registry": CHAIN.registry_view(),
+        "fee": CHAIN.fee_view(),
+    }
+
+
+def lab_payload(force: bool = False) -> dict:
+    """Ask the live contract about every scenario the tree can support, with the mined proof."""
+    if CHAIN is None:
+        raise RuntimeError("chain not ready")
+    now = time.time()
+    with _LAB_LOCK:
+        if not force and _LAB["payload"] is not None and now - float(_LAB["at"]) < LAB_TTL:
+            return _LAB["payload"]
+    snap = _lab_snapshot()
+    by_id = {int(s.get("id") or 0): s for s in snap.get("sessions") or [] if isinstance(s, dict)}
+    out = []
+    for sc in lab_plan(snap):
+        row = dict(sc)
+        try:
+            q = tab402.preview_charge(CHAIN.tab, sc["sessionId"], sc["payee"], sc["amount"])
+            st = tab402.status(CHAIN.tab, sc["sessionId"])
+            failing = int(q["failing"])
+            row["result"] = {
+                "allowed": q["code"] == 0,
+                "code": int(q["code"]), "reason": q["reason"],
+                "gross": q["gross"], "grossHuman": tab402.fmt(q["gross"]),
+                "fee": q["fee"], "feeHuman": tab402.fmt(q["fee"]),
+                "merchantNet": q["merchantNet"], "merchantNetHuman": tab402.fmt(q["merchantNet"]),
+                "failingSession": failing,
+                "failingSessionName": _session_name(failing, int((by_id.get(failing) or {}).get("parent") or 0)) if failing else "",
+                "refusedByAncestor": bool(failing and failing != int(sc["sessionId"])),
+                "status": st,
+            }
+            code = int(q["code"])
+        except Exception as exc:  # a flaky read must not take the whole lab down
+            row["error"] = _short(exc)
+            code = -1
+        ev = LAB_EVIDENCE.get(code)
+        row["evidence"] = {**ev, "explorer": tab402.explorer_tx(ev["tx"])} if ev else None
+        out.append(row)
+    payload = {
+        "network": NETWORK,
+        "chainId": CHAIN.w3.eth.chain_id,
+        "tab": TAB_ADDRESS,
+        "explorer": tab402.AEVUM_EXPLORER if CHAIN.w3.eth.chain_id == tab402.AEVUM_CHAIN_ID else "",
+        "merchant": MERCHANT_ADDRESS,
+        "feeBps": int((snap.get("fee") or {}).get("bps") or 0),
+        "asOfBlock": int(CHAIN.w3.eth.block_number),
+        "serverTime": int(time.time()),
+        "scenarios": out,
+        "how": "previewCharge() is a view call: the contract runs the same checks, in the same order, as charge(), and nothing is signed or spent.",
+    }
+    with _LAB_LOCK:
+        _LAB["payload"] = payload
+        _LAB["at"] = time.time()
+    return payload
+
+
+def preview_answer(session_id: int, payee: str, amount: int) -> dict:
+    """One free preview of one charge, for a reader who wants to probe a number of their own."""
+    if CHAIN is None:
+        raise RuntimeError("chain not ready")
+    if not 0 <= int(session_id) <= 65_535:
+        raise ValueError("session ids are 0 to 65535")
+    if amount <= 0:
+        raise ValueError("amount must be greater than zero")
+    if amount >= 2 ** 128:
+        raise ValueError("amount does not fit uint128")
+    if not ADDRESS_RE.match(payee or ""):
+        raise ValueError("payee must be a 0x address")
+    q = tab402.preview_charge(CHAIN.tab, int(session_id), payee, int(amount))
+    st = tab402.status(CHAIN.tab, int(session_id))
+    failing = int(q["failing"])
+    return {
+        "sessionId": int(session_id), "payee": payee, "amount": str(int(amount)),
+        "amountHuman": tab402.fmt(int(amount)),
+        "allowed": q["code"] == 0, "code": int(q["code"]), "reason": q["reason"],
+        "failingSession": failing,
+        "failingSessionName": f"session #{failing}" if failing else "",
+        "refusedByAncestor": bool(failing and failing != int(session_id)),
+        "gross": q["gross"], "fee": q["fee"], "merchantNet": q["merchantNet"],
+        "status": st, "asOfBlock": int(CHAIN.w3.eth.block_number),
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "Tab402/1.0"
     # a client that opens a connection and sends nothing, or half a request, is dropped
@@ -1529,6 +1744,30 @@ class Handler(BaseHTTPRequestHandler):
                 "explorer": tab402.explorer_address(view.get("address")) if view.get("address") else "",
                 "note": "the tab refuses every charge to a payee the registry does not list",
             })
+        if path == "/api/lab":
+            if not _challenge_rate_ok("lab:" + _client_ip(self), limit=60, window=60):
+                return self._json(429, {"error": "too many lab requests from this address"})
+            try:
+                force = (parse_qs(parsed.query).get("force") or [""])[0] == "1"
+                return self._json(200, lab_payload(force=force))
+            except Exception as exc:
+                return self._json(503, {"error": "the contract could not be asked right now", "detail": _short(exc)})
+        if path == "/api/preview":
+            if not _challenge_rate_ok("preview:" + _client_ip(self), limit=120, window=60):
+                return self._json(429, {"error": "too many previews from this address"})
+            q = parse_qs(parsed.query)
+            try:
+                sid = int((q.get("session") or ["0"])[0])
+                amount = tab402.parse((q.get("amount") or ["0"])[0])
+            except (ValueError, TypeError):
+                return self._json(400, {"error": "session must be an integer and amount a decimal number"})
+            payee = (q.get("payee") or [MERCHANT_ADDRESS])[0].strip() or MERCHANT_ADDRESS
+            try:
+                return self._json(200, preview_answer(sid, payee, amount))
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)})
+            except Exception as exc:
+                return self._json(503, {"error": "could not ask the contract", "detail": _short(exc)})
         if path == "/demo/buy":
             return self._demo_buy(parse_qs(parsed.query))
         if path in RESOURCES:

@@ -1666,5 +1666,211 @@ class TabEndpointTest(unittest.TestCase):
         self.assertEqual(self._get("?address=" + "0x" + "ab" * 18)[0], 400)
 
 
+class LabPlanTest(unittest.TestCase):
+    """The policy lab picks its scenarios out of a real session tree, without touching the chain.
+
+    A recorded `/api/state` tree is enough to test the selection: which session is asked, for how
+    much, and which refusal it is expected to surface.
+    """
+
+    @staticmethod
+    def _row(sid, parent=0, depth=1, cap=250_000, window=1_000_000, total=1_000_000,
+             window_left=1_000_000, total_left=1_000_000, per_charge=250_000,
+             code=0, failing=0):
+        return {
+            "id": sid, "parent": parent, "depth": depth, "perChargeCap": cap,
+            "windowCap": window, "totalCap": total, "active": code == 0,
+            "remaining": {"window": window_left, "total": total_left, "perCharge": per_charge},
+            "status": {"live": code == 0, "code": code, "failing": failing,
+                       "reason": tab402.REASON.get(code, "")},
+        }
+
+    def _snap(self, sessions, enforced=True):
+        return {"sessions": sessions, "registry": {"enforced": enforced}, "fee": {"bps": 300}}
+
+    def _by_key(self, snap):
+        return {sc["key"]: sc for sc in merchant.lab_plan(snap)}
+
+    def test_a_live_tree_gets_a_verdict_for_every_rule_that_matters(self):
+        snap = self._snap([
+            self._row(10, cap=500_000, window_left=2_000_000, total_left=2_850_000, per_charge=500_000),
+            self._row(11, parent=10, depth=2, cap=250_000, window_left=1_200_000, total_left=400_000, per_charge=250_000),
+            self._row(3, parent=1, depth=2, code=1, failing=1,
+                      window_left=0, total_left=0, per_charge=0),
+        ])
+        plan = self._by_key(snap)
+        self.assertEqual(set(plan), {"allowed", "per-charge", "payee", "revoked", "unknown"})
+        # a delegated session is the better story for "this works", so it is the one asked
+        self.assertEqual(plan["allowed"]["sessionId"], 11)
+        self.assertEqual(plan["allowed"]["amount"], 200_000)
+        self.assertEqual(plan["allowed"]["expect"], 0)
+        self.assertEqual(plan["per-charge"]["expect"], 4)
+        self.assertEqual(plan["per-charge"]["amount"], 250_001)
+        self.assertEqual(plan["payee"]["payee"], merchant.LAB_BURNED)
+        self.assertEqual(plan["payee"]["expect"], 11)
+        self.assertEqual(plan["revoked"]["sessionId"], 3)
+        self.assertEqual(plan["revoked"]["expect"], 1)
+        self.assertEqual(plan["unknown"]["sessionId"], merchant.LAB_UNISSUED)
+        self.assertEqual(plan["unknown"]["expect"], 12)
+
+    def test_an_exhausted_budget_gets_its_own_question(self):
+        snap = self._snap([
+            self._row(12, cap=300_000, window_left=100_000, total_left=100_000, per_charge=100_000),
+        ])
+        sc = self._by_key(snap)["budget"]
+        self.assertEqual(sc["sessionId"], 12)
+        self.assertEqual(sc["amount"], 100_001)
+        self.assertEqual(sc["expect"], 5)
+
+    def test_identity_is_only_asked_when_the_gate_is_on(self):
+        sessions = [self._row(10)]
+        self.assertNotIn("payee", self._by_key(self._snap(sessions, enforced=False)))
+        self.assertIn("payee", self._by_key(self._snap(sessions, enforced=True)))
+
+    def test_a_quiet_tab_still_offers_the_unknown_session_proof(self):
+        plan = merchant.lab_plan(self._snap([]))
+        self.assertEqual([sc["key"] for sc in plan], ["unknown"])
+
+    def test_every_scenario_is_a_valid_uint128_charge_on_a_uint16_session(self):
+        snap = self._snap([
+            self._row(10, cap=500_000, window_left=2_000_000, total_left=2_850_000, per_charge=500_000),
+            self._row(11, parent=10, depth=2, cap=250_000, window_left=1_200_000, total_left=400_000, per_charge=250_000),
+            self._row(2, parent=1, depth=2, code=1, failing=1, window_left=0, total_left=0, per_charge=0),
+        ])
+        for sc in merchant.lab_plan(snap):
+            self.assertTrue(0 < sc["amount"] < 2 ** 128)
+            self.assertTrue(0 <= sc["sessionId"] <= 65_535)
+            self.assertIn(sc["expect"], tab402.REASON)
+
+
+class PreviewAnswerTest(unittest.TestCase):
+    """One free preview of one charge: the verdict and the session that would refuse it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._chain = merchant.CHAIN
+        merchant.CHAIN = SimpleNamespace(
+            w3=SimpleNamespace(eth=SimpleNamespace(block_number=4_418_517)),
+            tab=SimpleNamespace(),
+            lock=threading.Lock(),
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        merchant.CHAIN = cls._chain
+
+    def setUp(self):
+        self._preview = merchant.tab402.preview_charge
+        self._status = merchant.tab402.status
+        merchant.tab402.status = lambda tab, sid: {"live": True, "failing": 0, "code": 0, "reason": "ok"}
+
+    def tearDown(self):
+        merchant.tab402.preview_charge = self._preview
+        merchant.tab402.status = self._status
+
+    def _answer(self, code, failing):
+        merchant.tab402.preview_charge = lambda tab, sid, payee, amount: {
+            "code": code, "failing": failing, "reason": tab402.REASON.get(code, ""),
+            "gross": amount, "fee": 0, "merchantNet": amount,
+        }
+        return merchant.preview_answer(11, merchant.MERCHANT_ADDRESS, 250_000)
+
+    def test_an_ancestor_that_refuses_is_named_not_the_signer(self):
+        out = self._answer(1, 10)
+        self.assertFalse(out["allowed"])
+        self.assertEqual(out["failingSession"], 10)
+        self.assertTrue(out["refusedByAncestor"])
+        self.assertEqual(out["failingSessionName"], "session #10")
+
+    def test_a_refusal_on_the_session_itself_is_not_an_ancestor(self):
+        out = self._answer(4, 11)
+        self.assertFalse(out["refusedByAncestor"])
+        self.assertEqual(out["code"], 4)
+
+    def test_impossible_inputs_are_refused_before_any_chain_read(self):
+        with self.assertRaises(ValueError):
+            merchant.preview_answer(70_000, merchant.MERCHANT_ADDRESS, 1)
+        with self.assertRaises(ValueError):
+            merchant.preview_answer(1, merchant.MERCHANT_ADDRESS, 0)
+        with self.assertRaises(ValueError):
+            merchant.preview_answer(1, "0x1234", 1)
+        with self.assertRaises(ValueError):
+            merchant.preview_answer(1, merchant.MERCHANT_ADDRESS, 2 ** 128)
+
+
+class LabEndpointTest(unittest.TestCase):
+    """`/api/lab` and `/api/preview` over HTTP: a read-only answer or a clean refusal."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._chain = merchant.CHAIN
+        merchant.CHAIN = SimpleNamespace(
+            w3=SimpleNamespace(eth=SimpleNamespace(chain_id=44005, block_number=4_418_517)),
+            tab=SimpleNamespace(), lock=threading.Lock(),
+        )
+        cls.httpd = merchant.Server(("127.0.0.1", 0), merchant.Handler)
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+        cls._plan = merchant.lab_plan
+        cls._snapshot = merchant._lab_snapshot
+        cls._preview = merchant.tab402.preview_charge
+        cls._status = merchant.tab402.status
+
+    @classmethod
+    def tearDownClass(cls):
+        merchant.lab_plan = cls._plan
+        merchant._lab_snapshot = cls._snapshot
+        merchant.tab402.preview_charge = cls._preview
+        merchant.tab402.status = cls._status
+        merchant.CHAIN = cls._chain
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def setUp(self):
+        merchant._LAB["payload"] = None
+        merchant.lab_plan = lambda snap: [{
+            "key": "allowed", "title": "t", "ask": "a", "note": "n",
+            "sessionId": 11, "sessionName": "sub-session #11", "parent": 10,
+            "payee": merchant.MERCHANT_ADDRESS, "payeeLabel": "this merchant",
+            "amount": 200_000, "amountHuman": "0.2", "expect": 0,
+        }]
+        merchant._lab_snapshot = lambda: {"sessions": [], "registry": {"enforced": True}, "fee": {"bps": 300}}
+        merchant.tab402.preview_charge = lambda tab, sid, payee, amount: {
+            "code": 0, "failing": 0, "reason": "ok", "gross": amount, "fee": 6_000, "merchantNet": amount - 6_000}
+        merchant.tab402.status = lambda tab, sid: {"live": True, "failing": 0, "code": 0, "reason": "ok"}
+
+    def _get(self, path):
+        try:
+            with urllib.request.urlopen(self.base + path, timeout=15) as resp:
+                return resp.status, json.loads(resp.read() or b"{}")
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read() or b"{}")
+
+    def test_the_lab_answers_with_the_split_and_the_mined_proof(self):
+        code, body = self._get("/api/lab?force=1")
+        self.assertEqual(code, 200)
+        self.assertEqual(body["chainId"], 44005)
+        self.assertEqual(body["asOfBlock"], 4_418_517)
+        sc = body["scenarios"][0]
+        self.assertTrue(sc["result"]["allowed"])
+        self.assertEqual(sc["result"]["feeHuman"], "0.006")
+        self.assertIn("0x26481b4d", sc["evidence"]["tx"])
+        self.assertTrue(sc["evidence"]["explorer"].startswith("https://explorer-test.qday.info/tx/"))
+
+    def test_a_bad_preview_request_is_a_400_before_any_chain_read(self):
+        self.assertEqual(self._get("/api/preview?session=x&amount=1")[0], 400)
+        self.assertEqual(self._get("/api/preview?session=11&amount=abc")[0], 400)
+        self.assertEqual(self._get("/api/preview?session=99999&amount=1")[0], 400)
+        self.assertEqual(self._get("/api/preview?session=11&amount=0")[0], 400)
+        self.assertEqual(self._get("/api/preview?session=11&amount=1&payee=hello")[0], 400)
+
+    def test_a_preview_answers_with_the_code_and_the_named_session(self):
+        code, body = self._get("/api/preview?session=11&amount=0.25")
+        self.assertEqual(code, 200)
+        self.assertTrue(body["allowed"])
+        self.assertEqual(body["amount"], "250000")
+        self.assertEqual(body["merchantNet"], 244_000)  # gross minus the 3% fee
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

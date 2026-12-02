@@ -369,3 +369,45 @@ code { font-family: var(--mono); font-size: 0.875em; color: #dbeafe; }
   .owner-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .try-buy { flex-direction: column; align-items: stretch; }
 }
+
+/* --- the policy lab: ask the contract without a wallet -------------------- */
+.lab-panel { display: flex; flex-direction: column; gap: 14px; }
+.lab-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 0.82rem; }
+.lab-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; }
+.lab-card {
+  padding: 13px 14px; border-radius: 10px; background: var(--surface-2);
+  border: 1px solid var(--border); display: flex; flex-direction: column; gap: 7px; min-width: 0;
+}
+.lab-card.is-ok { border-color: rgba(52, 211, 153, 0.3); }
+.lab-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.lab-card-top h3 { font-size: 0.92rem; font-weight: 650; line-height: 1.3; margin: 0; }
+.lab-ask { font-size: 0.82rem; color: var(--text); margin: 0; overflow-wrap: anywhere; }
+.lab-verdict { font-size: 0.82rem; line-height: 1.45; margin: 0; }
+.lab-verdict.ok { color: var(--ok); }
+.lab-verdict.bad { color: var(--err); }
+.lab-note { font-size: 0.76rem; line-height: 1.45; margin: 0; }
+.lab-evidence {
+  font-size: 0.74rem; line-height: 1.5; margin: 2px 0 0; padding-top: 7px;
+  border-top: 1px dashed var(--border-strong); color: var(--muted); overflow-wrap: anywhere;
+}
+.lab-evidence-label { color: var(--accent); font-weight: 600; }
+.lab-form {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 12px;
+  border-top: 1px solid var(--border); font-size: 0.8rem;
+}
+.lab-form-title { font-size: 0.84rem; margin-right: 4px; }
+.lab-form label { color: var(--muted); }
+.lab-form input {
+  padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--text); font-size: 0.82rem; min-width: 0;
+}
+.lab-form #lab-session { width: 74px; }
+.lab-form #lab-amount { width: 96px; }
+.lab-form #lab-payee { flex: 1 1 260px; }
+.lab-answer { font-size: 0.83rem; line-height: 1.5; padding: 10px 12px; border-radius: 9px; background: var(--surface-2); border: 1px solid var(--border); overflow-wrap: anywhere; }
+.lab-answer.ok { border-color: rgba(52, 211, 153, 0.34); color: var(--ok); }
+.lab-answer.bad { border-color: rgba(252, 165, 165, 0.4); background: var(--err-bg); color: var(--err); }
+@media (max-width: 700px) {
+  .lab-form { align-items: stretch; flex-direction: column; }
+  .lab-form #lab-session, .lab-form #lab-amount, .lab-form #lab-payee { width: 100%; }
+}

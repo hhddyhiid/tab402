@@ -1107,6 +1107,108 @@
     }
   }
 
+  // ---- the policy lab: ask the contract, no wallet ----------------------
+  // Every card is one free `previewCharge` eth_call against the tab's real session tree. The
+  // verdict is the contract's, and the transaction under it is a mined answer of the same kind.
+  function labBadge(r) {
+    if (!r) return el("span", { className: "badge badge-muted", text: "no answer" });
+    return el("span", { className: r.allowed ? "badge badge-ok" : "badge badge-err",
+      text: r.allowed ? "accepted" : "refused · code " + r.code });
+  }
+
+  function renderLabCard(sc, payload) {
+    const r = sc.result || null;
+    const card = el("article", { className: "lab-card" + (r && r.allowed ? " is-ok" : "") },
+      el("div", { className: "lab-card-top" }, el("h3", { text: sc.title }), labBadge(r)),
+      el("p", { className: "lab-ask", text: sc.ask })
+    );
+    if (!r) {
+      card.append(el("p", { className: "lab-verdict bad", text: "The contract could not answer: " + (sc.error || "unknown error") }));
+      return card;
+    }
+    if (r.allowed) {
+      card.append(el("p", { className: "lab-verdict ok", text: "The contract would settle " + formatUsd(r.gross) + " — " + formatUsd(r.merchantNet) + " to the merchant, " + formatUsd(r.fee) + " to the facilitator, in one transaction." }));
+    } else {
+      const who = r.refusedByAncestor
+        ? r.failingSessionName + " in this chain refuses it, not the session that signed — that sub-agent's own permit is still live."
+        : (r.failingSessionName || sc.sessionName) + " refuses it.";
+      card.append(el("p", { className: "lab-verdict bad", text: "Refused: " + r.reason + ". " + who }));
+    }
+    if (sc.note) card.append(el("p", { className: "lab-note muted", text: sc.note }));
+    if (sc.evidence) {
+      const ev = sc.evidence;
+      card.append(el("p", { className: "lab-evidence" },
+        el("span", { className: "lab-evidence-label", text: "Same answer, mined: " }),
+        el("span", { text: ev.of + " — " }),
+        el("span", { className: "mono", text: ev.error }),
+        document.createTextNode(" "),
+        explorerNode(payload.explorer, "tx", ev.tx, shortHex(ev.tx, 8, 6))
+      ));
+    }
+    return card;
+  }
+
+  async function loadLab(force) {
+    const meta = $("lab-meta"), box = $("lab-cards");
+    meta.textContent = "Asking the contract…";
+    const res = await fetchJson("/api/lab" + (force ? "?force=1" : ""), { timeoutMs: 25000 });
+    const d = res.data && typeof res.data === "object" ? res.data : null;
+    if (!res.ok || !d) {
+      meta.textContent = "The contract could not be asked right now.";
+      box.replaceChildren(el("p", { className: "bad", text: extractError(res, "No answer from the tab.") }));
+      return;
+    }
+    const list = Array.isArray(d.scenarios) ? d.scenarios : [];
+    meta.textContent = list.length
+      ? list.length + " questions asked of block " + d.asOfBlock + " on chain " + d.chainId + " · previewCharge is a read, nothing was signed or spent"
+      : "This tab has no session tree to ask about yet.";
+    box.replaceChildren(...list.map((sc) => renderLabCard(sc, d)));
+  }
+
+  async function labAsk(sessionId, amount, payee) {
+    const box = $("lab-answer");
+    box.hidden = false;
+    box.className = "lab-answer muted";
+    box.textContent = "Asking the contract…";
+    const q = "/api/preview?session=" + encodeURIComponent(sessionId) + "&amount=" + encodeURIComponent(amount)
+      + (payee ? "&payee=" + encodeURIComponent(payee) : "");
+    const res = await fetchJson(q, { timeoutMs: 25000 });
+    const d = res.data && typeof res.data === "object" ? res.data : null;
+    if (!res.ok || !d) {
+      box.className = "lab-answer bad";
+      box.textContent = extractError(res, "The contract could not answer.");
+      return;
+    }
+    if (d.allowed) {
+      box.className = "lab-answer ok";
+      box.textContent = "Accepted. " + formatUsd(d.gross) + " → " + formatUsd(d.merchantNet) + " merchant + " + formatUsd(d.fee)
+        + " facilitator. Session " + d.sessionId + " is live; a signature would settle exactly this.";
+      return;
+    }
+    box.className = "lab-answer bad";
+    box.textContent = "Refused — code " + d.code + ", " + d.reason + ". "
+      + (d.refusedByAncestor
+        ? d.failingSessionName + " in this chain refuses it; session " + d.sessionId + " itself is still active."
+        : "Named session: " + (d.failingSessionName || ("#" + d.sessionId)) + ".");
+  }
+
+  function initLab() {
+    $("lab-refresh").addEventListener("click", () => loadLab(true));
+    $("lab-form").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const sid = $("lab-session").value.trim(), amount = $("lab-amount").value.trim(), payee = $("lab-payee").value.trim();
+      if (!/^\d{1,5}$/.test(sid) || !/^\d+(\.\d+)?$/.test(amount)) {
+        const box = $("lab-answer");
+        box.hidden = false;
+        box.className = "lab-answer bad";
+        box.textContent = "A session is a number and an amount is a decimal like 0.25.";
+        return;
+      }
+      labAsk(sid, amount, payee);
+    });
+    setTimeout(() => loadLab(false), 700);
+  }
+
   function init() {
     renderStepperStages(["idle", "idle", "idle", "idle", "idle"]);
     $("btn-revoke").addEventListener("click", () => {
@@ -1201,6 +1303,7 @@
     });
     initWallet();
     initTry();
+    initLab();
     refreshState();
     setInterval(refreshState, POLL_MS);
     setInterval(() => { if (lastState) updateCountdowns(); }, 1000);
