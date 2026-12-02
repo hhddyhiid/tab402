@@ -1,6 +1,6 @@
-# Tab402 — 3-minute demo (script and recorded run)
+# Tab402 — 2:15 demo (script and recorded run)
 
-The recorded video is [`tab402-demo.mp4`](tab402-demo.mp4) (3:00, 1920×1080, captioned, no narration).
+The recorded video is [`tab402-demo.mp4`](tab402-demo.mp4) (2:15, 1920×1080, captioned, no narration).
 The live dashboard it was recorded from is <https://tab402.amerb.com>.
 
 Demo Day gives the top projects a 3–5 minute call. This is the run sheet: what to show, in what
