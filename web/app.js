@@ -1140,7 +1140,9 @@
     if (sc.evidence) {
       const ev = sc.evidence;
       card.append(el("p", { className: "lab-evidence" },
-        el("span", { className: "lab-evidence-label", text: "The same refusal, mined on chain (a different charge, same outcome): " }),
+        el("span", { className: "lab-evidence-label", text: r.allowed
+          ? "The same kind of settlement, mined on chain (a different charge): "
+          : "The same refusal, mined on chain (a different charge, same outcome): " }),
         el("span", { text: ev.of + " — " }),
         el("span", { className: "mono", text: ev.error }),
         document.createTextNode(" "),
