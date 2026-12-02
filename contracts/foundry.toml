@@ -20,3 +20,8 @@ fork = "http://127.0.0.1:8555"
 
 [fmt]
 line_length = 110
+
+[invariant]
+runs = 64
+depth = 64
+fail_on_revert = false
