@@ -1,7 +1,7 @@
 {
   "tx": "0x8bbb0223f6021dda89f736baf83433222ada0636de79384845d1a462f72436bd",
   "amount": "1000",
-  "merchant": "",
+  "merchant": "970",
   "fee": "30",
   "orderId": "0xcd69b8709aa4372729a30192774fc26a217558f3b2dc755e4aa8e9aab0704056",
   "sessionId": 15,
@@ -27,5 +27,7 @@
       "settledAt": 1796253072,
       "explorer": "https://explorer-test.qday.info/tx/0x8bbb0223f6021dda89f736baf83433222ada0636de79384845d1a462f72436bd"
     }
-  }
+  },
+  "feeBps": 300,
+  "note": "the buyer SDK paid the example merchant at https://tab402.amerb.com/shop/quote; memo = keccak('/shop/quote')"
 }
