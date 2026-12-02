@@ -806,8 +806,11 @@ class Chain:
     def balance(self) -> int:
         return int(self.tab.functions.balance().call())
 
-    def _page_logs(self, read, start: int, end: int) -> list[dict]:
+    def _page_logs(self, read, start: int, end: int) -> tuple[list[dict], int]:
         """Read a log over a block range the RPC will accept, window by window.
+
+        Returns the rows and the last block actually read, so a caller that hits an error mid-page
+        does not advance past it.
 
         QDay's RPC refuses a `getLogs` range wider than 1,000 blocks. Asking for the whole history
         at once therefore fails, and then costs ~600 sequential calls to page through - which is
@@ -820,9 +823,11 @@ class Chain:
             try:
                 out.extend(read(from_block=cursor, to_block=stop))
             except Exception:
-                pass  # a window the RPC refused must not drop the windows before it
+                # Stop here and report where we got to: the caller keeps that as its cursor, so the
+                # blocks this window covered are read again next time rather than silently dropped.
+                break
             cursor = stop + 1
-        return out
+        return out, min(cursor - 1, end)
 
     def receipts(self, ttl: float = 5.0) -> list[dict]:
         """Cached charge log, scanned forward instead of from the deploy block every time.
@@ -838,15 +843,17 @@ class Chain:
             rows = list(self._receipts)
             cursor = self._receipt_cursor
         latest = int(self.w3.eth.block_number)
+        read = lambda **kw: tab402.charged_events(self.tab, **kw)  # noqa: E731
         if cursor is None:
             start = DEPLOY_BLOCK if DEPLOY_BLOCK > 0 else max(0, latest - 20_000)
-            rows = self._page_logs(lambda **kw: tab402.charged_events(self.tab, **kw), start, latest)
+            rows, cursor = self._page_logs(read, start, latest)
         elif latest > cursor:
-            rows += self._page_logs(lambda **kw: tab402.charged_events(self.tab, **kw), cursor + 1, latest)
+            new_rows, cursor = self._page_logs(read, cursor + 1, latest)
+            rows += new_rows
         with self._receipts_lock:
             self._receipts = rows
             self._receipts_at = now
-            self._receipt_cursor = latest
+            self._receipt_cursor = cursor
         return rows
 
     def fees(self, ttl: float = 5.0) -> list[dict]:
@@ -861,13 +868,14 @@ class Chain:
         read = lambda **kw: tab402.fee_paid_logs(self.tab, **kw)  # noqa: E731
         if cursor is None:
             start = DEPLOY_BLOCK if DEPLOY_BLOCK > 0 else max(0, latest - 20_000)
-            rows = self._page_logs(read, start, latest)
+            rows, cursor = self._page_logs(read, start, latest)
         elif latest > cursor:
-            rows += self._page_logs(read, cursor + 1, latest)
+            new_rows, cursor = self._page_logs(read, cursor + 1, latest)
+            rows += new_rows
         with self._receipts_lock:
             self._fees = rows
             self._fees_at = now
-            self._fee_cursor = latest
+            self._fee_cursor = cursor
         return rows
 
     def fee_view(self) -> dict:
@@ -1755,7 +1763,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._file(WEB / "app.js", "text/javascript; charset=utf-8")
         if path == "/static/style.css":
             return self._file(WEB / "style.css", "text/css; charset=utf-8")
-        if path in ("/demo.mp4", "/static/demo.mp4"):
+        if path in ("/demo.mp4", "/static/demo.mp4", "/demo-v2.mp4"):
             return self._media(WEB / "demo.mp4", "video/mp4")
         if path == "/healthz":
             return self._json(200, {"ok": True, "chainId": CHAIN.w3.eth.chain_id if CHAIN else None,
@@ -2623,13 +2631,20 @@ def main() -> int:
 
     def warm_inspector() -> None:
         """Keep the demo tab's inspector payload warm: a cold read is 70 `eth_call`s over a session
-        tree of a dozen sessions, and the page asks for it on load."""
+        tree of a dozen sessions, and the page asks for it on load.
+
+        Rebuilds directly rather than calling `inspect_tab()`: that would answer from its own cache
+        on the tick before the TTL expires, leaving a window where a visitor pays for the rebuild.
+        """
+        key = TAB_ADDRESS.lower()
         while True:
             try:
-                inspect_tab(TAB_ADDRESS)
+                snap = tab_snapshot(CHAIN.w3, TAB_ADDRESS)
+                with _TAB_VIEW_LOCK:
+                    _TAB_VIEWS[key] = (time.time(), snap)
             except Exception:
                 pass
-            time.sleep(60)
+            time.sleep(45)
 
     threading.Thread(target=warm_inspector, daemon=True).start()
     server = Server((HOST, PORT), Handler)

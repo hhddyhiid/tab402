@@ -183,7 +183,7 @@
     $("econ-collected-note").replaceChildren(
       "read from the tab's FeePaid events (", String(num(fee.charges)), " charge" + (num(fee.charges) === 1 ? "" : "s"),
       "); it goes to the facilitator ", explorerNode(state.explorer, "address", fee.facilitator || ""),
-      " — a separate wallet from the merchant on this deployment; it earns the fee for relaying the settlement and paying the gas."
+      " — a separate wallet from the merchant on this deployment; the merchant relays the settlement itself, so the fee is what a facilitator would earn for doing that work."
     );
   }
 

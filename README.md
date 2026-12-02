@@ -28,7 +28,7 @@ Built for the **Aevum Builder Challenge #1** (QDay, stablecoin payments on Aevum
 | | |
 |---|---|
 | **Live demo** | <https://tab402.amerb.com> — dashboard + 402 merchant API on chain 44005, funded and live; anyone can press "Agent A / Agent B", the owner switches need the demo token |
-| **Demo video** (3:00, 1080p, captioned, no narration) | <https://tab402.amerb.com/demo.mp4> · [`docs/tab402-demo.mp4`](docs/tab402-demo.mp4) |
+| **Demo video** (2:15, 1080p, captioned, no narration) | <https://tab402.amerb.com/demo-v2.mp4> · [`docs/tab402-demo.mp4`](docs/tab402-demo.mp4) |
 | **Python SDK** | `Tab402Client(private_key, tab_address, session_id=None).fetch(url)` — it finds the key's live session and quotes the fee split before signing — [§5](#python-sdk) |
 | **Repository** | <https://github.com/hhddyhiid/tab402> |
 
@@ -47,16 +47,17 @@ the reviewed build described in [`docs/AUDIT_REPORT.md`](docs/AUDIT_REPORT.md).
 | Facilitator / fee collector (3%) | [`0xdF84dAFd7a574472223Efd84C2D64B0c0be83e28`](https://explorer-test.qday.info/address/0xdF84dAFd7a574472223Efd84C2D64B0c0be83e28) |
 | tUSD8 (official) | [`0x456569838f1d43009A91ebA4263147Afd7233483`](https://explorer-test.qday.info/address/0x456569838f1d43009A91ebA4263147Afd7233483) |
 | Owner | `0xA903d243889f868D39b8C57dE309355F95ee9F11` |
-| Agent A (root session #10, 30 days) | `0x32926aBB5bbbbFeCFEdb2b49f7D9AC302378849D` |
-| Agent B (session #11, delegated by A, 28 days) | `0xE2C04086a2688bae81f9f528CD273632362130e9` |
+| Agent A (root session #15, 30 days) | `0x32926aBB5bbbbFeCFEdb2b49f7D9AC302378849D` |
+| Agent B (session #16, delegated by A, 30 days) | `0xE2C04086a2688bae81f9f528CD273632362130e9` |
 | Merchant (relayer + payee) | `0x9fc008E16F826Db6dA94671925C4412231277720` |
 
-The tab was topped up to **3.10 tUSD8** for the judging window and the public Buy button spends it
-back down, so the balance on chain is the authority on how much budget is left (**2.50 tUSD8** when
-this was written, and `/api/state` plus the dashboard show the current figure). The fee is a **3% (300 bps)**
+The tab was topped up to **2.70 tUSD8** for the judging window (2 Dec, deposit
+`0xa0d0abd0811635eafb9bb086cca0f08c344d3cb793940f5ef875f86ddf526942`) and the public Buy button
+spends it back down, so the balance on chain is the authority on how much budget is left (`/api/state`
+and the dashboard show the current figure). The fee is a **3% (300 bps)**
 facilitator fee set on chain and the registry gating payees. Sessions are re-issued by
-`ops/top_up.py` so the ids in the dashboard and in the video differ: the video was recorded on
-29 Nov against root #8 / child #9, and the ids above are the live pair for the 12–14 Dec judging
+`ops/top_up.py` so the ids in the dashboard and in the video differ: the current video was recorded
+on 2 Dec against root #10 / child #11, and the ids above are the live pair for the 12–14 Dec judging
 window. Older ids stay on chain (revoked, exhausted or blocked) and appear under
 "History — N closed sessions".
 
@@ -163,7 +164,7 @@ from this server's opinion.
 
 ### The owner console (browser + wallet, no key on the server)
 
-The top of the page is an owner console. It is read-only until you press a button:
+The owner console sits below the lab and the three-step tour. It is read-only until you press a button:
 
 - **Inspect any tab, one click.** `GET /api/tab?address=0x…` reads the tab straight from chain 44005 —
   owner, token, balance, `feeBps`, facilitator, payee registry, and every session with its caps, the
@@ -193,8 +194,7 @@ inspecting a tab does not fan out into one RPC burst per visitor.
 
 ### Try it as the agent (a session for your own wallet, signed in your own wallet)
 
-The first thing on the page is a three-step tour that needs no test tokens, no gas and no key of
-ours. It is the whole product in one screen:
+Below the lab is a three-step tour that needs no test tokens, no gas and no key of ours. It is the whole product in one screen:
 
 1. **Connect a wallet.** Any injected EIP-1193 wallet; the page adds chain 44005 so the signature is
    made on the right network.
@@ -611,7 +611,7 @@ at 1 gwei — instead of a percentage plus a fixed fee.
 | Party | Gets | Pays |
 |---|---|---|
 | Merchant | **97%** of the charge, straight to its address in the settlement transaction | the settlement gas when it relays its own calls |
-| Facilitator | **3%** for relaying and verifying the settlement, which is what makes the agent gasless | the gas it pays to relay (on this deployment the merchant is the facilitator, so it pays that gas itself) |
+| Facilitator | **3%** for relaying and verifying the settlement, which is what makes the agent gasless | the gas it would pay to relay — on this deployment the merchant relays itself, so the fee collector is paid without doing that work |
 | Owner | everything unspent, withdrawable at any time | tab administration (deposit, open session) |
 
 With that split a $0.25 API call costs about $0.0077 in fees — against a card processor's
