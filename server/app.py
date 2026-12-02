@@ -940,12 +940,50 @@ def refresh_state_async() -> None:
     threading.Thread(target=work, daemon=True).start()
 
 
+def _state_cache_path() -> Path:
+    return Path(os.environ.get("TAB402_STATE_DIR", str(ROOT / ".tab402-state"))) / "state-snapshot.json"
+
+
+def _save_state_cache(snap: dict) -> None:
+    """Keep the last good page snapshot on disk.
+
+    A restart (a deploy, a crash, `Restart=always`) used to meet the first visitor with a cold
+    cache and a scan of every Charged receipt. The previous snapshot is a minute stale at worst and
+    is served while the fresh one builds, so a restarted demo never looks broken.
+    """
+    try:
+        path = _state_cache_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(snap))
+        tmp.replace(path)
+    except Exception as exc:
+        _warn("could not persist the state cache: %s", _short(exc))
+
+
+def _load_state_cache() -> dict | None:
+    try:
+        path = _state_cache_path()
+        if not path.exists():
+            return None
+        snap = json.loads(path.read_text())
+        return snap if isinstance(snap, dict) and "sessions" in snap else None
+    except Exception:
+        return None
+
+
 def state() -> dict:
     """Whole-page snapshot, cached: the dashboard polls it every few seconds per viewer and each
     build costs a handful of RPC calls per session."""
     if CHAIN is None:
         raise RuntimeError("chain not ready")
     now = time.time()
+    if CHAIN._snapshot is None:
+        warm = _load_state_cache()
+        if warm is not None and str(warm.get("tab", "")).lower() == TAB_ADDRESS.lower():
+            with CHAIN._snapshot_lock:
+                CHAIN._snapshot = warm
+                CHAIN._snapshot_at = 0.0  # stale on purpose: a background rebuild follows
     with CHAIN._snapshot_lock:
         cached = CHAIN._snapshot
         age = now - CHAIN._snapshot_at if CHAIN._snapshot_at else 1e9
@@ -957,6 +995,7 @@ def state() -> dict:
     with CHAIN._snapshot_lock:
         CHAIN._snapshot = snap
         CHAIN._snapshot_at = time.time()
+    _save_state_cache(snap)
     return snap
 
 
@@ -1491,10 +1530,12 @@ def _lab_snapshot(force: bool = False) -> dict:
     if snap is not None and age < LAB_SNAP_TTL and not force:
         return snap
     sessions = [CHAIN.session_row(sid) for sid in range(1, CHAIN.session_count() + 1)]
+    # feeBps straight from the contract: `fee_view()` also scans the FeePaid log, which is the one
+    # expensive read the lab does not need (and must not wait behind on a cold server).
     fresh = {
         "sessions": sessions,
         "registry": CHAIN.registry_view(),
-        "fee": CHAIN.fee_view(),
+        "fee": {"bps": int(CHAIN.tab.functions.feeBps().call())},
     }
     with _LAB_LOCK:
         _LAB_SNAP["snap"] = fresh
