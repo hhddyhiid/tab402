@@ -1473,6 +1473,9 @@ _STATE_BUILD_LOCK = threading.Lock()
 _LAB_LOCK = threading.Lock()
 _LAB: dict = {"at": 0.0, "payload": None}
 _LAB_SNAP: dict = {"at": 0.0, "snap": None}
+_LAB_BUILD = threading.Lock()      # one tree read at a time: a cold start cost two copies otherwise
+_LAB_BUILT = threading.Event()
+_LAB_BUILT.set()
 
 
 def _session_name(sid: int, parent: int = 0) -> str:
@@ -1645,18 +1648,47 @@ def _lab_snapshot(force: bool = False) -> dict:
         age = now - float(_LAB_SNAP["at"]) if _LAB_SNAP["at"] else 1e9
     if snap is not None and age < LAB_SNAP_TTL and not force:
         return snap
-    sessions = [CHAIN.session_row(sid) for sid in range(1, CHAIN.session_count() + 1)]
-    # feeBps straight from the contract: `fee_view()` also scans the FeePaid log, which is the one
-    # expensive read the lab does not need (and must not wait behind on a cold server).
-    fresh = {
-        "sessions": sessions,
-        "registry": CHAIN.registry_view(),
-        "fee": {"bps": int(CHAIN.tab.functions.feeBps().call())},
-    }
-    with _LAB_LOCK:
-        _LAB_SNAP["snap"] = fresh
-        _LAB_SNAP["at"] = time.time()
-    return fresh
+    if not _LAB_BUILD.acquire(blocking=False):
+        # another request (or the startup warm) is reading the tree: wait for its answer instead
+        # of paying for a second read of every session
+        _LAB_BUILT.wait(timeout=25)
+        with _LAB_LOCK:
+            if _LAB_SNAP["snap"] is not None:
+                return _LAB_SNAP["snap"]
+        _LAB_BUILD.acquire()
+    try:
+        return _read_lab_snapshot()
+    finally:
+        _LAB_BUILD.release()
+
+
+def _read_lab_snapshot() -> dict:
+    _LAB_BUILT.clear()
+    try:
+        ids = range(1, CHAIN.session_count() + 1)
+        # each row is three `eth_call`s and the public RPC answers in ~100 ms, so a nineteen-session
+        # tree read serially took ~7 s on a cold start; eight at a time is under a second and the
+        # rows are immutable reads
+        try:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                sessions = list(pool.map(CHAIN.session_row, ids))
+        except Exception:
+            sessions = [CHAIN.session_row(sid) for sid in ids]
+        # feeBps straight from the contract: `fee_view()` also scans the FeePaid log, which is the one
+        # expensive read the lab does not need (and must not wait behind on a cold server).
+        fresh = {
+            "sessions": sessions,
+            "registry": CHAIN.registry_view(),
+            "fee": {"bps": int(CHAIN.tab.functions.feeBps().call())},
+        }
+        with _LAB_LOCK:
+            _LAB_SNAP["snap"] = fresh
+            _LAB_SNAP["at"] = time.time()
+        return fresh
+    finally:
+        _LAB_BUILT.set()  # waiters stop waiting even when the read failed
 
 
 def lab_payload(force: bool = False) -> dict:
@@ -2723,7 +2755,15 @@ def main() -> int:
     # build the first snapshot in the background: the first visitor should not wait for 16 sessions
     threading.Thread(target=lambda: state() if True else None, daemon=True).start()
     # the lab reads the tree a second time; warm it too, so its first visitor gets an answer at once
-    threading.Thread(target=lambda: _lab_snapshot(force=True) if True else None, daemon=True).start()
+    def warm_lab() -> None:
+        """Build the tree and the six verdicts once, so the first visitor gets a finished answer."""
+        try:
+            _lab_snapshot(force=True)
+            lab_payload(force=True)
+        except Exception:
+            pass
+
+    threading.Thread(target=warm_lab, daemon=True).start()
 
     def warm_inspector() -> None:
         """Keep the demo tab's inspector payload warm: a cold read is 70 `eth_call`s over a session

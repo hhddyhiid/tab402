@@ -1523,9 +1523,11 @@ class RefreshGuardTest(unittest.TestCase):
             merchant.CHAIN, merchant._build_state, merchant._REFRESHING = original_chain, original_build, original_lazy
 
     def test_only_one_background_rebuild_runs_at_a_time(self):
-        calls, started = [], threading.Event()
+        calls, started, armed = [], threading.Event(), threading.Event()
 
         def slow_state():
+            if not armed.is_set():
+                return {"balance": 0}  # a rebuild left over from an earlier test, not ours
             calls.append(1)
             started.set()
             time.sleep(0.2)
@@ -1535,14 +1537,15 @@ class RefreshGuardTest(unittest.TestCase):
         original_chain = merchant.CHAIN
         # a background rebuild leaked by an earlier test can still be running; let it finish first,
         # otherwise it is counted as one of ours
-        merchant._build_state = lambda: {"balance": 0}
+        merchant._build_state = slow_state
         deadline = time.time() + 5
         while merchant._REFRESHING and time.time() < deadline:
             time.sleep(0.02)
+        time.sleep(0.1)   # a queued thread that has not run yet sees the unarmed builder
+        armed.set()
         merchant.CHAIN = SimpleNamespace(
             _snapshot=None, _snapshot_at=0.0, _snapshot_lock=threading.Lock(), invalidate=lambda: None,
         )
-        merchant._build_state = slow_state
         merchant._REFRESHING = False
 
         def wait_until(pred, timeout: float = 5.0) -> bool:
