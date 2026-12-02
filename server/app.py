@@ -1380,8 +1380,10 @@ LAB_EVIDENCE = {
          "tx": "0xab8c8d162022bfab5724196dffeb0cb46ed2b1504806baedfe3cc3fbafba63c2",
          "of": "an agent tries to pay an address the payee registry does not know"},
 }
+LAB_SNAP_TTL = 120.0
 _LAB_LOCK = threading.Lock()
 _LAB: dict = {"at": 0.0, "payload": None}
+_LAB_SNAP: dict = {"at": 0.0, "snap": None}
 
 
 def _session_name(sid: int, parent: int = 0) -> str:
@@ -1475,18 +1477,29 @@ def lab_plan(snap: dict) -> list[dict]:
     return scenarios
 
 
-def _lab_snapshot() -> dict:
+def _lab_snapshot(force: bool = False) -> dict:
     """Just what the lab needs: the session tree, the fee rate and whether identity is enforced.
 
     Deliberately not `state()`: that also scans every `Charged` receipt, which is the expensive
-    part and tells the lab nothing. A lab request should stay fast even on a cold server.
+    part and tells the lab nothing. The tree itself changes slowly, so it is cached for two
+    minutes and warmed at startup; the verdicts are re-asked on every lab request.
     """
+    now = time.time()
+    with _LAB_LOCK:
+        snap = _LAB_SNAP["snap"]
+        age = now - float(_LAB_SNAP["at"]) if _LAB_SNAP["at"] else 1e9
+    if snap is not None and age < LAB_SNAP_TTL and not force:
+        return snap
     sessions = [CHAIN.session_row(sid) for sid in range(1, CHAIN.session_count() + 1)]
-    return {
+    fresh = {
         "sessions": sessions,
         "registry": CHAIN.registry_view(),
         "fee": CHAIN.fee_view(),
     }
+    with _LAB_LOCK:
+        _LAB_SNAP["snap"] = fresh
+        _LAB_SNAP["at"] = time.time()
+    return fresh
 
 
 def lab_payload(force: bool = False) -> dict:
@@ -2545,6 +2558,8 @@ def main() -> int:
         print("demo endpoints disabled (DEMO_MODE=0)")
     # build the first snapshot in the background: the first visitor should not wait for 16 sessions
     threading.Thread(target=lambda: state() if True else None, daemon=True).start()
+    # the lab reads the tree a second time; warm it too, so its first visitor gets an answer at once
+    threading.Thread(target=lambda: _lab_snapshot(force=True) if True else None, daemon=True).start()
     server = Server((HOST, PORT), Handler)
     print(f"tab402 merchant on http://{HOST}:{PORT}  chain={CHAIN.w3.eth.chain_id}  tab={TAB_ADDRESS}")
     print(f"merchant={MERCHANT_ADDRESS}  demo_mode={DEMO_MODE}")
