@@ -111,7 +111,7 @@
       const rawText = await res.text();
       let data = null;
       try { data = rawText ? JSON.parse(rawText) : null; } catch { data = null; }
-      return { ok: res.ok, status: res.status, data, rawText, error: null };
+      return { ok: res.ok, status: res.status, data, rawText, headers: res.headers, error: null };
     } catch (err) {
       return { ok: false, status: 0, data: null, rawText: "", error: err && err.name === "AbortError" ? "Request timed out" : (err && err.message) || "Network error" };
     } finally { if (timer) clearTimeout(timer); }
@@ -417,6 +417,7 @@
     renderSessions(state);
     renderResources(state);
     renderReceipts(state);
+    renderTry();
     const owner = $("owner-section");
     owner.hidden = !Boolean(state.demoMode);
     const authorized = state.demoAuthorized !== false;
@@ -509,6 +510,9 @@
     createTab: "0x18778e5f", // createTab()
     revokeSession: "0xf079c5b3", // revokeSession(uint16)
     withdraw: "0x2e1a7d4d", // withdraw(uint256)
+    approve: "0x095ea7b3", // approve(address,uint256)
+    deposit: "0xb6b55f25", // deposit(uint256)
+    openSession: "0xa8d6e4ed", // openSession(address,uint16,(uint128,uint128,uint128,uint32,uint64,bool,bytes32),address[])
   };
   const walletState = { account: "", chainId: "", snapshot: null };
 
@@ -560,6 +564,7 @@
     net.className = "wallet-network" + (onRightChain() ? "" : " is-bad");
     net.textContent = (walletState.chainId ? "chain " + parseInt(walletState.chainId, 16) : "unknown") + (onRightChain() ? " · QDay Aevum" : " · switch to 44005 to sign");
     $("wallet-switch").hidden = onRightChain();
+    renderTry();
   }
 
   async function walletChain() {
@@ -601,6 +606,7 @@
     $("wallet-create-tab").hidden = deployed;
     $("wallet-inspect-mine").dataset.address = d.tab;
     $("wallet-inspect-mine").disabled = !deployed;
+    for (const id of ["fund-form", "session-form"]) { const f = $(id); if (f) f.hidden = !deployed; }
     if (deployed) inspectTab(d.tab);
   }
 
@@ -817,10 +823,251 @@
     if (withdraw) tree.append(withdraw);
   }
 
+  // ---------------------------------------------------------------------------
+  // tUSD8 amounts and owner calldata: the page writes the same bytes cast would.
+  // ---------------------------------------------------------------------------
+  function units6(text) {
+    const raw = String(text == null ? "" : text).trim().replace(/_/g, "");
+    if (!/^\d*(\.\d{0,6})?$/.test(raw) || !raw.replace(".", "")) return null;
+    const [whole, frac = ""] = raw.split(".");
+    const value = BigInt((whole || "0") + (frac + "000000").slice(0, 6));
+    return value > 0n ? value : null;
+  }
+
+  // openSession(address,uint16,(uint128,uint128,uint128,uint32,uint64,bool,bytes32),address[])
+  // The tuple is static, so it sits in the head and only the payee array is dynamic.
+  function encOpenSession(key, policy, allowPayees) {
+    const head = [
+      padAddress(key).slice(2).padStart(64, "0"),
+      word(policy.parent || 0),
+      word(policy.perChargeCap),
+      word(policy.windowCap),
+      word(policy.totalCap),
+      word(policy.epochLength),
+      word(policy.expiresAt),
+      word(policy.allowDelegate ? 1 : 0),
+      word(policy.label || 0),
+      word(10 * 32), // offset of the payee array, past ten head words
+    ];
+    const tail = [word(allowPayees.length), ...allowPayees.map((a) => padAddress(a).slice(2).padStart(64, "0"))];
+    return SELECTOR.openSession + head.join("") + tail.join("");
+  }
+
+  async function walletFund() {
+    const snap = walletState.snapshot;
+    const token = (lastState && lastState.token) || "";
+    if (!snap || !snap.address) { walletSetStatus("Read your tab first.", "bad"); return; }
+    if (!padAddress(token)) { walletSetStatus("The token address is not loaded yet.", "bad"); return; }
+    const amount = units6($("fund-amount") ? $("fund-amount").value : "");
+    if (amount == null) { walletSetStatus("Enter an amount like 0.50.", "bad"); return; }
+    const approve = await walletSend(token, SELECTOR.approve + snap.address.slice(2).padStart(64, "0") + word(amount), "Approve " + formatUsd(Number(amount)));
+    if (!approve) return;
+    await walletSend(snap.address, SELECTOR.deposit + word(amount), "Deposit " + formatUsd(Number(amount)));
+  }
+
+  async function walletOpenSession() {
+    const snap = walletState.snapshot;
+    if (!snap || !snap.address) { walletSetStatus("Read your tab first.", "bad"); return; }
+    const keyRaw = ($("session-key") && $("session-key").value.trim()) || walletState.account;
+    const key = padAddress(keyRaw);
+    if (!key) { walletSetStatus("The session key must be an address (0x… 40 hex).", "bad"); return; }
+    const perCharge = units6($("session-per-charge").value);
+    const windowCap = units6($("session-window").value);
+    const totalCap = units6($("session-total").value);
+    const days = Number(($("session-days") && $("session-days").value) || 0);
+    if (perCharge == null || windowCap == null || totalCap == null) { walletSetStatus("Caps must be amounts like 0.10.", "bad"); return; }
+    if (!(perCharge <= windowCap && windowCap <= totalCap)) {
+      walletSetStatus("The contract refuses per-charge > per-hour > lifetime. Fix the three caps.", "bad");
+      return;
+    }
+    if (!(days >= 1 && days <= 365)) { walletSetStatus("Choose between 1 and 365 days.", "bad"); return; }
+    const policy = {
+      parent: 0,
+      perChargeCap: perCharge,
+      windowCap,
+      totalCap,
+      epochLength: 3600,
+      expiresAt: BigInt(Math.floor(Date.now() / 1000) + Math.round(days * 86400)),
+      allowDelegate: $("session-delegate") ? $("session-delegate").checked : false,
+      label: 0n,
+    };
+    const payees = $("session-allowlist") && $("session-allowlist").checked && snap.payeeRegistry
+      ? [lastState.merchant || ""].filter(Boolean)
+      : [];
+    const data = encOpenSession(key, policy, payees);
+    const tx = await walletSend(snap.address, data, "Open a session for " + shortHex(key));
+    if (tx) walletSetStatus("Session opened for " + shortHex(key) + " — it is in the tree below.", "ok");
+  }
+
+  // ---------------------------------------------------------------------------
+  // "Try it as the agent": a session for the visitor's own wallet, then a charge signed in it.
+  // No key of ours, no test tokens, no gas for the visitor.
+  // ---------------------------------------------------------------------------
+  const TRY = { session: null };
+
+  function tryStatus(text, kind) {
+    const box = $("try-session-state");
+    if (!box) return;
+    box.className = "try-state" + (kind ? " is-" + kind : " muted");
+    box.textContent = text || "";
+  }
+
+  function renderTry() {
+    if (!$("try-section")) return;
+    const connected = Boolean(walletState.account);
+    const account = $("try-account");
+    if (account) { account.textContent = connected ? walletState.account : "not connected"; account.className = "mono " + (connected ? "ok" : "muted"); }
+    const connect = $("try-connect");
+    if (connect) connect.textContent = connected ? "Reconnect" : "Connect wallet";
+    const open = $("try-session");
+    if (open) open.disabled = !connected || Boolean(TRY.session);
+    renderTryBuys();
+  }
+
+  function renderTryBuys() {
+    const box = $("try-buys");
+    if (!box) return;
+    const resources = (lastState && Array.isArray(lastState.resources)) ? lastState.resources : [];
+    if (!resources.length) { box.replaceChildren(el("p", { className: "muted", text: "Loading the price list…" })); return; }
+    const ready = Boolean(walletState.account && TRY.session);
+    box.replaceChildren(...resources.map((r) => {
+      const price = num(r.price);
+      const btn = el("button", { type: "button", className: "btn btn-secondary", text: "Sign & buy", attrs: { disabled: ready ? null : "disabled" } });
+      btn.addEventListener("click", () => tryBuy(r.path));
+      return el("div", { className: "try-buy" },
+        el("div", { className: "try-buy-info" },
+          el("strong", { text: r.path }),
+          el("span", { className: "muted", text: formatUsd(price) + " · " + (r.summary || "") })),
+        btn);
+    }));
+  }
+
+  async function openTrySession() {
+    if (!walletState.account) { tryStatus("Connect a wallet first.", "bad"); return; }
+    const btn = $("try-session");
+    if (btn) btn.disabled = true;
+    tryStatus("Asking the demo owner to open a session for " + shortHex(walletState.account) + "…");
+    const res = await fetchJson("/demo/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ address: walletState.account }),
+      timeoutMs: 90000,
+    });
+    const d = res.data && typeof res.data === "object" ? res.data : null;
+    if (!res.ok || !d || !d.sessionId) {
+      tryStatus(extractError(res, "The demo owner could not open a session."), "bad");
+      if (btn) btn.disabled = false;
+      return;
+    }
+    TRY.session = d;
+    tryStatus("Session #" + d.sessionId + " is yours: " + formatUsd(num(d.policy.perChargeCap)) + " per charge, " + formatUsd(num(d.policy.windowCap)) + " per hour, two hours, this merchant only.", "ok");
+    const out = $("try-session-result");
+    if (out) {
+      out.hidden = false;
+      out.className = "try-result is-ok";
+      out.replaceChildren(el("div", { className: "verify-kv" },
+        el("span", { text: "Session" }), el("div", { text: "#" + d.sessionId + " for " + shortHex(d.key) }),
+        el("span", { text: "Transaction" }), el("div", null, explorerNode((lastState && lastState.explorer) || "", "tx", d.txHash)),
+        el("span", { text: "Rules" }), el("div", { text: "per charge " + formatUsd(num(d.policy.perChargeCap)) + " · per hour " + formatUsd(num(d.policy.windowCap)) + " · lifetime " + formatUsd(num(d.policy.totalCap)) + " · expires in two hours" })));
+    }
+    renderTry();
+    const tab = d.tab || (lastState && lastState.tab);
+    if (tab) inspectTab(tab).catch(() => {});
+    refreshState();
+  }
+
+  async function tryBuy(path) {
+    const out = $("try-buy-result");
+    const say = (text, kind) => {
+      if (!out) return;
+      out.hidden = false;
+      out.className = "try-result" + (kind ? " is-" + kind : "");
+      out.replaceChildren(el("p", { className: kind || "", text }));
+    };
+    if (!TRY.session || !walletState.account) { say("Open your session in step 2 first.", "bad"); return; }
+    const p = walletProvider();
+    if (!p) { say("No wallet in this browser.", "bad"); return; }
+    say("Asking the merchant for the 402 terms…");
+    const challenge = await fetchJson(path, { timeoutMs: 20000 });
+    const body = challenge.data && typeof challenge.data === "object" ? challenge.data : null;
+    const terms = body && Array.isArray(body.accepts) ? body.accepts[0] : null;
+    if (!terms || !terms.eip712) { say(extractError(challenge, "The merchant did not return a challenge."), "bad"); return; }
+    if (!onRightChain()) {
+      await walletSwitchChain();
+      if (!onRightChain()) { say("The wallet has to be on QDay Aevum (44005) so the signature carries the right chain id.", "bad"); return; }
+    }
+    const typed = {
+      domain: terms.eip712.domain,
+      types: { Charge: terms.eip712.types.Charge },
+      primaryType: "Charge",
+      message: {
+        sessionId: String(TRY.session.sessionId),
+        payee: terms.payTo,
+        amount: String(terms.maxAmountRequired),
+        orderId: terms.orderId,
+        deadline: String(terms.deadline),
+        memo: terms.memo,
+      },
+    };
+    let signature;
+    try {
+      say("Sign the charge in your wallet — this is the only thing your key does.");
+      signature = await p.request({ method: "eth_signTypedData_v4", params: [walletState.account, JSON.stringify(typed)] });
+    } catch (err) {
+      say(walletError(err), "bad");
+      return;
+    }
+    const payload = {
+      x402Version: 1,
+      sessionId: Number(TRY.session.sessionId),
+      payTo: terms.payTo,
+      amount: String(terms.maxAmountRequired),
+      orderId: terms.orderId,
+      deadline: Number(terms.deadline),
+      memo: terms.memo,
+      signature,
+    };
+    say("Signed. The merchant is settling it on chain (a block takes a few seconds)…");
+    const paid = await fetchJson(path, { headers: { "X-PAYMENT": btoa(JSON.stringify(payload)) }, timeoutMs: 120000 });
+    const data = paid.data && typeof paid.data === "object" ? paid.data : null;
+    if (paid.ok && data) {
+      let receipt = null;
+      try {
+        const raw = paid.headers && paid.headers.get ? paid.headers.get("X-PAYMENT-RESPONSE") : null;
+        if (raw) receipt = JSON.parse(atob(raw));
+      } catch { receipt = null; }
+      const rows = [el("p", { className: "ok", text: "Settled on chain. " + (receipt && receipt.amount ? formatUsd(Number(receipt.amount)) + " left session #" + TRY.session.sessionId : "The body below is the paid response.") })];
+      if (receipt) {
+        rows.push(el("div", { className: "verify-kv" },
+          el("span", { text: "Transaction" }), el("div", null, explorerNode((lastState && lastState.explorer) || "", "tx", receipt.txHash)),
+          el("span", { text: "Fee split" }), el("div", { className: "mono", text: "merchant " + formatUsd(Number(receipt.merchantAmount || 0)) + " · fee " + formatUsd(Number(receipt.fee || 0)) })));
+      }
+      const summary = data.data || data.result || data.body || null;
+      rows.push(el("pre", { className: "try-data", text: JSON.stringify(summary || data, null, 2).slice(0, 1200) }));
+      if (out) { out.hidden = false; out.className = "try-result is-ok"; out.replaceChildren(...rows); }
+      refreshState();
+      return;
+    }
+    const reason = (body && body.error) || (data && (data.error || data.detail)) || "";
+    const detail = (body && body.detail) || (data && data.detail) || "";
+    say("Refused: " + (reason || "the charge did not settle") + (detail ? " — " + detail : "") + ". Nothing left your tab; the cap that refused it is shown in the tree.", "bad");
+    refreshState();
+  }
+
+  function initTry() {
+    const connect = $("try-connect");
+    if (connect) connect.addEventListener("click", async () => { await walletConnect(); renderTry(); });
+    const open = $("try-session");
+    if (open) open.addEventListener("click", openTrySession);
+    renderTry();
+  }
+
   function initWallet() {
     $("wallet-connect").addEventListener("click", walletConnect);
     $("wallet-switch").addEventListener("click", walletSwitchChain);
     $("wallet-create-tab").addEventListener("click", walletCreateTab);
+    if ($("wallet-fund")) $("wallet-fund").addEventListener("click", walletFund);
+    if ($("wallet-open-session")) $("wallet-open-session").addEventListener("click", walletOpenSession);
     $("wallet-inspect-mine").addEventListener("click", (ev) => {
       const addr = ev.currentTarget.dataset.address;
       if (addr) inspectTab(addr);
@@ -953,6 +1200,7 @@
       handleOwnerPost($("btn-withdraw"), "/demo/withdraw", { amount: available }, "Withdrawing " + formatUsd(available) + "…");
     });
     initWallet();
+    initTry();
     refreshState();
     setInterval(refreshState, POLL_MS);
     setInterval(() => { if (lastState) updateCountdowns(); }, 1000);

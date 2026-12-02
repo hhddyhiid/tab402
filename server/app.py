@@ -543,6 +543,11 @@ CHALLENGE_MAX = 120  # new quotes per address per window
 CHALLENGE_WINDOW = 60
 DEMO_BUY_MAX = 20     # demo purchases per client per window (a purchase spends real testnet funds)
 DEMO_BUY_WINDOW = 3600
+# The visitor path: the demo owner opens a small session for the address a visitor connected, so
+# that person can sign charges with their own wallet and needs no test tokens and no gas.
+DEMO_SESSION_MAX = int(os.environ.get("DEMO_SESSION_MAX", "3"))      # sessions per visitor per hour
+DEMO_SESSION_CAP = int(os.environ.get("DEMO_SESSION_CAP", "300000"))  # 0.30 tUSD8 per visitor session
+DEMO_SESSION_FLOOR = int(os.environ.get("DEMO_SESSION_FLOOR", "600000"))  # keep the tab above 0.60
 _RL: dict[str, tuple[int, int]] = {}
 _RL_LOCK = threading.Lock()
 
@@ -579,6 +584,10 @@ def _demo_buy_rate_ok(ip: str) -> bool:
     return _challenge_rate_ok("buy:" + ip, limit=DEMO_BUY_MAX, window=DEMO_BUY_WINDOW)
 
 
+def _demo_session_rate_ok(ip: str) -> bool:
+    return _challenge_rate_ok("session:" + ip, limit=DEMO_SESSION_MAX, window=DEMO_BUY_WINDOW)
+
+
 def _challenge_rate_ok(ip: str, limit: int = CHALLENGE_MAX, window: int = CHALLENGE_WINDOW) -> bool:
     """A 402 hands out a quote that lives for minutes: without a limit, a few thousand requests
     would fill the store and lock every real buyer out."""
@@ -592,6 +601,21 @@ def _challenge_rate_ok(ip: str, limit: int = CHALLENGE_MAX, window: int = CHALLE
         n += 1
         _RL[ip] = (start, n)
         return n <= limit
+
+
+def _eip712_template() -> dict:
+    """Domain and types for the `Charge` a browser wallet signs with eth_signTypedData_v4.
+
+    Taken from the same `tab402.typed_data` the Python SDK signs, so a wallet signature and an SDK
+    signature are the same bytes. The message is left to the caller: it holds the order id, the
+    amount and the deadline from the challenge.
+    """
+    data = tab402.typed_data(TAB_ADDRESS, CHAIN_ID, 0, MERCHANT_ADDRESS, 0, b"\x00" * 32, 0)
+    return {
+        "domain": data["domain"],
+        "types": {"Charge": data["types"]["Charge"]},
+        "primaryType": "Charge",
+    }
 
 
 class RoomError(Exception):
@@ -1526,6 +1550,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "body must be JSON"})
         if not isinstance(body, dict):
             return self._json(400, {"error": "body must be a JSON object"})
+        if parsed.path == "/demo/session":
+            return self._demo_session(body)
         if parsed.path == "/demo/revoke":
             return self._demo_revoke(body)
         if parsed.path == "/demo/withdraw":
@@ -1569,7 +1595,11 @@ class Handler(BaseHTTPRequestHandler):
                     "feeBps": fee.get("bps") if CHAIN else None,
                     "merchantReceives": str(r["price"] - int(r["price"] * (fee.get("bps") or 0) // 10_000)),
                     "settlement": "merchant relays an EIP-712 Charge signed by your session key",
-                    "memo": "must equal keccak256(resource path), the signature covers it",
+                    # ready-to-sign values, so a browser wallet needs no hashing of its own
+                    "memo": "0x" + tab402.resource_memo(path).hex(),
+                    "memoNote": "must equal keccak256(resource path); the signature covers it",
+                    "deadline": int(time.time()) + 300,
+                    "eip712": _eip712_template(),
                 }
             ],
         }
@@ -2083,6 +2113,84 @@ class Handler(BaseHTTPRequestHandler):
         agent = Agent(agent_id, key, int(sid), RPC_URL, TAB_ADDRESS)
         result = agent.buy(f"http://127.0.0.1:{PORT}", resource, max_price=RESOURCES[resource]["price"])
         self._json(200 if result.ok else 402, result.as_dict())
+
+    def _demo_session(self, body: dict) -> None:
+        """Open a small session on the demo tab for the address the visitor connected.
+
+        This is the "be the agent" path: the demo owner key opens a 0.30 tUSD8 session for a
+        wallet the visitor controls, and the visitor then signs charges with that wallet. Their
+        key never leaves their wallet, they need no tUSD8 and no gas, and the caps are real: one
+        0.20 purchase settles, the 0.35 resource is refused by the per-charge cap, and a second
+        purchase is refused by the window budget. Rate limited per visitor, and refused once the
+        tab drops to the floor kept for the demo buttons.
+        """
+        if not self._demo_guard(owner_action=False):
+            return
+        if not OWNER_KEY:
+            return self._json(400, {"error": "OWNER_KEY not configured"})
+        assert CHAIN is not None
+        raw = str(body.get("address") or body.get("key") or "").strip()
+        if not tab402.Web3.is_address(raw):
+            return self._json(400, {"error": "address must be a 0x… EVM address"})
+        key = tab402.Web3.to_checksum_address(raw)
+        owner = CHAIN.w3.eth.account.from_key(OWNER_KEY)
+        try:
+            tab_owner = CHAIN.tab.functions.owner().call()
+        except Exception as exc:
+            return self._json(502, {"error": _short(exc)})
+        if owner.address.lower() != tab_owner.lower():
+            return self._json(400, {"error": "OWNER_KEY does not control this tab"})
+        balance = CHAIN.balance()
+        if balance < DEMO_SESSION_FLOOR:
+            return self._json(
+                503,
+                {"error": "the demo tab is below the floor kept for its buttons", "balance": balance,
+                 "hint": "try the demo agents instead, or come back after a top-up"},
+            )
+        if not _demo_session_rate_ok(_client_ip(self)):
+            return self._json(429, {"error": f"this demo opens {DEMO_SESSION_MAX} sessions per visitor per hour"})
+        policy = (
+            DEMO_SESSION_CAP,          # perChargeCap
+            DEMO_SESSION_CAP,          # windowCap
+            DEMO_SESSION_CAP,          # totalCap
+            3600,                      # epochLength: one hour
+            int(time.time()) + 7200,   # expiresAt: two hours
+            False,                     # allowDelegate
+            tab402.Web3.keccak(text="visitor session"),
+        )
+        try:
+            fn = CHAIN.tab.functions.openSession(key, 0, policy, [MERCHANT_ADDRESS])
+            rc = tab402.send(CHAIN.w3, owner, fn, gas=700_000)
+        except Exception as exc:
+            return self._json(502, {"error": _short(exc), "status": 0})
+        ok = rc["status"] == 1
+        session_id = None
+        if ok:
+            CHAIN.invalidate()
+            refresh_state_async()
+            try:
+                session_id = int(CHAIN.tab.functions.lastSessionId().call())
+            except Exception:
+                session_id = None
+        self._json(
+            200 if ok else 502,
+            {
+                "sessionId": session_id,
+                "key": key,
+                "tab": TAB_ADDRESS,
+                "payee": MERCHANT_ADDRESS,
+                "policy": {
+                    "perChargeCap": DEMO_SESSION_CAP,
+                    "windowCap": DEMO_SESSION_CAP,
+                    "totalCap": DEMO_SESSION_CAP,
+                    "epochLength": 3600,
+                    "expiresIn": 7200,
+                },
+                "txHash": rc["transactionHash"].to_0x_hex(),
+                "status": rc["status"],
+                "error": None if ok else "transaction reverted on chain",
+            },
+        )
 
     def _demo_revoke(self, body: dict) -> None:
         if not self._demo_guard():

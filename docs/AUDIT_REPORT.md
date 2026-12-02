@@ -30,7 +30,7 @@ what every command in this repository points at.
 | 6 | Independent AI review (coding agent) | front-end rebuild of `web/` | new dashboard, reviewed and patched by hand |
 | 7 | Independent AI review (assistant API) | verification of the rewritten contract | two fixes flagged incomplete → fixed |
 | 8 | Independent AI review (assistant API) | final verification pass on the deployed source | verdict recorded; two gaps closed afterwards |
-| 9 | Mock judging: three independent AI reviews with a judge brief + self-review | ranking pass against ~125 submitted builds (`docs/COMPETITIVE_REVIEW.md`) | ranking estimate, gap list, and the fixes below |
+| 9 | Mock judging: three independent AI reviews with a judge brief + self-review | a ranking pass against the other submissions in the field | ranking estimate, gap list, and the fixes below |
 | — | Self-review | every claim below reproduced locally before being acted on | see §2–§4 |
 
 Every external report was treated as a hypothesis, and where a reviewer was wrong §4 says so.

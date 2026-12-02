@@ -313,3 +313,59 @@ code { font-family: var(--mono); font-size: 0.875em; color: #dbeafe; }
 .tree-bar.is-low i { background: linear-gradient(90deg, var(--warn), #fbbf24); }
 @media (max-width: 900px) { .console-grid { grid-template-columns: 1fr; } }
 .live-hint { font-size: 0.82rem; margin-top: 14px; line-height: 1.55; }
+
+/* --- "Try it as the agent": three steps, two outcomes ---------------------- */
+.try-panel { display: flex; flex-direction: column; gap: 14px; }
+.try-steps { list-style: none; padding: 0; display: grid; gap: 12px; }
+.try-step {
+  padding: 14px 16px; border-radius: 12px; background: var(--surface-2);
+  border: 1px solid var(--border); display: flex; flex-direction: column; gap: 9px;
+}
+.try-head { display: flex; align-items: baseline; gap: 10px; font-size: 0.98rem; }
+.try-head .beat-num {
+  font-size: 0.78rem; color: var(--accent); border: 1px solid var(--border-accent);
+  border-radius: 999px; padding: 1px 8px;
+}
+.try-step p { font-size: 0.87rem; }
+.try-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.try-state { font-size: 0.84rem; overflow-wrap: anywhere; }
+.try-state.is-ok { color: var(--ok); }
+.try-state.is-bad { color: var(--err); }
+.try-result {
+  font-size: 0.86rem; padding: 11px 13px; border-radius: 9px;
+  background: var(--surface); border: 1px solid var(--border-strong); overflow-wrap: anywhere;
+}
+.try-result.is-ok { border-color: rgba(52, 211, 153, 0.34); }
+.try-result.is-bad { border-color: rgba(252, 165, 165, 0.4); background: var(--err-bg); }
+.try-result .ok { color: var(--ok); }
+.try-result .bad { color: var(--err); }
+.try-buys { display: grid; gap: 8px; }
+.try-buy {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  padding: 9px 12px; border-radius: 9px; background: var(--surface); border: 1px solid var(--border);
+}
+.try-buy-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 0.87rem; }
+.try-buy-info .muted { font-size: 0.8rem; }
+.try-data {
+  margin: 8px 0 0; padding: 10px 12px; border-radius: 8px; background: #0a1017;
+  border: 1px solid var(--border); font-size: 0.76rem; line-height: 1.45;
+  max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.try-foot { font-size: 0.82rem; padding-top: 4px; }
+
+/* --- owner console: fund the tab, open a session ------------------------- */
+.owner-form { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+.owner-form > label { font-size: 0.85rem; font-weight: 600; }
+.owner-form-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.owner-form input[type="text"] {
+  flex: 1 1 140px; min-width: 0; padding: 8px 10px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 0.84rem;
+}
+.owner-form-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.owner-form-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 0.76rem; color: var(--muted); }
+.owner-form p { font-size: 0.78rem; }
+.owner-form .check { display: inline-flex; align-items: center; gap: 7px; font-size: 0.82rem; color: var(--muted); }
+@media (max-width: 700px) {
+  .owner-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .try-buy { flex-direction: column; align-items: stretch; }
+}

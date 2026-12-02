@@ -678,6 +678,22 @@ class PaymentRequestTest(unittest.TestCase):
         self.assertIn("X-PAYMENT-REQUIRED", headers)
         self.assertEqual(body["accepts"][0]["maxAmountRequired"], str(PRICE))
 
+    def test_challenge_carries_what_a_browser_wallet_needs(self):
+        """A wallet signs eth_signTypedData_v4 with no hashing of its own: the challenge hands it
+        the memo, the deadline and the EIP-712 domain/types, all of which the server then re-checks."""
+        code, _, body = self._get()
+        self.assertEqual(code, 402)
+        accept = body["accepts"][0]
+        self.assertEqual(accept["memo"], "0x" + tab402.resource_memo(RESOURCE).hex())
+        self.assertGreater(accept["deadline"], int(time.time()))
+        self.assertLessEqual(accept["deadline"], int(time.time()) + 400)
+        self.assertEqual(accept["eip712"]["primaryType"], "Charge")
+        self.assertEqual(accept["eip712"]["domain"]["name"], "Tab402 SpendTab")
+        self.assertEqual(accept["eip712"]["domain"]["version"], "1")
+        self.assertEqual(accept["eip712"]["domain"]["verifyingContract"], TAB)
+        fields = [f["name"] for f in accept["eip712"]["types"]["Charge"]]
+        self.assertEqual(fields, ["sessionId", "payee", "amount", "orderId", "deadline", "memo"])
+
     def test_invented_order_id_is_refused_before_any_chain_read(self):
         code, _, body = self._get(_payment("0x" + "00" * 65, "0x" + "ab" * 32))
         self.assertEqual(code, 402)
@@ -997,6 +1013,100 @@ class SettledPurchaseTest(unittest.TestCase):
             code, _, body = self._get(payment=_payment(signature, order, deadline=deadline))
             self.assertEqual(code, 200)
             self.assertEqual(len(self.paid), 1)
+
+
+class VisitorSessionTest(unittest.TestCase):
+    """`POST /demo/session`: the demo owner hands a visitor's own wallet a small, capped session.
+
+    The point of the endpoint is that the visitor then signs charges with *their* wallet: their key
+    never reaches the server, they need no tUSD8 and no gas, and the caps they are given are the
+    same ones the contract enforces.
+    """
+
+    OWNER_PK = "0x" + "44" * 32
+
+    def setUp(self):
+        self.owner = Account.from_key(self.OWNER_PK)
+        self.calls = []
+        tab = SimpleNamespace(
+            functions=SimpleNamespace(
+                owner=lambda: SimpleNamespace(call=lambda: self.owner.address),
+                lastSessionId=lambda: SimpleNamespace(call=lambda: 41),
+                openSession=lambda *args: self.calls.append(args) or "openSession-call",
+            )
+        )
+        self.chain = SimpleNamespace(
+            w3=SimpleNamespace(eth=SimpleNamespace(chain_id=44005, account=Account)),
+            tab=tab,
+            balance=lambda: 1_500_000,
+            invalidate=lambda: None,
+        )
+        self._saved = (merchant.CHAIN, merchant.DEMO_MODE, merchant.OWNER_KEY,
+                       merchant.refresh_state_async, merchant.tab402.send)
+        merchant.CHAIN = self.chain
+        merchant.DEMO_MODE = True
+        merchant.OWNER_KEY = self.OWNER_PK
+        merchant.refresh_state_async = lambda: None
+        merchant.tab402.send = lambda w3, account, fn, gas=None: {
+            "status": 1, "transactionHash": _TxHash("0x" + "ab" * 32),
+        }
+        self.ip = "203.0.113.%d" % (int(time.time() * 1000) % 200 + 1)
+
+    def tearDown(self):
+        (merchant.CHAIN, merchant.DEMO_MODE, merchant.OWNER_KEY,
+         merchant.refresh_state_async, merchant.tab402.send) = self._saved
+
+    def _post(self, body: dict) -> tuple[int, dict]:
+        h = object.__new__(merchant.Handler)
+        h.headers = {}
+        h.client_address = (self.ip, 4242)
+        h._json = lambda code, payload, headers=None: setattr(h, "sent", (code, payload))
+        h._demo_session(body)
+        return h.sent
+
+    def test_opens_a_capped_session_for_the_visitors_wallet(self):
+        wallet = Account.from_key("0x" + "55" * 32).address
+        code, body = self._post({"address": wallet})
+        self.assertEqual(code, 200)
+        self.assertEqual(body["sessionId"], 41)
+        self.assertEqual(body["key"], tab402.Web3.to_checksum_address(wallet))
+        self.assertEqual(body["status"], 1)
+        self.assertEqual(body["txHash"], "0x" + "ab" * 32)
+        self.assertEqual(len(self.calls), 1)
+        key, parent, policy, allow = self.calls[0]
+        self.assertEqual(key, tab402.Web3.to_checksum_address(wallet))
+        self.assertEqual(parent, 0)
+        self.assertEqual(policy[:3], (merchant.DEMO_SESSION_CAP,) * 3)
+        self.assertEqual(policy[3], 3600)
+        self.assertFalse(policy[5], "a visitor session may not delegate")
+        self.assertEqual(allow, [merchant.MERCHANT_ADDRESS], "only this merchant can be paid")
+
+    def test_a_non_address_is_refused_before_any_chain_call(self):
+        code, body = self._post({"address": "not-an-address"})
+        self.assertEqual(code, 400)
+        self.assertEqual(self.calls, [])
+
+    def test_the_tab_keeps_a_floor_for_its_own_buttons(self):
+        merchant.CHAIN.balance = lambda: merchant.DEMO_SESSION_FLOOR - 1
+        code, body = self._post({"address": Account.from_key("0x" + "66" * 32).address})
+        self.assertEqual(code, 503)
+        self.assertEqual(self.calls, [])
+
+    def test_one_visitor_cannot_drain_the_demo(self):
+        wallet = Account.from_key("0x" + "77" * 32).address
+        for _ in range(merchant.DEMO_SESSION_MAX):
+            code, _ = self._post({"address": wallet})
+            self.assertEqual(code, 200)
+        code, body = self._post({"address": wallet})
+        self.assertEqual(code, 429)
+        self.assertEqual(len(self.calls), merchant.DEMO_SESSION_MAX)
+
+    def test_owner_key_that_does_not_control_the_tab_is_refused(self):
+        other = Account.from_key("0x" + "88" * 32)
+        merchant.CHAIN.tab.functions.owner = lambda: SimpleNamespace(call=lambda: other.address)
+        code, _ = self._post({"address": Account.from_key("0x" + "99" * 32).address})
+        self.assertEqual(code, 400)
+        self.assertEqual(self.calls, [])
 
 
 class VerifyReceiptTest(unittest.TestCase):

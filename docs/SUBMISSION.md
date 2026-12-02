@@ -12,7 +12,7 @@ Everything the challenge asks for is in this repository and live on chain 44005.
 | Public GitHub repository with clean, readable code | **public** | <https://github.com/hhddyhiid/tab402> |
 | Aevum blockchain integration evidence | **done on chain** | factory `0xecC6c2Bfcc589F8F8Dc2dcF1BDE90e796845f446`, tab `0x64b6549d64De6B51CC75948932135f9C4203E4AD`, registry `0xc662A004c9AaaE0cb6a0Aaea1f0e70f0201df65D`; 5 `Charged` + 5 `FeePaid` settlements and 4 mined refusals across the two recorded runs (README §1 and §1b) |
 | Live deployment / working demo | **live** | <https://tab402.amerb.com> — dashboard and the 402 merchant API against the funded tab; `Dockerfile` packages the same server |
-| Project documentation | done | `README.md`, `docs/ARCHITECTURE.md`, `docs/AUDIT_REPORT.md`, `docs/COMPETITIVE_REVIEW.md`, `TEST_REPORT.md`, `sdk/README.md` |
+| Project documentation | done | `README.md`, `docs/ARCHITECTURE.md`, `docs/AUDIT_REPORT.md`, `TEST_REPORT.md`, `sdk/README.md` |
 | Video pitch and demo (required field) | **recorded** (3:00, 1080p, captioned, no narration) | <https://tab402.amerb.com/demo.mp4> (also [`docs/tab402-demo.mp4`](tab402-demo.mp4)), script in `docs/DEMO_SCRIPT.md` |
 | No malicious code | n/a | — |
 
@@ -30,7 +30,7 @@ Everything the challenge asks for is in this repository and live on chain 44005.
 > constant-cost revocation cuts off the whole subtree. Every settlement splits 97/3 between the
 > merchant and the tab's facilitator inside the same transaction, and leaves a receipt on chain.
 > The merchant relays so the agent needs no gas. Live on QDay Aevum with a three-line Python SDK,
-> 79 contract tests and 116 off-chain tests.
+> 86 contract tests (six of them invariants over a fuzzed handler) and 122 off-chain tests.
 
 **Tags:** stablecoin payments, AI agents, account abstraction (ERC-1271), ERC-8004, x402-style 402,
 facilitator fee, Solidity, QDay, Aevum, developer SDK
@@ -69,7 +69,7 @@ Every payment and refusal in the video is a real chain-44005 interaction. The sc
 | The fee is real | the tab's `feeBps()` is 300 and the facilitator's balance equals the sum of its `FeePaid` events (`evidence/testnet-run.json → flows.v2.fee`) |
 | The payee gate is real | `GET /api/registry?payee=0x…` returns `registered: true/false`; `evidence/ADVERSARIAL_RUN.md` shows a signed charge to an unregistered address mined with `status 0` |
 | The tab matches this source | `python3 ops/verify_create2.py` → `MATCH` (`evidence/verify-create2.txt`) |
-| The code passes its tests | `make test-all` — 79 contract tests, 88 server tests, 28 SDK tests |
+| The code passes its tests | `make test-all` — 86 contract tests, 94 server tests, 28 SDK tests |
 | The live state | `GET /api/state` — untouched by the dashboard |
 
 ## 4. Contract verification
@@ -101,9 +101,9 @@ forge verify-contract 0x64b6549d64De6B51CC75948932135f9C4203E4AD src/SpendTab.so
 ## 5. Reproduce it yourself
 
 ```bash
-make build test          # 79 contract tests (unit + fuzz)
+make build test          # 83 contract tests (unit, fuzz, invariants)
 make test-fork           # 3 fork tests against live Aevum state
-make test-py             # 88 merchant-server tests + 28 SDK tests, no chain needed
+make test-py             # 94 merchant-server tests + 28 SDK tests, no chain needed
 make demo                # end-to-end run on a local Aevum fork
 make serve               # API + dashboard on http://127.0.0.1:8402
 docker build -t tab402 . && docker run --rm -p 8402:8402 --env-file .env tab402
@@ -129,7 +129,7 @@ ABIs so the server runs without a Foundry build.
 The contracts, merchant server, agent client and dashboard went through a dozen independent
 AI-assisted review rounds plus a mock-judging pass against the ~125 other submissions. Every
 finding was reproduced locally before it was acted on; the fixes are in this build, which is the
-deployment listed above. See `docs/AUDIT_REPORT.md` and `docs/COMPETITIVE_REVIEW.md`.
+deployment listed above. See `docs/AUDIT_REPORT.md`.
 
 ## What the last review round changed
 

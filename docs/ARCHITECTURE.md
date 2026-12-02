@@ -58,6 +58,24 @@ Notes:
 * The agent needs no tQDAY for purchases. It needs a little only if it opens a sub-session, which
   is an administrative transaction it signs itself.
 
+### The same sequence from a browser wallet
+
+The challenge carries the `Charge` type, the domain, the `memo`, the `orderId` and a `deadline`, so a
+page with an injected wallet signs it with `eth_signTypedData_v4` — no keccak in JavaScript, no key
+on the server, no gas for the visitor:
+
+| Step | Call | Who signs |
+|---|---|---|
+| 1 | `POST /demo/session {"address": "0x…"}` — the demo owner opens a 0.30 tUSD8 root session for that wallet (rate limited, refused below the floor kept for the demo buttons) | the demo owner key, on the server |
+| 2 | `GET /api/v1/sentiment` — 402 with `accepts[0].{payTo, amount, orderId, memo, deadline, eip712}` | nobody |
+| 3 | the wallet signs `Charge` from that challenge | the visitor's wallet |
+| 4 | `GET /api/v1/sentiment` with `X-PAYMENT: base64({sessionId, payTo, amount, orderId, deadline, memo, signature})` | the merchant relays it and pays the gas |
+
+Steps 2–4 are exactly what the Python SDK does; only the signer differs, and the server verifies the
+signature against the session key either way. The visitor path is what the top of the live site runs,
+and it is covered by `tests/test_server.py::VisitorSessionTest` plus an end-to-end run against chain
+44005 (a 0.20 settlement, a per-charge refusal at 0.35, a window refusal on the second 0.20).
+
 ## 3. Session state machine
 
 ```

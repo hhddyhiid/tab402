@@ -6,8 +6,8 @@
   <title>Tab402 — Agent Spending Tabs</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23070d13'/%3E%3Crect x='5' y='8' width='22' height='16' rx='4' fill='none' stroke='%2322d3ee' stroke-width='2'/%3E%3Cpath d='M5 14h22' stroke='%2322d3ee' stroke-width='2'/%3E%3Crect x='9' y='18' width='7' height='3' rx='1.5' fill='%2322d3ee'/%3E%3C/svg%3E">
   <meta name="description" content="Tab402 — give an AI agent a budget, not your wallet. Scoped, delegable spending sessions on QDay Aevum.">
-  <link rel="stylesheet" href="/static/style.css?v=2.5">
-  <script defer src="/static/app.js?v=2.5"></script>
+  <link rel="stylesheet" href="/static/style.css?v=2.7">
+  <script defer src="/static/app.js?v=2.7"></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -68,6 +68,40 @@
   </header>
 
   <main id="main-content" class="container">
+<section id="try-section" class="section" aria-labelledby="try-heading">
+      <div class="section-head">
+        <h2 id="try-heading" class="section-title">Try it as the agent <span class="badge badge-ok">your wallet, three clicks</span></h2>
+        <p class="section-lead">The demo owner opens a <strong>0.30 tUSD8</strong> session for the wallet you connect. You then sign one charge with that wallet and the merchant settles it on chain. Your key never leaves your wallet, you need no test tokens and no gas, and the caps you are given are the ones the contract enforces.</p>
+      </div>
+      <div class="panel try-panel">
+        <ol class="try-steps">
+          <li class="try-step">
+            <div class="try-head"><span class="beat-num mono">01</span><strong>Connect the wallet you want to spend from</strong></div>
+            <p class="muted">MetaMask, Rabby or any injected wallet. Signing a charge needs no gas; this page adds chain 44005 to the wallet so the signature is made on the right network.</p>
+            <div class="try-actions">
+              <button id="try-connect" class="btn btn-primary" type="button">Connect wallet</button>
+              <span id="try-account" class="mono muted">not connected</span>
+            </div>
+          </li>
+          <li class="try-step">
+            <div class="try-head"><span class="beat-num mono">02</span><strong>Get a session of your own</strong></div>
+            <p class="muted">One click: the demo owner opens a root session for your address — 0.30 per charge, 0.30 per hour, 0.30 lifetime, two hours, this merchant only. It appears in the on-chain tree below.</p>
+            <div class="try-actions">
+              <button id="try-session" class="btn btn-primary" type="button" disabled>Open my session</button>
+              <span id="try-session-state" class="try-state muted" role="status" aria-live="polite">—</span>
+            </div>
+            <div id="try-session-result" class="try-result" hidden></div>
+          </li>
+          <li class="try-step">
+            <div class="try-head"><span class="beat-num mono">03</span><strong>Spend it — and watch it refuse</strong></div>
+            <p class="muted">Each button asks for the resource, signs the 402 terms with your wallet and sends the charge. Sentiment (0.20) settles. The forecast (0.35) is refused by the <em>per-charge</em> cap, and a second 0.20 purchase is refused by the <em>window</em> budget: that refusal is the product, and it is the contract saying no, not this page.</p>
+            <div id="try-buys" class="try-buys"><p class="muted">Loading the price list…</p></div>
+            <div id="try-buy-result" class="try-result" hidden></div>
+          </li>
+        </ol>
+        <p class="try-foot muted">Nothing here holds your key. The signature is produced by your wallet over the EIP-712 <span class="mono">Charge</span> described in the 402 challenge, the merchant relays it and pays the gas, and the tab pays the merchant 97% with 3% to the facilitator in the same transaction. You can revoke the session yourself whenever you like.</p>
+      </div>
+    </section>
 <section id="owner-console" class="section" aria-labelledby="owner-console-heading">
       <div class="section-head">
         <h2 id="owner-console-heading" class="section-title">Owner console <span class="badge badge-ok">your wallet, your rules</span></h2>
@@ -103,6 +137,32 @@
                 <button id="wallet-inspect-mine" type="button" class="btn btn-secondary">Inspect my tab</button>
               </div>
               <p class="muted wallet-hint">The factory address is deterministic: the tab address exists before the tab does. Creating it is one transaction from your wallet.</p>
+              <div class="owner-form" id="fund-form" hidden>
+                <label for="fund-amount">Fund the tab</label>
+                <div class="owner-form-row">
+                  <input id="fund-amount" type="text" inputmode="decimal" autocomplete="off" value="1.00" aria-describedby="fund-hint">
+                  <button id="wallet-fund" type="button" class="btn btn-primary">Deposit tUSD8</button>
+                </div>
+                <p class="muted" id="fund-hint">Two transactions: approve tUSD8, then deposit. The money stays yours — it is withdrawable until a session spends it.</p>
+              </div>
+              <div class="owner-form" id="session-form" hidden>
+                <label for="session-key">Open a spending session</label>
+                <div class="owner-form-row">
+                  <input id="session-key" type="text" spellcheck="false" autocomplete="off" placeholder="0x… agent key (default: your wallet)">
+                </div>
+                <div class="owner-form-row owner-form-grid">
+                  <label for="session-per-charge">Per charge<input id="session-per-charge" type="text" inputmode="decimal" value="0.10"></label>
+                  <label for="session-window">Per hour<input id="session-window" type="text" inputmode="decimal" value="0.30"></label>
+                  <label for="session-total">Lifetime<input id="session-total" type="text" inputmode="decimal" value="1.00"></label>
+                  <label for="session-days">Days<input id="session-days" type="text" inputmode="decimal" value="7"></label>
+                </div>
+                <div class="owner-form-row">
+                  <label class="check"><input id="session-delegate" type="checkbox" checked> May delegate a smaller sub-session</label>
+                  <label class="check"><input id="session-allowlist" type="checkbox" checked> Only this merchant</label>
+                </div>
+                <button id="wallet-open-session" type="button" class="btn btn-primary">Open session</button>
+                <p class="muted">The contract refuses a policy where per-charge &gt; per-hour &gt; lifetime, and a session can never be broader than the one that delegated it.</p>
+              </div>
             </div>
           </div>
         </div>

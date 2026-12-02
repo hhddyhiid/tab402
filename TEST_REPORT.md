@@ -1,10 +1,12 @@
 # Tab402 test report
 
-Generated 2026-11-29 from `forge test` (solc 0.8.24, `evm_version = shanghai`, optimizer on, via-ir).
+Generated 2026-12-02 from `forge test` (solc 0.8.24, `evm_version = shanghai`, optimizer on, via-ir).
 
-**79 tests passed, 0 failed** — 76 unit, boundary, permission, audit-regression, v2 (fee / registry /
-adapter) and fuzz tests, plus 3 integration tests that fork the live QDay Aevum testnet state (chain
-44005). Off-chain, `tests/test_server.py` adds 88 and `sdk/test_client.py` adds 28, for **195 tests**
+**86 tests passed, 0 failed** — 57 unit, boundary, permission, audit-regression and fuzz tests,
+19 v2 tests (fee / registry / adapter), 6 invariants over a fuzzed handler plus 1 scripted test of that
+handler, plus 3 integration tests that fork the live QDay Aevum testnet state (chain
+44005). Off-chain, `tests/test_server.py` adds 94 and
+`sdk/test_client.py` adds 28, for **208 tests** (86 contract, 122 off-chain)
 in total.
 
 ## Unit, boundary, audit-regression and fuzz suite — `contracts/test/SpendTab.t.sol`
@@ -113,6 +115,27 @@ matches, refusing a rotated wallet, a burned identity, an unmapped address and a
 the adapter working as a tab's registry; and `UNKNOWN` being code 12 rather than colliding with
 `NOT_REGISTERED` (11).
 
+## Invariants — `contracts/test/SpendTabInvariant.t.sol`
+
+A handler is given the contract as its owner and driven by the fuzzer through deposits, withdrawals,
+root sessions, delegated children, charges aimed above the caps, an order replayed, revocations and
+time passing, while keeping its own ledger. Six invariants are checked after every sequence
+(64 runs x 64 calls each, `fail_on_revert = false`):
+
+| invariant | assertion |
+|---|---|
+| `invariant_tokenBalanceMatchesLedger` | `token.balanceOf(tab) == deposited - withdrawn - settledGross` |
+| `invariant_rootSpendEqualsSettledGross` | the sum over root sessions' `totalSpent` equals every settlement |
+| `invariant_capsAndAncestorsHold` | `totalSpent <= totalCap`, `windowSpent <= windowCap`, and every child's `totalSpent <= parent's` |
+| `invariant_revokedTreeCannotSpend` | a session at or below a revoked one keeps the `totalSpent` it had when the tree was cut |
+| `invariant_everyOrderSettlesAtMostOnce` | no order id settled twice |
+| `invariant_feeSplitAddsUp` | facilitator balance == fees charged; payees hold gross - fees |
+
+`testHandlerSettlesDelegatesAndFreezes` proves the same handler reaches real settlements (a root
+charge, a child charge that debits its parent, a window refusal, a revoke that cuts the tree), so the
+invariants are not passing on a no-op. Mutating `_applyPolicy` to skip ancestors makes two invariants
+and that test fail.
+
 ## Integration suite against live Aevum state — `contracts/test/fork/AevumFork.t.sol`
 
 | test | result | gas |
@@ -161,7 +184,7 @@ Neither needs a chain or a network beyond localhost.
 | `sdk/test_client.py` | 28 | the client signs exactly what the merchant verifies (tab, chain, payee, amount, order id, memo); a missing tab, a foreign tab, another chain, a past or far-future deadline and a price over the local ceiling are refused before signing; `discover_session` picks the newest **live** session and refuses a dead one; header lookup is case-insensitive; `quote()` reports the split; a lost response hands back the order id and URL, a settled charge whose data never arrived is an `IncompleteDelivery` rather than a purchase, and `recover()` finishes it |
 
 ```bash
-python3 tests/test_server.py     # 88 passed
+python3 tests/test_server.py     # 94 passed
 python3 sdk/test_client.py       # 28 passed
 ```
 

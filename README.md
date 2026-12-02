@@ -166,6 +166,36 @@ $ curl -s 'https://tab402.amerb.com/api/tab?address=0x64b6549d64De6B51CC75948932
 Concurrent viewers share one chain read (single-flight, 20 s reuse, stale-but-servable for 5 min), so
 inspecting a tab does not fan out into one RPC burst per visitor.
 
+### Try it as the agent (a session for your own wallet, signed in your own wallet)
+
+The first thing on the page is a three-step tour that needs no test tokens, no gas and no key of
+ours. It is the whole product in one screen:
+
+1. **Connect a wallet.** Any injected EIP-1193 wallet; the page adds chain 44005 so the signature is
+   made on the right network.
+2. **Get a session of your own.** `POST /demo/session {"address": "0x…"}` has the demo owner open a
+   root session **for that wallet**: 0.30 tUSD8 per charge, 0.30 per hour, 0.30 lifetime, two hours,
+   this merchant only (`openSession` on chain, rate limited per visitor, refused below the floor kept
+   for the demo buttons). The session appears in the tree below, read from the contract.
+3. **Spend it, and watch it refuse.** Each resource button asks for the resource, receives the 402
+   challenge, and signs the EIP-712 `Charge` **in your wallet** (`eth_signTypedData_v4`); the merchant
+   relays it and pays the gas. Sentiment (0.20) settles. The forecast (0.35) is refused by the
+   per-charge cap, and a second 0.20 is refused by the window budget — in the contract's own words.
+
+The challenge therefore carries everything a wallet needs, so a browser needs no hashing library of
+its own:
+
+```json
+{ "accepts": [{ "payTo": "0x9fc0…7720", "maxAmountRequired": "200000", "orderId": "0x…",
+                "memo": "0x…", "deadline": 1790000000,
+                "eip712": { "domain": {"name":"Tab402 SpendTab","version":"1","chainId":44005,
+                                       "verifyingContract":"0x64b6…E4AD"},
+                            "types": {"Charge": [ … six fields … ]}, "primaryType": "Charge" } }] }
+```
+
+The same payload works from Python (`sdk/`) and from a wallet; both are verified against the session
+key by `Account.recover_message` and then by `SignatureChecker` on chain.
+
 ### Verify it without trusting the merchant
 
 <https://tab402.amerb.com/api/verify?tx=0x9177>/… — paste any hash from this README, the video or the
@@ -366,7 +396,7 @@ Prerequisites: [Foundry](https://book.getfoundry.sh) and Python 3.10+ with
 make build test demo testnet serve
 
 # without make
-cd contracts && forge build && forge test          # compile + 79 tests
+cd contracts && forge build && forge test          # compile + 86 tests
 python3 ops/demo.py                                # end-to-end run on a local Aevum fork
 python3 ops/testnet_run.py --fresh                 # deploy the v2 stack to Aevum testnet and run the flow
 python3 ops/adversarial_run.py                     # rogue keys, refused on chain (see §1b)
@@ -433,7 +463,8 @@ Two operational notes from running it:
 | `AGENT_A_KEY` / `AGENT_A_SESSION` | server, agent | agent A's session key and session id |
 | `AGENT_B_KEY` / `AGENT_B_SESSION` | server, agent | agent B's (delegated) session key and id |
 | `DEMO_MODE`, `DEMO_ADMIN_TOKEN` | server | dashboard buy/revoke/withdraw, and the token a public host requires |
-| `OWNER_KEY` | server (optional) | only for the demo revoke / withdraw buttons; never needed for payments |
+| `OWNER_KEY` | server (optional) | only for the demo revoke / withdraw buttons and the visitor session (`POST /demo/session`); never needed for payments |
+| `DEMO_SESSION_MAX`, `DEMO_SESSION_CAP`, `DEMO_SESSION_FLOOR` | server (optional) | visitor sessions per IP per hour (3), tUSD8 per visitor session (0.30) and the balance below which the demo stops handing them out (0.60) |
 | `HOST`, `PORT`, `NETWORK_NAME` | server | bind address, port, label shown in the dashboard |
 
 The fee rate and the registry are **not** environment variables: they are read from the tab
@@ -461,11 +492,16 @@ is the captured `forge test` output the test report is generated from (79 passed
 ## 6. Tests
 
 ```
-76 tests passed (unit, boundary, permission, failure-rollback, audit regressions, fuzz with 256 runs each)
+57 tests passed (unit, boundary, permission, failure-rollback, audit regressions, fuzz with 256 runs each)
+19 tests passed (the v2 surface: fee split, receipts, previewCharge, registry gate, ERC-8004 adapter)
+ 6 invariants passed over a fuzzed handler (64 runs x 64 calls each: ledger, caps, ancestors, revocation, replay, fee split)
+ 1 scripted test proving that handler settles, delegates and freezes for real
  3 tests passed (fork of live Aevum: real tUSD8, real EntryPoint, real chain id)
-88 tests passed (merchant server: quote binding, replay + re-download proof, lost-response recovery, restart durability, settlement-before-delivery, store write failures, pending-tx revert release, ERC-1271, HTTP, verifier, fee pairing, receipt/payee/amount checks on a rebuilt body, HEAD probes, the read-only tab inspector and its single-flight cache)
+94 tests passed (merchant server: quote binding, replay + re-download proof, lost-response recovery, restart durability, settlement-before-delivery, store write failures, pending-tx revert release, ERC-1271, HTTP, verifier, fee pairing, receipt/payee/amount checks on a rebuilt body, HEAD probes, the read-only tab inspector and its single-flight cache, the visitor session endpoint and the browser-signable challenge)
 28 tests passed (Python SDK: strict terms, live-session discovery, preflight, quote split, SettlementUnknown and DeliveryIncomplete carrying a recoverable order)
 ```
+
+**86 contract + 122 off-chain = 208 tests.**
 
 `tests/test_server.py` and `sdk/test_client.py` need no chain and no network beyond localhost:
 
@@ -487,17 +523,37 @@ reverts, adapter plugged into a live tab). `contracts/test/fork/AevumFork.t.sol`
 contracts work against the **real tUSD8** on Aevum state, including the merchant-relayed gasless
 path. See [`TEST_REPORT.md`](TEST_REPORT.md).
 
+### The invariants (not example tests: a fuzzed handler against the whole state machine)
+
+`contracts/test/SpendTabInvariant.t.sol` drives the contract through random, bounded sequences of
+the operations a deployment really sees — deposits, withdrawals, root sessions, delegated children,
+charges aimed above the caps, an order replayed, revocations, and time moving — and keeps its own
+ledger beside the chain's. Six invariants are then checked after every run:
+
+| Invariant | What it rules out |
+|---|---|
+| `invariant_tokenBalanceMatchesLedger` | money appearing or vanishing: the tab's balance equals deposits − withdrawals − settlements, nothing else |
+| `invariant_rootSpendEqualsSettledGross` | double counting: summing root sessions equals summing every settlement, at any depth |
+| `invariant_capsAndAncestorsHold` | a session above its per-window or lifetime cap, or a child that outspent the key that delegated to it |
+| `invariant_revokedTreeCannotSpend` | a session at or below a revoked one spending another wei |
+| `invariant_everyOrderSettlesAtMostOnce` | a signature used twice |
+| `invariant_feeSplitAddsUp` | the facilitator holding anything but the fees charged, or payees holding anything but gross − fees |
+
+They bite: mutating `_applyPolicy` so a child's spend is not debited to its ancestors makes
+`invariant_capsAndAncestorsHold` and `invariant_rootSpendEqualsSettledGross` fail (and the scripted
+test with them), so the suite is not passing vacuously. `make test` runs them in about 3 seconds.
+
 ## 7. How it maps to the judging criteria
 
 | Criterion | Where it shows |
 |---|---|
-| 1. UX and presentation | dashboard with budget bars and plain-language refusals; a receipt that states gross, fee and merchant net; a payee-registry lookup a visitor can run; the agent log shows every step of a payment |
+| 1. UX and presentation | a three-step "try it as the agent" tour that gives the visitor's own wallet a real session and watches the contract refuse an overspend; a dashboard with budget bars and plain-language refusals; a receipt that states gross, fee and merchant net; a payee-registry lookup a visitor can run; the agent log shows every step of a payment |
 | 2. Demo and verifiable on-chain activity | 5 settled charges (1.25 tUSD8 gross, 0.0375 fee) plus deployment, revoke and withdraw in the main run; 4 **mined refusals** in the adversarial run; every hash links to the explorer; `/api/verify` re-reads the receipt, the `Charged` and the `FeePaid` events (paired per charge) from chain |
-| 3. Documentation | this README, `docs/ARCHITECTURE.md` (sequence + state machine + failure table), `docs/AUDIT_REPORT.md`, `docs/COMPETITIVE_REVIEW.md`, `docs/DEMO_SCRIPT.md`, `docs/SUBMISSION.md`, the env-var table in §5 and `ops/verify_create2.py` (source ↔ deployment check) |
+| 3. Documentation | this README, `docs/ARCHITECTURE.md` (sequence + state machine + failure table), `docs/AUDIT_REPORT.md`, `docs/DEMO_SCRIPT.md`, `docs/SUBMISSION.md`, the env-var table in §5 and `ops/verify_create2.py` (source ↔ deployment check) |
 | 4. Innovation | spending *mandates* with hierarchical delegation (agent sub-contracts part of its budget), an identity-verified payee set, and a facilitator fee split inside the settlement — not a plain checkout template |
-| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, ERC-1271, an ERC-8004 identity adapter, on-chain receipts, merchant relayer so the agent needs no gas, 79 contract tests plus 116 off-chain tests (195 in total) |
+| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, ERC-1271, an ERC-8004 identity adapter, on-chain receipts, merchant relayer so the agent needs no gas, 86 contract tests (six of them invariants over a fuzzed handler) plus 122 off-chain tests (208 in total) |
 | 6. Real-world utility | metered API billing for agents: the buyer is a program, the seller is an API, the risk is a leaked key. The 97/3 split is **live**, not a slide: the collector holds exactly the fees of the recorded run, so the operator's revenue is on chain and auditable. A three-line Python **buyer** SDK lets any agent pay; a merchant-side SDK that turns an endpoint into a paid one is roadmap item 4 (§9) |
-| 7. Safety and controls | caps, expiry, allowlist, payee identity registry, instant revocation, least privilege, audit events + on-chain receipts, no lock-up, documented limits |
+| 7. Safety and controls | caps, expiry, allowlist, payee identity registry, instant revocation, least privilege, audit events + on-chain receipts, no lock-up, documented limits; the invariants above assert them over random sequences instead of a few examples; the site never holds a visitor's key |
 
 ## 8. Economics: who pays whom
 
