@@ -165,7 +165,7 @@ Kept for honesty; none of these changed code.
 
 | Check | Result |
 |---|---|
-| `forge test` (unit, boundary, permission, fuzz, v2 fee/registry/adapter, live fork) | **79 passed, 0 failed** (`TEST_REPORT.md`, `evidence/forge-test.log`) |
+| `forge test` (unit, boundary, permission, fuzz, v2 fee/registry/adapter, live fork) | **86 passed, 0 failed** (`TEST_REPORT.md`; `evidence/forge-test.log` is the 29 Nov capture, when the suite was 79) |
 | Off-chain suites (`tests/test_server.py`, `sdk/test_client.py`) | **88 + 28 passed, 0 failed**, no chain and no network beyond localhost |
 | Local fork demo (`ops/demo.py`) | 22 steps, **0 unexpected**: 5 settlements, per-charge refusal, idempotent replay, forged-replay refusal, window refusal, revocation, withdrawal |
 | Adversarial run (`ops/adversarial_run.py`) | 15 steps, **4 mined refusals**: `PerChargeCapExceeded(7, 250000, 100000)`, `PayeeNotAllowed(6, 0x…bEEf)`, `PayeeNotRegistered(0x…dEaD)`, `SessionInactive(6)` after the parent was revoked (`evidence/ADVERSARIAL_RUN.md`) |

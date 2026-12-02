@@ -931,6 +931,7 @@ def refresh_state_async() -> None:
             with CHAIN._snapshot_lock:
                 CHAIN._snapshot = snap
                 CHAIN._snapshot_at = time.time()
+            _save_state_cache(snap)  # a restart must serve this one, not the boot-time copy
         except Exception:
             pass
         finally:
@@ -2457,7 +2458,7 @@ class Handler(BaseHTTPRequestHandler):
             3600,                      # epochLength: one hour
             int(time.time()) + 7200,   # expiresAt: two hours
             False,                     # allowDelegate
-            tab402.Web3.keccak(text="visitor session"),
+            b"visitor session".ljust(32, b"\x00"),  # ASCII label: keccak() output is not readable text
         )
         try:
             fn = CHAIN.tab.functions.openSession(key, 0, policy, [MERCHANT_ADDRESS])

@@ -1048,8 +1048,10 @@
       refreshState();
       return;
     }
-    const reason = (body && body.error) || (data && (data.error || data.detail)) || "";
-    const detail = (body && body.detail) || (data && data.detail) || "";
+    // The challenge above is a normal 402 ("payment required"): the refusal that matters is the
+    // one the *paid* request came back with, so it is read first and never masked by the challenge.
+    const reason = (data && (data.error || data.reason || data.detail)) || (paid.error || "") || (body && body.error) || "";
+    const detail = (data && data.detail) || (body && body.detail) || "";
     say("Refused: " + (reason || "the charge did not settle") + (detail ? " — " + detail : "") + ". Nothing left your tab; the cap that refused it is shown in the tree.", "bad");
     refreshState();
   }
@@ -1138,7 +1140,7 @@
     if (sc.evidence) {
       const ev = sc.evidence;
       card.append(el("p", { className: "lab-evidence" },
-        el("span", { className: "lab-evidence-label", text: "Same answer, mined: " }),
+        el("span", { className: "lab-evidence-label", text: "The same refusal, mined on chain (a different charge, same outcome): " }),
         el("span", { text: ev.of + " — " }),
         el("span", { className: "mono", text: ev.error }),
         document.createTextNode(" "),

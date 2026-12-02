@@ -126,10 +126,10 @@ ABIs so the server runs without a Foundry build.
 
 ## Review
 
-The contracts, merchant server, agent client and dashboard went through a dozen independent
-AI-assisted review rounds plus a mock-judging pass against the ~125 other submissions. Every
-finding was reproduced locally before it was acted on; the fixes are in this build, which is the
-deployment listed above. See `docs/AUDIT_REPORT.md`.
+The contracts, merchant server, agent client and dashboard went through nine independent review
+passes — separate models reading the code, the tests and the live deployment — and a blind comparison
+against every other submission in the field. Every finding was reproduced locally before it was acted
+on; the fixes are in this build, which is the deployment listed above. See `docs/AUDIT_REPORT.md`.
 
 ## What the last review round changed
 

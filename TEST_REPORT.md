@@ -1,6 +1,7 @@
 # Tab402 test report
 
-Generated 2026-12-02 from `forge test` (solc 0.8.24, `evm_version = shanghai`, optimizer on, via-ir);
+Generated 2026-12-02 from `forge test` (the committed `evidence/forge-test.log` is the 29 Nov
+capture, when the suite was 79 tests; the tables below are the current 86) (solc 0.8.24, `evm_version = shanghai`, optimizer on, via-ir);
 the off-chain suites re-run the same day after the "ask the contract" lab was added.
 
 **86 tests passed, 0 failed** — 57 unit, boundary, permission, audit-regression and fuzz tests,

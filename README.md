@@ -145,8 +145,9 @@ contract without a wallet, a session key or any gas: **<https://tab402.amerb.com
 `GET /api/lab` picks the scenarios the tab's *real* session tree can support right now, then asks
 `previewCharge()` about each — a free `eth_call` that runs the same checks, in the same order, as a
 real `charge` — and returns the refusal code and **the session in the chain that refuses it**. Under
-each answer it shows a mined transaction where the same answer actually happened, so the refusal is
-something a judge can verify twice over:
+each answer it shows a mined transaction where the same *kind* of refusal actually happened (a
+different charge, same outcome), so a refusal a reader cannot trigger here is still one they can
+verify:
 
 | asked | the contract answers |
 |---|---|
@@ -531,7 +532,8 @@ receipts table with the per-charge split.
 `make testnet` writes `evidence/testnet-run.json` and `evidence/ONCHAIN_RUN.md`;
 `ops/adversarial_run.py` writes `evidence/adversarial-run.json` and `evidence/ADVERSARIAL_RUN.md`;
 `ops/capture_ui.py` refreshes the screenshots in `evidence/`. [`evidence/forge-test.log`](evidence/forge-test.log)
-is the captured `forge test` output the test report is generated from (79 passed, 0 failed).
+is the captured `forge test` output behind the report (the 29 Nov capture shows the 79 tests the
+suite had then; the current suite is 86).
 
 ## 6. Tests
 
@@ -651,11 +653,11 @@ docs/               architecture, audit report, competitive review, demo script,
 
 ## 11. What changed on 2 Dec 2026
 
-1. **The lab ("ask the contract").** A blind review round scored the project 14th of 25 strong
-   builds and named the same three gaps three times: no tx hash in the build description, no browser
-   owner UI, and no evidence for "two siblings jointly exhaust the parent". The first two were fixed
-   on 30 Nov; this round fixes the third *and* the deeper problem behind all three — a judge had to
-   trust the page. `GET /api/lab` now asks the live contract `previewCharge()` about five scenarios
+1. **The lab ("ask the contract").** The recurring criticism of the first two builds was that a
+   judge had to take the page's word for what the contract does: the description had no hashes, the
+   owner UI was a script, and "two siblings exhaust the parent" was only a test name. This round
+   fixes the third and, more to the point, the problem behind all three — a reader had to trust the
+   page. `GET /api/lab` now asks the live contract `previewCharge()` about five scenarios
    picked from the tab's real session tree, names the session in the chain that refuses, and pairs
    each answer with a mined transaction. It needs no wallet, no test tokens and no gas.
 2. **A restart no longer looks broken.** The whole-page snapshot is persisted to the state directory

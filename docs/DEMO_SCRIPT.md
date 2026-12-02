@@ -76,7 +76,7 @@ list (agent A's own address works as the example).
 > an ERC-8004 identity registry (`ownerOf` + `getAgentWallet`) without changing the tab."
 
 **1:57 — close (15 s).** The SDK card.
-> "Three lines in Python and any agent can pay for an API call. 78 contract tests, 56 off-chain
+> "Three lines in Python and any agent can pay for an API call. 86 contract tests, 133 off-chain
 > tests, five `Charged` and five `FeePaid` settlements plus four mined refusals on chain 44005."
 
 ## Backup evidence if the live dashboard misbehaves
@@ -86,7 +86,7 @@ list (agent A's own address works as the example).
 3. `evidence/ui-dashboard.png`, `evidence/ui-payment-flow.png` — the live deployment, captured by
    `ops/capture_ui.py`.
 4. `python3 ops/demo.py` — the whole flow on a local Aevum fork in under a minute, no faucet.
-5. `cd contracts && forge test` — 78 tests, three of them forking live Aevum state.
+5. `cd contracts && forge test` — 86 tests, three of them forking live Aevum state.
 
 ## Questions to have answers for
 
