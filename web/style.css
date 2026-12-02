@@ -371,6 +371,8 @@ code { font-family: var(--mono); font-size: 0.875em; color: #dbeafe; }
 }
 
 /* --- the policy lab: ask the contract without a wallet -------------------- */
+#lab-section .section-head { display: block; }
+#lab-section .section-head .section-title { margin-bottom: 2px; }
 .lab-panel { display: flex; flex-direction: column; gap: 14px; }
 .lab-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 0.82rem; }
 .lab-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; }
