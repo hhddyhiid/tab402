@@ -752,8 +752,10 @@ class Chain:
         self.lock = threading.Lock()
         self._receipts: list[dict] = []
         self._receipts_at = 0.0
+        self._receipt_cursor: int | None = None  # the last block the event scan reached
         self._fees: list[dict] = []
         self._fees_at = 0.0
+        self._fee_cursor: int | None = None
         self._receipts_lock = threading.Lock()
         self._snapshot: dict | None = None
         self._snapshot_at = 0.0
@@ -804,42 +806,68 @@ class Chain:
     def balance(self) -> int:
         return int(self.tab.functions.balance().call())
 
+    def _page_logs(self, read, start: int, end: int) -> list[dict]:
+        """Read a log over a block range the RPC will accept, window by window.
+
+        QDay's RPC refuses a `getLogs` range wider than 1,000 blocks. Asking for the whole history
+        at once therefore fails, and then costs ~600 sequential calls to page through - which is
+        what used to make the site slow for every visitor whenever a cache entry expired.
+        """
+        out: list[dict] = []
+        cursor = max(0, start)
+        while cursor <= end:
+            stop = min(cursor + 900, end)
+            try:
+                out.extend(read(from_block=cursor, to_block=stop))
+            except Exception:
+                pass  # a window the RPC refused must not drop the windows before it
+            cursor = stop + 1
+        return out
+
     def receipts(self, ttl: float = 5.0) -> list[dict]:
-        """Cached charge log. `/api/state` is polled every few seconds by every viewer, so the
-        RPC must not be scanned once per poll."""
+        """Cached charge log, scanned forward instead of from the deploy block every time.
+
+        `/api/state` is polled every few seconds by every viewer, so a full re-scan per poll (600
+        RPC calls) is not an option: the cursor below keeps the rows already found and reads only
+        the blocks mined since.
+        """
         now = time.time()
         with self._receipts_lock:
             if self._receipts_at and now - self._receipts_at < ttl:
                 return self._receipts
-        rows = self._scan_receipts()
+            rows = list(self._receipts)
+            cursor = self._receipt_cursor
+        latest = int(self.w3.eth.block_number)
+        if cursor is None:
+            start = DEPLOY_BLOCK if DEPLOY_BLOCK > 0 else max(0, latest - 20_000)
+            rows = self._page_logs(lambda **kw: tab402.charged_events(self.tab, **kw), start, latest)
+        elif latest > cursor:
+            rows += self._page_logs(lambda **kw: tab402.charged_events(self.tab, **kw), cursor + 1, latest)
         with self._receipts_lock:
             self._receipts = rows
             self._receipts_at = now
+            self._receipt_cursor = latest
         return rows
 
     def fees(self, ttl: float = 5.0) -> list[dict]:
-        """Cached FeePaid log: what the tab earned, charge by charge."""
+        """Cached FeePaid log, scanned forward like `receipts()`."""
         now = time.time()
         with self._receipts_lock:
             if self._fees_at and now - self._fees_at < ttl:
                 return self._fees
-        from_block = DEPLOY_BLOCK if DEPLOY_BLOCK > 0 else max(0, self.w3.eth.block_number - 20_000)
-        rows: list[dict] = []
-        try:
-            rows = tab402.fee_paid_logs(self.tab, from_block=from_block)
-        except Exception:
-            latest = self.w3.eth.block_number
-            start = max(0, from_block)
-            while start <= latest:
-                end = min(start + 900, latest)
-                try:
-                    rows.extend(tab402.fee_paid_logs(self.tab, from_block=start, to_block=end))
-                except Exception:
-                    pass
-                start = end + 1
+            rows = list(self._fees)
+            cursor = self._fee_cursor
+        latest = int(self.w3.eth.block_number)
+        read = lambda **kw: tab402.fee_paid_logs(self.tab, **kw)  # noqa: E731
+        if cursor is None:
+            start = DEPLOY_BLOCK if DEPLOY_BLOCK > 0 else max(0, latest - 20_000)
+            rows = self._page_logs(read, start, latest)
+        elif latest > cursor:
+            rows += self._page_logs(read, cursor + 1, latest)
         with self._receipts_lock:
             self._fees = rows
             self._fees_at = now
+            self._fee_cursor = latest
         return rows
 
     def fee_view(self) -> dict:
@@ -881,24 +909,6 @@ class Chain:
             except Exception as exc:
                 out["error"] = _short(exc)
         return out
-
-    def _scan_receipts(self) -> list[dict]:
-        from_block = DEPLOY_BLOCK if DEPLOY_BLOCK > 0 else max(0, self.w3.eth.block_number - 20_000)
-        try:
-            return tab402.charged_events(self.tab, from_block=from_block)
-        except Exception:  # some public RPCs cap the block range; page forward from the deploy block
-            latest = self.w3.eth.block_number
-            out: list[dict] = []
-            start = max(0, from_block)
-            while start <= latest:
-                end = min(start + 900, latest)
-                try:
-                    out.extend(tab402.charged_events(self.tab, from_block=start, to_block=end))
-                except Exception:
-                    pass  # a window the RPC refused must not drop the windows before it
-                start = end + 1
-            return out
-
 
 CHAIN: Chain | None = None
 
