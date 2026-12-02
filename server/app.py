@@ -991,11 +991,18 @@ def state() -> dict:
         if age >= 12.0:
             refresh_state_async()  # serve what we have and rebuild behind the request
         return cached
-    snap = _build_state()
-    with CHAIN._snapshot_lock:
-        CHAIN._snapshot = snap
-        CHAIN._snapshot_at = time.time()
-    _save_state_cache(snap)
+    # A cold cache: exactly one build runs, and every request that arrives meanwhile waits for it
+    # instead of starting a second scan of the same logs.
+    with _STATE_BUILD_LOCK:
+        with CHAIN._snapshot_lock:
+            cached = CHAIN._snapshot
+        if cached is not None:
+            return cached
+        snap = _build_state()
+        with CHAIN._snapshot_lock:
+            CHAIN._snapshot = snap
+            CHAIN._snapshot_at = time.time()
+        _save_state_cache(snap)
     return snap
 
 
@@ -1420,6 +1427,7 @@ LAB_EVIDENCE = {
          "of": "an agent tries to pay an address the payee registry does not know"},
 }
 LAB_SNAP_TTL = 120.0
+_STATE_BUILD_LOCK = threading.Lock()
 _LAB_LOCK = threading.Lock()
 _LAB: dict = {"at": 0.0, "payload": None}
 _LAB_SNAP: dict = {"at": 0.0, "snap": None}
