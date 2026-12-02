@@ -97,3 +97,20 @@ python3 -m pytest sdk/test_client.py -q        # or: python3 sdk/test_client.py
 
 The suite runs a fake merchant over real HTTP and verifies the client's signature the same way the
 merchant does, with no chain and no network beyond localhost.
+
+
+## The CLI
+
+Same client, one command per action, no script needed:
+
+```bash
+python3 sdk/tab402_cli.py lab                      # ask the live contract what it would refuse
+python3 sdk/tab402_cli.py state                    # balances, fee split, sessions, receipts
+python3 sdk/tab402_cli.py tree --tab 0x64b6…E4AD  # the delegation tree
+python3 sdk/tab402_cli.py preview --session 11 --amount 0.3
+python3 sdk/tab402_cli.py pay --key $SESSION_KEY --tab $TAB --resource /api/v1/sentiment
+```
+
+Read-only commands need no key and no gas. Note for script authors: the deployment sits behind
+Cloudflare, which refuses the stock `Python-urllib/3.x` user agent (error 1010) - send a real client
+name, as the SDK and the CLI do.

@@ -429,6 +429,26 @@ python3 ops/verify_create2.py                      # deployed tab == this source
 env $(grep -v '^#' .env.testnet | xargs) python3 server/app.py   # API + dashboard on :8402
 ```
 
+### One command (the CLI)
+
+`sdk/tab402_cli.py` wraps the same reads and payments for a terminal, which is how a judge or a
+developer usually pokes at a deployment first:
+
+```bash
+python3 sdk/tab402_cli.py lab                      # what the live contract would accept or refuse
+python3 sdk/tab402_cli.py state                    # balances, fee, every session, receipts
+python3 sdk/tab402_cli.py tree --tab 0x64b6…E4AD  # the delegation tree, parents above children
+python3 sdk/tab402_cli.py preview --session 11 --amount 0.3
+python3 sdk/tab402_cli.py verify --tx 0x2648…473f  # re-read one payment from its receipt
+```
+
+`pay` and `recover` take a session key and do the same signed flow as the SDK:
+
+```bash
+python3 sdk/tab402_cli.py pay --key 0x… --tab 0x… --session 11 --resource /api/v1/sentiment
+python3 sdk/tab402_cli.py recover --key 0x… --tab 0x… --session 11 --resource … --order 0x…
+```
+
 ### Python SDK
 
 Any agent framework that already talks to an EVM chain can pay a Tab402 resource in three lines:
@@ -618,6 +638,7 @@ contracts/          Foundry project: SpendTab.sol, SpendTabFactory.sol, PayeeReg
 server/             merchant API: 402 challenges, verification, settlement, dashboard API
 agent/              agent client: reads the challenge, guards locally, signs, pays
 sdk/                Python SDK: Tab402Client(private_key, tab, session_id).fetch(url)
+                    and tab402_cli.py, the same actions from a terminal
 web/                dashboard (no build step)
 ops/                demo.py (local fork run), testnet_run.py (live run), adversarial_run.py
                     (rogue keys refused on chain), top_up.py (rotate sessions), verify_create2.py,
