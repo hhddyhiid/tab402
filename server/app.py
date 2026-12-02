@@ -1646,7 +1646,20 @@ def _lab_snapshot(force: bool = False) -> dict:
     with _LAB_LOCK:
         snap = _LAB_SNAP["snap"]
         age = now - float(_LAB_SNAP["at"]) if _LAB_SNAP["at"] else 1e9
-    if snap is not None and age < LAB_SNAP_TTL and not force:
+    if snap is not None and not force:
+        if age < LAB_SNAP_TTL:
+            return snap
+        # stale: answer with the previous reading and rebuild behind the request, so a visitor
+        # never waits for the tree (the rows are the expensive part)
+        if _LAB_BUILD.acquire(blocking=False):
+            def work() -> None:
+                try:
+                    _read_lab_snapshot()
+                except Exception:
+                    pass
+                finally:
+                    _LAB_BUILD.release()
+            threading.Thread(target=work, daemon=True).start()
         return snap
     if not _LAB_BUILD.acquire(blocking=False):
         # another request (or the startup warm) is reading the tree: wait for its answer instead
@@ -1701,8 +1714,9 @@ def lab_payload(force: bool = False) -> dict:
             return _LAB["payload"]
     snap = _lab_snapshot()
     by_id = {int(s.get("id") or 0): s for s in snap.get("sessions") or [] if isinstance(s, dict)}
-    out = []
-    for sc in lab_plan(snap):
+    plan = lab_plan(snap)
+
+    def ask(sc: dict) -> dict:
         row = dict(sc)
         own_evidence = row.pop("evidence", None)
         try:
@@ -1732,7 +1746,16 @@ def lab_payload(force: bool = False) -> dict:
             and int(own_evidence.get("amount", -1)) == int(sc["amount"]))
         row["evidence"] = ({**ev, "exact": exact,
                             "explorer": tab402.explorer_tx(ev["tx"])} if ev else None)
-        out.append(row)
+        return row
+
+    # the verdicts are independent reads: asking them one after another cost ~1.5 s
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=len(plan) or 1) as pool:
+            out = list(pool.map(ask, plan))
+    except Exception:
+        out = [ask(sc) for sc in plan]
     payload = {
         "network": NETWORK,
         "chainId": CHAIN.w3.eth.chain_id,
