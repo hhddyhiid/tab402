@@ -130,7 +130,7 @@ def main() -> int:
              "enforces the caps; the money never leaves the tab until the charge passes.",
         extra="",
         row="<div><b>1</b> spending tab&nbsp; </div><div><b>N</b> delegated sub-agents&nbsp; </div>"
-            "<div>one <b>revoke</b> switch</div>",
+            "<div>one <b>revoke</b> switch</div><div>no wallet to check it</div>",
     ))
     close_card = work / "card-close.html"
     close_card.write_text(CARD.format(
@@ -145,7 +145,7 @@ def main() -> int:
             "body  = client.fetch(<span class=s>\"https://tab402.amerb.com/api/v1/market-signal\"</span>)</pre>"
         ),
         row="<div>live split: <b>97%</b> merchant · <b>3%</b> facilitator</div>"
-            "<div>github.com/hhddyhiid/tab402</div><div>78 contract · 56 off-chain tests</div>",
+            "<div>github.com/hhddyhiid/tab402</div><div>86 contract · 133 off-chain tests</div>",
     ))
 
     with sync_playwright() as p:
@@ -194,85 +194,38 @@ def main() -> int:
 
         # 0:00 — title
         page.goto(title_card.as_uri(), wait_until="load")
-        page.wait_for_timeout(9000)
+        page.wait_for_timeout(6500)
 
-        # 0:07 — the dashboard, live
+        # 0:07 — the lab: the contract answers, with no wallet
         goto_dash()
         page.evaluate("window.scrollTo({top:0})")
-        cap("Live on QDay Aevum testnet · chain 44005 · every number below is read from the chain", 7.0)
+        cap("No wallet, no test tokens and no gas: this page asks the live contract itself.", 6.0)
+        scroll("#lab-section")
+        page.wait_for_selector(".lab-card", timeout=60000)
+        page.wait_for_timeout(1200)
+        cap("Five questions go to previewCharge() — the same checks, in the same order, as a real charge.", 8.0)
+        cap("A sub-agent asks for one base unit past its cap: refused, and the contract names the session that refuses.", 7.5)
+        cap("A sub-agent whose parent was revoked: refused by the ancestor — its own permit is still live.", 8.5)
+        cap("Each answer carries a mined transaction in which that same refusal actually happened.", 6.0)
 
-        # 0:13 — the delegation tree
+        # 0:44 — the delegation tree, read from chain
         scroll("#sessions-heading")
-        cap(f"Session {sid_a} is agent A's root budget: a per-charge cap, an hourly window and a lifetime limit.", 8.0)
-        cap(f"Session {sid_b} is a narrower budget agent A delegated to agent B — a lower per-charge cap, same merchant only.", 8.0)
-        cap("A child can never outspend its parent: settlement walks the whole chain and debits every level.", 8.0)
+        cap("The same tree, read from chain: agent A's budget, and the narrower one agent A delegated to agent B.", 8.0)
+        cap("A child can never outspend its parent: settlement walks the chain and debits every level.", 6.5)
 
-        # 0:33 — agent B pays
+        # 1:00 — one real payment, no wallet for the agent
         scroll("#api-heading")
-        cap("Agent B buys the sentiment call for 0.20 tUSD8. No wallet, no gas, no approval.", 3.0)
+        cap("Now agent B buys a 0.20 call. No wallet, no gas, no approval.", 3.0)
         page.locator(".resource-card").nth(1).locator('button[data-agent="b"]').click()
         scroll("#stepper-heading")
-        cap("402 challenge → policy check → EIP-712 signature → the merchant relays settlement → receipt.", 4.5)
+        cap("402 challenge → policy check → EIP-712 signature → the merchant relays settlement → receipt.", 4.0)
         page.wait_for_selector("#stepper-receipt:not([hidden])", timeout=120_000)
         page.wait_for_timeout(1200)
-        cap("Settled on chain: the receipt shows the tx, the gross charge, the 3% fee and what the merchant netted.", 8.5)
+        cap("Settled on chain: the tx, the gross charge, the 3% fee, and what the merchant actually netted.", 8.0)
 
-        # both bars must *show* the change before we claim it
-        try:
-            page.wait_for_function(
-                "() => { const b = document.querySelectorAll('.session-card .budget-nums');"
-                " return b.length >= 2; }", timeout=5000)
-        except Exception:
-            pass
-        page.wait_for_timeout(4000)  # the poll refreshes the bars right after the receipt
-        scroll("#sessions-heading")
-        cap("Both bars moved: agent B spent its own budget, and agent A's window was debited too.", 8.0)
-
-        # 1:02 — a refusal by policy
-        scroll("#api-heading")
-        cap("Now agent B ignores its limits and tries a 0.35 call against a 0.20 per-charge cap.", 3.0)
-        page.locator(".resource-card").nth(2).locator('button[data-agent="b"]').click()
-        scroll("#stepper-heading")
-        cap("Refused, with the session named — and the same refusal mined on chain is a status-0 tx.", 9.5)
-
-        # 1:14 — revoke
-        page.evaluate("window.scrollTo({top: document.body.scrollHeight})")
-        page.wait_for_timeout(800)
-        cap("The owner tightens one switch. Revoking the root cuts off the whole subtree.", 3.2)
-        page.locator("#btn-revoke").click()
-        page.wait_for_timeout(2200)
-        scroll("#owner-feedback", -320)
-        cap("One transaction, constant gas. Agent B and every future sub-agent under it are dead.", 8.0)
-
-        # 1:28 — the child is dead because its parent was revoked
-        scroll("#api-heading")
-        cap("Agent B tries to buy again after the root was revoked...", 2.6)
-        page.locator(".resource-card").nth(1).locator('button[data-agent="b"]').click()
-        scroll("#stepper-heading")
-        page.wait_for_timeout(2200)
-        cap("...refused: its parent session is revoked. One switch, the whole subtree, on chain.", 7.5)
-
-        # 1:28 — nothing is locked
-        page.evaluate("window.scrollTo({top:0})")
-        page.wait_for_timeout(900)
-        cap("No cooperation from the agent and nothing locked: the unspent balance stays withdrawable.", 6.0)
-
-        # 1:36 — economics
-        scroll("#economics-section")
-        cap("The fee is live, not a plan: 3% is split inside the same transaction that pays the merchant.", 8.0)
-        cap("A $0.25 call: merchant nets 0.2425, the tab earns 0.0075 — a card's fixed fee alone is $0.30.", 7.5)
-
-        # 1:56 — the payee identity gate
-        scroll("#trust-section")
-        cap("v2: the tab only pays agents the payee registry knows — the same lookup an ERC-8004 identity registry answers.", 7.0)
-        page.fill("#registry-payee", "0x32926aBB5bbbbFeCFEdb2b49f7D9AC302378849D")
-        page.click("#registry-form button")
-        page.wait_for_timeout(1800)
-        cap("An address the registry does not list: the contract refuses every charge to it (preview code 11).", 7.0)
-
-        # 1:50 — closing card
+        # 1:20 — closing card
         page.goto(close_card.as_uri(), wait_until="load")
-        page.wait_for_timeout(15000)
+        page.wait_for_timeout(9000)
 
         ctx.close()
         video = page.video.path()
