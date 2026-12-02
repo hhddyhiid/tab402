@@ -1,15 +1,22 @@
 # Tab402 test report
 
-Generated 2026-12-02 from `forge test` (the committed `evidence/forge-test.log` is the 29 Nov
+Generated 2026-12-03 from `forge test` (the committed `evidence/forge-test.log` is the 29 Nov
 capture, when the suite was 79 tests; the tables below are the current 86) (solc 0.8.24, `evm_version = shanghai`, optimizer on, via-ir);
-the off-chain suites re-run the same day after the "ask the contract" lab was added.
+the off-chain suites re-run the same day after the "ask the contract" lab and the merchant SDK were added.
 
 **86 tests passed, 0 failed** — 57 unit, boundary, permission, audit-regression and fuzz tests,
 19 v2 tests (fee / registry / adapter), 6 invariants over a fuzzed handler plus 1 scripted test of that
 handler, plus 3 integration tests that fork the live QDay Aevum testnet state (chain
-44005). Off-chain, `tests/test_server.py` adds 105 and
-`sdk/test_client.py` adds 28, for **219 tests** (86 contract, 133 off-chain)
-in total.
+44005). Off-chain, `tests/test_server.py` adds 108,
+`sdk/test_client.py` adds 28 and `sdk/test_merchant.py` adds 25, for **247 tests** (86 contract, 161
+off-chain) in total.
+
+The tree case has two proofs now: `testTwoSiblingsCannotJointlyOverdrawTheParentBudget` in Foundry,
+and the same outcome as a mined status-0 transaction on chain 44005
+(`evidence/SIBLING_RUN.md`, `ops/sibling_run.py`), where the refusal is
+`TotalCapExceeded(<parent>, …)` while the paying sibling still holds budget of its own. The gas
+figure for that Foundry test is left out rather than guessed: the capture in `evidence/forge-test.log`
+predates it.
 
 ## Unit, boundary, audit-regression and fuzz suite — `contracts/test/SpendTab.t.sol`
 
@@ -25,6 +32,7 @@ in total.
 | `testChildCannotBeBroaderThanParent` | pass | 171,404 |
 | `testChildCannotOutliveParentAndParentCanRevokeChild` | pass | 286,732 |
 | `testChildSharesParentWindowBudget` | pass | 642,905 |
+| `testTwoSiblingsCannotJointlyOverdrawTheParentBudget` | pass | — (see note) |
 | `testChildSpendDebitsParent` | pass | 542,219 |
 | `testContractWalletKeyCanCharge` | pass | 601,856 |
 | `testContractWalletWrongSignerReverts` | pass | 417,561 |

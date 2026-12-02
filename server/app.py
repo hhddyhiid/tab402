@@ -1441,9 +1441,21 @@ LAB_EVIDENCE = {
     4: {"error": "PerChargeCapExceeded(7, 250000, 100000)",
         "tx": "0x02aec10b5e64a93733a34c5db4a33b2d221ebb9b32c11f8aa58a2c17693603c2",
         "of": "a rogue agent B signs 0.25 against its 0.10 per-charge cap"},
+    6: {"error": "TotalCapExceeded(17, 100000, 500000)",
+        "tx": "0xdcd55236ff15a43de6cb0ce022c834c1274ab0b86ae188394c1b85bed2fd5c1b",
+        "of": "two siblings spent 0.45 of their parent's 0.50 and the next call was refused by the parent"},
     11: {"error": "PayeeNotRegistered(0x…dEaD)",
          "tx": "0xab8c8d162022bfab5724196dffeb0cb46ed2b1504806baedfe3cc3fbafba63c2",
          "of": "an agent tries to pay an address the payee registry does not know"},
+}
+# The tree claim, proven with a mined transaction instead of a Foundry test: two siblings settle
+# 0.25 and 0.20 of their parent's 0.50 budget, and the next 0.10 — inside the sibling's own caps —
+# is refused by the parent. ops/sibling_run.py reproduces it; evidence/sibling-run.json is the record.
+SIBLING_EVIDENCE = {
+    "error": "TotalCapExceeded(17, 100000, 500000)",
+    "tx": "0xdcd55236ff15a43de6cb0ce022c834c1274ab0b86ae188394c1b85bed2fd5c1b",
+    "of": "two sibling sub-sessions settled 0.25 and 0.20 of their parent's 0.50; the next 0.10 was "
+          "refused by the parent, though the paying sibling had 0.30 of its own budget left",
 }
 LAB_SNAP_TTL = 120.0
 _STATE_BUILD_LOCK = threading.Lock()
@@ -1454,6 +1466,15 @@ _LAB_SNAP: dict = {"at": 0.0, "snap": None}
 
 def _session_name(sid: int, parent: int = 0) -> str:
     return f"sub-session #{sid}" if parent else f"session #{sid}"
+
+
+def _window_spent(row: dict) -> int:
+    """Spent inside the current window: a rolled-over epoch counts as zero even before the next charge."""
+    epoch = int(row.get("epochLength") or 0)
+    start = int(row.get("windowStart") or 0)
+    if epoch and start + epoch <= time.time():
+        return 0
+    return int(row.get("windowSpent") or 0)
 
 
 def lab_plan(snap: dict) -> list[dict]:
@@ -1472,12 +1493,13 @@ def lab_plan(snap: dict) -> list[dict]:
         return max(0, int((row.get("remaining") or {}).get(key) or 0))
 
     def add(key: str, title: str, ask: str, note: str, session_id: int, parent: int, payee: str,
-            payee_label: str, amount: int, expect: int) -> None:
+            payee_label: str, amount: int, expect: int, evidence: dict | None = None) -> None:
         scenarios.append({
             "key": key, "title": title, "ask": ask, "note": note,
             "sessionId": int(session_id), "sessionName": _session_name(int(session_id), parent),
             "parent": int(parent), "payee": payee, "payeeLabel": payee_label,
             "amount": int(amount), "amountHuman": tab402.fmt(int(amount)), "expect": int(expect),
+            **({"evidence": evidence} if evidence else {}),
         })
 
     # 1. Something that works: a live session (a delegated one first) buys one ordinary call.
@@ -1490,6 +1512,43 @@ def lab_plan(snap: dict) -> list[dict]:
             f"{_session_name(int(s['id']), int(s.get('parent') or 0))} pays {tab402.fmt(amount)} tUSD8 to this merchant",
             "Accepted: the split below is what the contract would apply in the same transaction.",
             int(s["id"]), int(s.get("parent") or 0), MERCHANT_ADDRESS, "this merchant", amount, 0)
+        break
+
+    # 1b. The tree claim: a sibling with budget of its own, refused by the parent it shares.
+    #     Asked live with `previewCharge`; the mined status-0 transaction below proved the same
+    #     outcome on 2 Dec (ops/sibling_run.py).
+    for p in sorted(live, key=lambda r: int(r.get("depth") or 0)):
+        pid = int(p["id"])
+        kids = [s for s in live if int(s.get("parent") or 0) == pid and int(s["id"]) != pid]
+        if len(kids) < 2:
+            continue
+        p_window_left = max(0, int(p.get("windowCap") or 0) - _window_spent(p))
+        p_total_left = max(0, int(p.get("totalCap") or 0) - int(p.get("totalSpent") or 0))
+        chain_left = min(p_window_left, p_total_left)
+        expect = 5 if p_window_left < p_total_left else 6
+        for kid in sorted(kids, key=lambda r: -int(r.get("totalSpent") or 0)):
+            own_window = max(0, int(kid.get("windowCap") or 0) - _window_spent(kid))
+            own_total = max(0, int(kid.get("totalCap") or 0) - int(kid.get("totalSpent") or 0))
+            own_cap = min(own_window, own_total, int(kid.get("perChargeCap") or 0))
+            step = 10_000
+            amount = ((chain_left // step) + 1) * step
+            if amount > own_cap:
+                amount = chain_left + 1
+            if amount > own_cap or own_cap < step:
+                continue
+            spent = sum(int(k.get("totalSpent") or 0) for k in kids)
+            add("siblings", "Two siblings cannot jointly overdraw the parent",
+                f"{_session_name(int(kid['id']), pid)} asks for {tab402.fmt(amount)} tUSD8 after the "
+                f"two siblings together spent {tab402.fmt(spent)} of their parent's "
+                f"{tab402.fmt(int(p['totalCap']))} — it still has {tab402.fmt(own_total)} of its own",
+                "Its own permit allows the charge: the per-charge cap, its window and its lifetime "
+                f"budget all clear it. The parent has {tab402.fmt(chain_left)} left, and the contract "
+                "names the parent, not the sibling.",
+                int(kid["id"]), pid, MERCHANT_ADDRESS, "this merchant", amount, expect,
+                evidence=SIBLING_EVIDENCE)
+            break
+        else:
+            continue
         break
 
     # 2. One charge above the per-charge cap, on a session whose window could still afford it.
@@ -1509,10 +1568,11 @@ def lab_plan(snap: dict) -> list[dict]:
         left = min(rem(s, "window"), rem(s, "total"))
         if policy_cap > 0 and left < policy_cap:
             amount = left + 1
+            expected = 5 if rem(s, "window") <= rem(s, "total") else 6
             add("budget", "One call more than the budget left",
                 f"{_session_name(int(s['id']), int(s.get('parent') or 0))} asks for {tab402.fmt(amount)} tUSD8 with {tab402.fmt(left)} tUSD8 left",
                 "Under the per-charge cap, over what remains: whichever session in the chain is exhausted is the one named as the refusal.",
-                int(s["id"]), int(s.get("parent") or 0), MERCHANT_ADDRESS, "this merchant", amount, 5)
+                int(s["id"]), int(s.get("parent") or 0), MERCHANT_ADDRESS, "this merchant", amount, expected)
             break
 
     # 4. A payee the identity gate does not know (before that, the allowlist would catch it).
@@ -1583,6 +1643,7 @@ def lab_payload(force: bool = False) -> dict:
     out = []
     for sc in lab_plan(snap):
         row = dict(sc)
+        own_evidence = row.pop("evidence", None)
         try:
             q = tab402.preview_charge(CHAIN.tab, sc["sessionId"], sc["payee"], sc["amount"])
             st = tab402.status(CHAIN.tab, sc["sessionId"])
@@ -1602,8 +1663,9 @@ def lab_payload(force: bool = False) -> dict:
         except Exception as exc:  # a flaky read must not take the whole lab down
             row["error"] = _short(exc)
             code = -1
-        ev = LAB_EVIDENCE.get(code)
-        row["evidence"] = {**ev, "explorer": tab402.explorer_tx(ev["tx"])} if ev else None
+        ev = own_evidence or LAB_EVIDENCE.get(code)
+        row["evidence"] = ({**ev, "exact": own_evidence is not None,
+                            "explorer": tab402.explorer_tx(ev["tx"])} if ev else None)
         out.append(row)
     payload = {
         "network": NETWORK,

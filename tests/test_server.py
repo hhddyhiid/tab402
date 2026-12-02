@@ -1676,10 +1676,13 @@ class LabPlanTest(unittest.TestCase):
     @staticmethod
     def _row(sid, parent=0, depth=1, cap=250_000, window=1_000_000, total=1_000_000,
              window_left=1_000_000, total_left=1_000_000, per_charge=250_000,
-             code=0, failing=0):
+             code=0, failing=0, spent=0, window_spent=0, window_start=None, epoch=3600):
         return {
             "id": sid, "parent": parent, "depth": depth, "perChargeCap": cap,
             "windowCap": window, "totalCap": total, "active": code == 0,
+            "totalSpent": spent, "windowSpent": window_spent,
+            "windowStart": int(time.time()) if window_start is None else window_start,
+            "epochLength": epoch,
             "remaining": {"window": window_left, "total": total_left, "perCharge": per_charge},
             "status": {"live": code == 0, "code": code, "failing": failing,
                        "reason": tab402.REASON.get(code, "")},
@@ -1726,6 +1729,42 @@ class LabPlanTest(unittest.TestCase):
         sessions = [self._row(10)]
         self.assertNotIn("payee", self._by_key(self._snap(sessions, enforced=False)))
         self.assertIn("payee", self._by_key(self._snap(sessions, enforced=True)))
+
+    def test_the_sibling_claim_is_asked_when_a_parent_has_two_live_children(self):
+        snap = self._snap([
+            self._row(17, cap=500_000, window=500_000, total=500_000, spent=450_000, window_spent=450_000),
+            self._row(18, parent=17, depth=2, cap=500_000, window=500_000, total=500_000,
+                      spent=250_000, window_spent=250_000),
+            self._row(19, parent=17, depth=2, cap=500_000, window=500_000, total=500_000,
+                      spent=200_000, window_spent=200_000),
+        ])
+        sc = self._by_key(snap)["siblings"]
+        self.assertEqual(sc["sessionId"], 18)          # the sibling that spent the most
+        self.assertEqual(sc["parent"], 17)
+        self.assertEqual(sc["expect"], 6)              # TotalCapExceeded, named on the parent
+        self.assertEqual(sc["amount"], 60_000)         # 0.05 left at the parent, one step above
+        self.assertIn("TotalCapExceeded", sc["evidence"]["error"])
+        self.assertTrue(sc["evidence"]["tx"].startswith("0xdcd5"))
+
+    def test_no_sibling_card_without_two_live_children(self):
+        snap = self._snap([
+            self._row(17, cap=500_000, total=500_000, spent=450_000),
+            self._row(18, parent=17, depth=2, cap=500_000, total=500_000, spent=250_000),
+        ])
+        self.assertNotIn("siblings", self._by_key(snap))
+
+    def test_the_sibling_amount_ignores_a_window_that_has_rolled_over(self):
+        snap = self._snap([
+            self._row(17, cap=500_000, window=500_000, total=500_000, spent=400_000,
+                      window_spent=450_000, window_start=int(time.time()) - 3600, epoch=60),
+            self._row(18, parent=17, depth=2, cap=500_000, window=500_000, total=500_000,
+                      spent=250_000, window_spent=250_000),
+            self._row(19, parent=17, depth=2, cap=500_000, window=500_000, total=500_000,
+                      spent=200_000, window_spent=200_000),
+        ])
+        sc = self._by_key(snap)["siblings"]
+        self.assertEqual(sc["expect"], 6)
+        self.assertEqual(sc["amount"], 110_000)        # 0.10 left at the parent, not 0.05 of a dead window
 
     def test_a_quiet_tab_still_offers_the_unknown_session_proof(self):
         plan = merchant.lab_plan(self._snap([]))

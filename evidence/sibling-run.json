@@ -1,0 +1,174 @@
+{
+  "network": "qday-aevum-44005",
+  "chainId": 44005,
+  "tab": "0x64b6549d64De6B51CC75948932135f9C4203E4AD",
+  "tabExplorer": "https://explorer-test.qday.info/address/0x64b6549d64De6B51CC75948932135f9C4203E4AD",
+  "explorer": "https://explorer-test.qday.info",
+  "merchant": "0x9fc008E16F826Db6dA94671925C4412231277720",
+  "owner": "0xA903d243889f868D39b8C57dE309355F95ee9F11",
+  "runAt": "2026-12-02T22:31:10Z",
+  "startBlock": 4720929,
+  "endBlock": 4720935,
+  "before": {
+    "tabBalance": "2250000",
+    "tabBalanceHuman": "2.25"
+  },
+  "after": {
+    "tabBalance": "2250000",
+    "tabBalanceHuman": "2.25"
+  },
+  "parent": {
+    "sessionId": 17,
+    "address": "0x32926aBB5bbbbFeCFEdb2b49f7D9AC302378849D",
+    "policy": {
+      "perChargeCap": 500000,
+      "windowCap": 500000,
+      "totalCap": 500000,
+      "epoch": 60,
+      "expiryDays": 7
+    },
+    "spentAfter": 450000
+  },
+  "siblings": [
+    {
+      "name": "A",
+      "sessionId": 18,
+      "address": "0xE2C04086a2688bae81f9f528CD273632362130e9",
+      "spent": 250000,
+      "tx": "0x930a5d8f4eb306fdd817ea37d9c5170468bcdee4d9b54d15a4647ff5fb463cf8",
+      "remainingAfter": {
+        "window": 500000,
+        "total": 50000,
+        "perCharge": 50000,
+        "windowHuman": "0.5",
+        "totalHuman": "0.05",
+        "perChargeHuman": "0.05"
+      },
+      "ownAfter": {
+        "window": 250000,
+        "total": 250000,
+        "perCharge": 500000,
+        "windowHuman": "0.25",
+        "totalHuman": "0.25",
+        "perChargeHuman": "0.5"
+      },
+      "chainAfter": {
+        "window": 500000,
+        "total": 50000,
+        "perCharge": 50000,
+        "windowHuman": "0.5",
+        "totalHuman": "0.05",
+        "perChargeHuman": "0.05"
+      }
+    },
+    {
+      "name": "B",
+      "sessionId": 19,
+      "address": "0xD4812DBB7E6fEB7D30036b46Fab4e82259AF7a12",
+      "spent": 200000,
+      "tx": "0x8a49a14abe509dac097d331e0312f0fd09110727c128f02aef135880f84c8b18",
+      "remainingAfter": {
+        "window": 500000,
+        "total": 50000,
+        "perCharge": 50000,
+        "windowHuman": "0.5",
+        "totalHuman": "0.05",
+        "perChargeHuman": "0.05"
+      },
+      "ownAfter": {
+        "window": 300000,
+        "total": 300000,
+        "perCharge": 500000,
+        "windowHuman": "0.3",
+        "totalHuman": "0.3",
+        "perChargeHuman": "0.5"
+      },
+      "chainAfter": {
+        "window": 500000,
+        "total": 50000,
+        "perCharge": 50000,
+        "windowHuman": "0.5",
+        "totalHuman": "0.05",
+        "perChargeHuman": "0.05"
+      }
+    }
+  ],
+  "preview": {
+    "allowed": false,
+    "code": 6,
+    "reason": "lifetime budget exhausted",
+    "failing": 17
+  },
+  "refusal": {
+    "label": "sibling B asks 0.10 more with 0.3 of its own budget and a 0.5 per-charge cap",
+    "sessionId": 19,
+    "amount": 100000,
+    "amountHuman": "0.1",
+    "expectedError": "TotalCapExceeded",
+    "dryRunRevert": "TotalCapExceeded(17, 100000, 500000)",
+    "txHash": "0xdcd55236ff15a43de6cb0ce022c834c1274ab0b86ae188394c1b85bed2fd5c1b",
+    "explorer": "https://explorer-test.qday.info/tx/0xdcd55236ff15a43de6cb0ce022c834c1274ab0b86ae188394c1b85bed2fd5c1b",
+    "block": 4720934,
+    "gasUsed": 74999,
+    "status": 0
+  },
+  "previewTotal": null,
+  "refusalTotal": null,
+  "openParent": null,
+  "steps": [
+    {
+      "label": "chain",
+      "detail": "block 4720929, tab balance 2.25 tUSD8",
+      "at": 1796250665
+    },
+    {
+      "label": "resume",
+      "detail": "parent #17, siblings #18/#19 were already opened and settled by the earlier attempt",
+      "at": 1796250665
+    },
+    {
+      "label": "sibling A settlement",
+      "detail": "0x930a5d8f4eb306fdd817ea37d9c5170468bcdee4d9b54d15a4647ff5fb463cf8",
+      "at": 1796250666
+    },
+    {
+      "label": "sibling B settlement",
+      "detail": "0x8a49a14abe509dac097d331e0312f0fd09110727c128f02aef135880f84c8b18",
+      "at": 1796250666
+    },
+    {
+      "label": "tree",
+      "detail": "parent #17, siblings #18 and #19, each with 0.5 of its own",
+      "at": 1796250666
+    },
+    {
+      "label": "refused: sibling B asks 0.1 more with 0.05 of its own budget left",
+      "detail": "status 0, TotalCapExceeded(17, 100000, 500000) \u2014 tx 0xdcd55236ff15a43de6cb0ce022c834c1274ab0b86ae188394c1b85bed2fd5c1b",
+      "at": 1796250670
+    }
+  ],
+  "transactions": [
+    {
+      "label": "session 18 settled 0.25",
+      "txHash": "0x930a5d8f4eb306fdd817ea37d9c5170468bcdee4d9b54d15a4647ff5fb463cf8",
+      "explorer": "https://explorer-test.qday.info/tx/0x930a5d8f4eb306fdd817ea37d9c5170468bcdee4d9b54d15a4647ff5fb463cf8",
+      "block": 4720827,
+      "status": 1,
+      "amount": 250000,
+      "amountHuman": "0.25",
+      "sessionId": 18,
+      "orderId": "0xf63d56a52905d3d3b23d114f8c6dcfc5f57a67fb2979895267095b7c0b674098"
+    },
+    {
+      "label": "session 19 settled 0.2",
+      "txHash": "0x8a49a14abe509dac097d331e0312f0fd09110727c128f02aef135880f84c8b18",
+      "explorer": "https://explorer-test.qday.info/tx/0x8a49a14abe509dac097d331e0312f0fd09110727c128f02aef135880f84c8b18",
+      "block": 4720830,
+      "status": 1,
+      "amount": 200000,
+      "amountHuman": "0.2",
+      "sessionId": 19,
+      "orderId": "0x92b2345a289b346e3c35c0735d4087bbe88c372036a8d18b4ed669c9d73d43d2"
+    }
+  ]
+}

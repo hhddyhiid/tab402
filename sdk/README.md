@@ -71,6 +71,49 @@ a plain `Tab402Error` there, because nothing was spent and retrying is safe.
 own `perChargeCap`, so a hostile merchant cannot quote above the mandate. `PaymentRequired` carries
 the refused `terms`, and every step of the exchange is in `Payment.steps` for logging.
 
+## Merchant side
+
+The other half: `sdk/tab402_merchant.py` turns any HTTP route into a paid resource. One WSGI
+middleware — Flask, Django, Bottle, or the standard library:
+
+```python
+from flask import Flask, jsonify
+from sdk.tab402_merchant import Tab402Merchant, Tab402Middleware
+
+app = Flask(__name__)
+tab = Tab402Merchant(tab=TAB, payee_key=os.environ["MERCHANT_KEY"], rpc_url=RPC)
+
+@app.get("/quote")
+def quote():
+    return jsonify(pair="TUSD8/USDT", price="1.0000")
+
+tab.price("/quote", "0.001")                        # this route now costs 0.001 tUSD8
+app.wsgi_app = Tab402Middleware(app.wsgi_app, tab)  # ← the whole merchant side
+```
+
+The middleware answers `402` with terms, verifies the EIP-712 `Charge` against the session key (EOA
+or ERC-1271 contract wallet), asks the contract's `previewCharge` before anything moves, relays
+`charge()` and pays the gas, then runs your handler and returns its body with
+`X-PAYMENT-RESPONSE`. A settled body is kept for one `X-PAYMENT-REFETCH` re-download by the session
+that paid, so a lost response is never a second payment.
+
+```python
+Tab402Merchant(tab, payee_key, *, rpc_url=None, chain=None, store=None, network=…, ttl=240)
+merchant.price(path, "0.001")     # chainable; tUSD8 base units if you pass an int
+merchant.handles(path)            # is this path priced?
+merchant.prices()                 # {path: "0.001"}
+merchant.quote(path, session_id)  # ask the contract what it would do — read-only, no payment
+merchant.gate(path, headers)      # the decision without the middleware (WSGI, ASGI, http.server)
+```
+
+`gate()` returns an `Answer`: a `402` with the terms, a `200` with a cached body, or a `200` with a
+`Grant` — the settlement that happened, whose `remember(body)` keeps the body for a re-download.
+That is how a streaming handler (or a non-JSON body) is paid for without buffering.
+
+Honest limits: the quote store and body cache are **in-process** (pass a shared `store=` behind
+several workers), and the middleware buffers the paid response (1 MiB default) so it can attach the
+receipt — a larger or streaming body uses `gate()` directly.
+
 ## CLI
 
 ```bash
@@ -92,11 +135,15 @@ amount)` shows the split before anything is signed.
 ## Tests
 
 ```bash
-python3 -m pytest sdk/test_client.py -q        # or: python3 sdk/test_client.py
+python3 -m pytest sdk/test_client.py sdk/test_merchant.py -q   # or run either file directly
 ```
 
-The suite runs a fake merchant over real HTTP and verifies the client's signature the same way the
-merchant does, with no chain and no network beyond localhost.
+`sdk/test_client.py` (28) runs a fake merchant over real HTTP and verifies the client's signature
+the same way the merchant does. `sdk/test_merchant.py` (25) runs the **real middleware** behind a
+real WSGI server and pays it with the **real client**: the 402 terms, a wrong key, a tampered
+amount, an invented order id, the contract's refusal passed through, one settlement per order under
+concurrency, the re-download proof, and a handler that fails after the charge (the buyer gets the
+receipt, not a free body). Neither needs a chain, a network beyond localhost, or a funded key.
 
 
 ## The CLI
