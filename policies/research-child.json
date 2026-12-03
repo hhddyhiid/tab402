@@ -1,0 +1,12 @@
+{
+  "name": "Research sub-agent",
+  "description": "A specialist the research agent hires for one task: a narrower price, a smaller lifetime budget, two hours, no further delegation.",
+  "perChargeCap": "0.01",
+  "windowCap": "0.06",
+  "epochLength": 3600,
+  "totalCap": "0.20",
+  "expiresInHours": 2,
+  "allowDelegate": false,
+  "label": "sub-research",
+  "allowPayees": []
+}

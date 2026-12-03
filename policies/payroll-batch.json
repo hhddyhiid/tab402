@@ -1,0 +1,12 @@
+{
+  "name": "Payroll batch",
+  "description": "A finance agent that settles a handful of supplier invoices per run. Larger single payments, a two-per-day window, and a lifetime cap that covers one pay cycle.",
+  "perChargeCap": "0.50",
+  "windowCap": "2.00",
+  "epochLength": 86400,
+  "totalCap": "5.00",
+  "expiresInHours": 72,
+  "allowDelegate": false,
+  "label": "payroll",
+  "allowPayees": []
+}

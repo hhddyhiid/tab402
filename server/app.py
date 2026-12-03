@@ -40,6 +40,7 @@ from eth_account import Account  # noqa: E402
 from eth_account.messages import encode_typed_data  # noqa: E402
 from eth_abi import encode as abi_encode  # noqa: E402
 from lib import tab402  # noqa: E402
+from server import audit as audit_export  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -557,6 +558,55 @@ DEMO_SESSION_CAP = int(os.environ.get("DEMO_SESSION_CAP", "300000"))  # 0.30 tUS
 DEMO_SESSION_FLOOR = int(os.environ.get("DEMO_SESSION_FLOOR", "600000"))  # keep the tab above 0.60
 _RL: dict[str, tuple[int, int]] = {}
 _RL_LOCK = threading.Lock()
+
+
+_EXPORT_CACHE: dict[str, tuple[float, list[dict], list[dict]]] = {}
+_EXPORT_LOCK = threading.Lock()
+_EXPORT_TTL = 30.0
+
+
+def _tab_logs(address: str, from_block: int | None = None, to_block: int | None = None) -> tuple[list[dict], list[dict]]:
+    """Every `Charged` and `FeePaid` row of one tab, scanned in windows that public RPCs accept.
+
+    A judge clicking "download" on a stranger's tab is a read of that tab's own logs, not of ours,
+    so it cannot use the demo tab's forward cursor. The address is in the cache key; the TTL is
+    short because an export is expected to include the charge that just settled.
+    """
+    key = f"{address.lower()}:{from_block}:{to_block}"
+    now = time.time()
+    with _EXPORT_LOCK:
+        hit = _EXPORT_CACHE.get(key)
+        if hit and now - hit[0] < _EXPORT_TTL:
+            return hit[1], hit[2]
+    if CHAIN is None:
+        raise RuntimeError("chain not ready")
+    tab = CHAIN.w3.eth.contract(address=tab402.Web3.to_checksum_address(address), abi=_tab_abi())
+    latest = int(to_block if to_block is not None else CHAIN.w3.eth.block_number)
+    start = int(from_block) if from_block is not None else (DEPLOY_BLOCK if DEPLOY_BLOCK > 0 else max(0, latest - 50_000))
+    charges: list[dict] = []
+    fees: list[dict] = []
+    # public RPCs cap `eth_getLogs` ranges (this one at 1,000 blocks); walk in windows and halve
+    # the window on a range error instead of failing the whole export.
+    step = 1_000
+    first = start
+    while first <= latest:
+        last = min(first + step - 1, latest)
+        try:
+            charges.extend(tab402.charged_events(tab, from_block=first, to_block=last))
+            fees.extend(tab402.fee_paid_logs(tab, from_block=first, to_block=last))
+        except Exception:
+            if step > 100:
+                step //= 2
+                latest_step = min(first + step - 1, latest)
+                charges.extend(tab402.charged_events(tab, from_block=first, to_block=latest_step))
+                fees.extend(tab402.fee_paid_logs(tab, from_block=first, to_block=latest_step))
+                last = latest_step
+            else:
+                raise
+        first = last + 1
+    with _EXPORT_LOCK:
+        _EXPORT_CACHE[key] = (now, charges, fees)
+    return charges, fees
 
 
 def _client_ip(handler) -> str:
@@ -1956,6 +2006,49 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(404, {"error": str(exc)})
             except Exception as exc:
                 return self._json(503, {"error": "could not read that tab", "detail": _short(exc)})
+        if path == "/api/export":
+            if not _challenge_rate_ok("export:" + _client_ip(self), limit=30, window=60):
+                return self._json(429, {"error": "too many export requests from this address"})
+            q = parse_qs(parsed.query)
+            address = (q.get("address") or [""])[0].strip()
+            fmt = (q.get("format") or ["json"])[0].strip().lower()
+            try:
+                from_block = int((q.get("from") or [""])[0]) if (q.get("from") or [""])[0] else None
+                to_block = int((q.get("to") or [""])[0]) if (q.get("to") or [""])[0] else None
+            except ValueError:
+                return self._json(400, {"error": "from and to must be block numbers"})
+            if not ADDRESS_RE.match(address):
+                return self._json(400, {"error": "address must be a 0x address"})
+            if fmt not in ("json", "csv"):
+                return self._json(400, {"error": "format must be json or csv"})
+            if CHAIN is None:
+                return self._json(503, {"error": "chain not ready"})
+            try:
+                snapshot = inspect_tab(address)
+                if not snapshot.get("deployed", True):
+                    return self._json(404, {"error": "no tab at that address on this chain"})
+                charges, fees = _tab_logs(address, from_block, to_block)
+                export = audit_export.ledger(snapshot, charges, fees)
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)})
+            except LookupError as exc:
+                return self._json(404, {"error": str(exc)})
+            except Exception as exc:
+                return self._json(503, {"error": "could not build the export", "detail": _short(exc)})
+            if fmt == "csv":
+                body = audit_export.to_csv(export).encode()
+                name = f"tab402-audit-{address[2:10].lower()}.csv"
+                self.send_response(200)
+                self.send_header("content-type", "text/csv; charset=utf-8")
+                self.send_header("content-length", str(len(body)))
+                self.send_header("content-disposition", f'attachment; filename="{name}"')
+                self.send_header("cache-control", "no-store")
+                self.send_header("x-content-type-options", "nosniff")
+                self.end_headers()
+                if not getattr(self, "_head_only", False):
+                    self.wfile.write(body)
+                return
+            return self._json(200, export)
         if path == "/api/registry":
             q = parse_qs(parsed.query)
             payee = (q.get("payee") or [MERCHANT_ADDRESS])[0].strip()

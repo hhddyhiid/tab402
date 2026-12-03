@@ -748,6 +748,14 @@
     ].filter(Boolean));
 
     const tree = $("inspect-tree");
+    // The accounting view of this tab: one row per settled charge, joined to its fee. A link
+    // rather than a button because the browser's own download is what an accountant expects.
+    const exportControl = () => {
+      const q = "address=" + encodeURIComponent(snap.address) + "&format=";
+      const csv = el("a", { className: "btn btn-secondary", text: "Download the ledger (CSV)", attrs: { href: "/api/export?" + q + "csv", download: "tab402-audit-" + String(snap.address).slice(2, 10).toLowerCase() + ".csv" } });
+      const json = el("a", { className: "btn btn-secondary", text: "JSON", attrs: { href: "/api/export?" + q + "json", download: "tab402-audit-" + String(snap.address).slice(2, 10).toLowerCase() + ".json" } });
+      return el("div", { className: "owner-actions" }, csv, json);
+    };
     const withdrawControl = () => {
       if (!isMine) return null;
       const withdraw = el("button", { type: "button", className: "btn btn-secondary", text: "Withdraw " + formatUsd(num(snap.balance)) + " to my wallet" });
@@ -756,7 +764,7 @@
     };
     if (!snap.sessions || !snap.sessions.length) {
       // a funded tab with no sessions still has an owner with money to take back
-      tree.replaceChildren(...[el("p", { className: "muted", text: "This tab has no sessions yet. An owner opens one with a per-charge cap, a window cap and a lifetime cap." }), withdrawControl()].filter(Boolean));
+      tree.replaceChildren(...[el("p", { className: "muted", text: "This tab has no sessions yet. An owner opens one with a per-charge cap, a window cap and a lifetime cap." }), withdrawControl(), exportControl()].filter(Boolean));
       return;
     }
     const children = new Map();
@@ -819,6 +827,7 @@
     const leftover = (snap.sessions || []).filter((s) => !seen.has(num(s.id)));
     for (const s of leftover) { const n = nodeFor(s); if (n) list.append(n); }
     tree.replaceChildren(list);
+    tree.append(exportControl());
     const withdraw = withdrawControl();
     if (withdraw) tree.append(withdraw);
   }

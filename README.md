@@ -223,6 +223,34 @@ its own:
 The same payload works from Python (`sdk/`) and from a wallet; both are verified against the session
 key by `Account.recover_message` and then by `SignatureChecker` on chain.
 
+### The ledger an accountant can take away
+
+`GET /api/export?address=0x…&format=csv` turns any tab into an accounting record: one row per
+settled charge, joined to its `FeePaid` event by transaction hash, with the gross, the 3% fee, the
+net, the order id, the memo, the signer and an explorer link. `format=json` adds the session tree,
+per-session totals and the tab's own caps.
+
+```
+$ curl -s 'https://tab402.amerb.com/api/export?address=0x64b6…E4AD&format=csv' | head -3
+block,tx,session,payee,gross_tusd8,fee_tusd8,net_tusd8,order_id,memo,signer,explorer
+9488678,0x8bbb…6bd,15,0x9fc0…7720,0.001000,0.000030,0.000970,0x8bbb…,0x6b65…,0x2546…,https://explorer-test.qday.info/tx/0x8bbb…
+```
+
+The owner console has the same thing behind two links, **Download the ledger (CSV)** and **JSON**.
+It is built from chain, not from the merchant's cache, and a charge whose fee row is missing is
+exported with a zero fee and listed in `unmatchedFee` rather than dropped — an export that hides a
+gap is worse than no export. `server/audit.py` is a pure function over (snapshot, charges, fees) so
+the joining and the decimal formatting are tested without an RPC (`tests/test_audit.py`, 11 tests).
+
+### Start from a policy, not a blank form
+
+`policies/` holds five reviewable session templates — a research agent, the narrower sub-agent it
+hires, a CI bot, a support agent and a payroll run — with caps sized so a looping or prompt-injected
+agent runs out before it does damage. `python3 sdk/tab402_cli.py policy-show research-child
+--parent 17 --parent-doc research-agent` prints exactly what `openSession` will receive and refuses
+to build a child that is broader or longer-lived than its parent, naming the field that is too big.
+See [`docs/POLICY_TEMPLATES.md`](docs/POLICY_TEMPLATES.md).
+
 ### Verify it without trusting the merchant
 
 <https://tab402.amerb.com/api/verify?tx=0x9177>/… — paste any hash from this README, the video or the
@@ -373,6 +401,10 @@ settlement time, checking and debiting **every** level. So:
 * depth is capped at 4 (`MAX_DEPTH`); the initial allowlist is capped at 32 entries.
 
 ## 4. Security model
+
+Every attack the tab has to survive, with the test that answers it, is mapped in
+[`docs/ATTACKS.md`](docs/ATTACKS.md): stolen agent key, dishonest merchant, replay, sibling overdraw,
+revocation races, and what the list does not cover.
 
 | Property | How |
 |---|---|
@@ -590,7 +622,7 @@ suite had then; the current suite is 86).
 33 tests passed (Python SDK merchant: the 402 terms, EIP-712 and wrong-key refusal, the contract's refusal passed through, one settlement per order under concurrency, a body readable only by the session that paid, re-download proof and the chain rebuild behind it, handler failure after a charge, duplicate headers and write(), real client paying the middleware over HTTP)
 ```
 
-**86 contract + 110 server + 28 client SDK + 33 merchant SDK = 257 tests.**
+**86 contract + 134 server (110 + 11 audit-export + 13 policy-template) + 28 client SDK + 33 merchant SDK = 281 tests.**
 
 `tests/test_server.py`, `sdk/test_client.py` and `sdk/test_merchant.py` need no chain and no network
 beyond localhost:
@@ -642,7 +674,7 @@ test with them), so the suite is not passing vacuously. `make test` runs them in
 | 2. Demo and verifiable on-chain activity | the lab's verdicts are re-asked from chain on every visit, so the demo cannot drift from the deployment; 5 settled charges (1.25 tUSD8 gross, 0.0375 fee) plus deployment, revoke and withdraw in the main run; 4 **mined refusals** in the adversarial run, 1 more for the sibling overdraw (status 0, `TotalCapExceeded` on the parent); every hash links to the explorer; `/api/verify` re-reads the receipt, the `Charged` and the `FeePaid` events (paired per charge) from chain |
 | 3. Documentation | this README, `docs/ARCHITECTURE.md` (sequence + state machine + failure table), `docs/AUDIT_REPORT.md`, `docs/DEMO_SCRIPT.md`, `docs/SUBMISSION.md`, the env-var table in §5 and `ops/verify_create2.py` (source ↔ deployment check) |
 | 4. Innovation | spending *mandates* with hierarchical delegation (agent sub-contracts part of its budget), an identity-verified payee set, and a facilitator fee split inside the settlement — not a plain checkout template; a ten-line merchant SDK so an ordinary API can become a paid resource |
-| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, ERC-1271, an ERC-8004 identity adapter, on-chain receipts, merchant relayer so the agent needs no gas, 86 contract tests (six of them invariants over a fuzzed handler) plus 171 off-chain tests (257 in total) |
+| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, ERC-1271, an ERC-8004 identity adapter, on-chain receipts, merchant relayer so the agent needs no gas, 86 contract tests (six of them invariants over a fuzzed handler) plus 195 off-chain tests (281 in total) |
 | 6. Real-world utility | metered API billing for agents: the buyer is a program, the seller is an API, the risk is a leaked key. The 97/3 split is **live**, not a slide: the collector holds exactly the fees of the recorded run, so the operator's revenue is on chain and auditable. A three-line Python **buyer** SDK lets any agent pay; a merchant-side SDK that turns an endpoint into a paid one is roadmap item 4 (§9) |
 | 7. Safety and controls | caps, expiry, allowlist, payee identity registry, instant revocation, least privilege, audit events + on-chain receipts, no lock-up, documented limits; the invariants above assert them over random sequences instead of a few examples; the site never holds a visitor's key |
 
@@ -720,7 +752,29 @@ docs/               architecture, audit report, competitive review, demo script,
    settled 0.25 + 0.20, and then had a sibling ask for 0.10 with 0.30 of its own budget left. The
    contract refused it and named the *parent*: `TotalCapExceeded(17, 100000, 500000)`, a status-0
    transaction. The lab now asks that question live and cites that hash.
-6. **Tests: 257.** 86 contract + 110 server + 61 SDK.
+6. **Tests: 281.** 86 contract + 134 server (110 route tests, 11 audit-export, 13 policy-template) + 61 SDK.
+
+## 12. What changed on 3 Dec 2026 (after the competitive scan)
+
+The five builds the round-13/14 reviewers named as the field's leaders were read in full (PayWarden,
+Quire, Leash, Tab, Signatory) and four things they do better were taken, without changing the
+contract:
+
+- **An accounting export** (`GET /api/export?address=…&format=csv|json`, `server/audit.py`): one row
+  per settled charge joined to its `FeePaid` event, per-session totals, and a CSV an accountant can
+  open. Quire ships Xero/QuickBooks exports and a judge remembers them; a payments product without
+  a ledger looked unfinished next to it. **11 tests.**
+- **Policy templates** (`policies/`, `sdk/tab402_policies.py`): five reviewable session templates
+  (research agent, its sub-agent, CI bot, support agent, payroll run) plus a parent/child check that
+  names the field a child would exceed. Leash and PayWarden both start the user from a preset; the
+  blank form was ours. **13 tests + `python3 sdk/tab402_cli.py policy`.**
+- **An attack map** (`docs/ATTACKS.md`): every attack a tab has to survive — stolen key, dishonest
+  merchant, replay, sibling overdraw, revocation races — with the code path and the exact test that
+  answers it. PayWarden's 71/71 attack table was the clearest piece of trust-building in the field.
+- **The budget bar a judge can see**: the inspector already drew each session's remaining window; the
+  export links now sit beside it, so "what is left" and "what was actually paid" are one click apart.
+
+Tests after this round: **281** (86 contract + 134 server + 61 SDK), all green.
 
 ## 12. What changed in v2 (29 Nov 2026)
 

@@ -1,0 +1,12 @@
+{
+  "name": "CI bot",
+  "description": "A build bot that calls a paid API only when a pipeline runs. Tiny per-call price, a daily window that a broken loop cannot exhaust.",
+  "perChargeCap": "0.005",
+  "windowCap": "0.10",
+  "epochLength": 86400,
+  "totalCap": "0.50",
+  "expiresInHours": 720,
+  "allowDelegate": false,
+  "label": "ci-bot",
+  "allowPayees": []
+}

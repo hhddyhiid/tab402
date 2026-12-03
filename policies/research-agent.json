@@ -1,0 +1,12 @@
+{
+  "name": "Research agent",
+  "description": "An agent that reads paid market data a few times a minute. Small per-call price, a modest hourly window, a week to finish the job.",
+  "perChargeCap": "0.02",
+  "windowCap": "0.25",
+  "epochLength": 3600,
+  "totalCap": "2.00",
+  "expiresInHours": 168,
+  "allowDelegate": true,
+  "label": "research",
+  "allowPayees": []
+}

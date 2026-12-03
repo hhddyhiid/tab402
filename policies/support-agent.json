@@ -1,0 +1,12 @@
+{
+  "name": "Support agent",
+  "description": "A customer-facing agent that may look up an order or a policy per conversation. One day only, and no ability to hand its budget to anything else.",
+  "perChargeCap": "0.01",
+  "windowCap": "0.05",
+  "epochLength": 3600,
+  "totalCap": "0.30",
+  "expiresInHours": 24,
+  "allowDelegate": false,
+  "label": "support",
+  "allowPayees": []
+}

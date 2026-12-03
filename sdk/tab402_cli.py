@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from lib import tab402  # noqa: E402
+from sdk import tab402_policies as policies  # noqa: E402
 
 DEFAULT_URL = os.environ.get("TAB402_URL", "https://tab402.amerb.com")
 # Cloudflare in front of the demo refuses the stock `Python-urllib/3.x` signature (error 1010), so a
@@ -180,6 +181,42 @@ def cmd_recover(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_policy_list(args: argparse.Namespace) -> int:
+    """Every shipped template, one line each, read straight from policies/*.json."""
+    for name in policies.names():
+        print(f"{name:18s} {policies.describe(policies.load(name))}")
+    print("\nA child template must fit under its parent: per-charge <= window <= lifetime, and no expiry beyond it.")
+    return 0
+
+
+def cmd_policy_show(args: argparse.Namespace) -> int:
+    """One template as the numbers `openSession` will actually receive."""
+    doc = policies.load(args.name)
+    key, parent, policy, allow = policies.open_session_args(
+        doc, args.key or "0x" + "00" * 20, parent=int(args.parent), now=args.now
+    )
+    if args.json:
+        print(json.dumps({"name": args.name, "document": doc, "policy": list(policy),
+                          "key": key, "parent": parent, "allowPayees": allow}, indent=2))
+        return 0
+    print(policies.describe(doc))
+    print(f"  key            {key}")
+    print(f"  parent         #{parent}" + (" (root: the owner signs it)" if parent == 0 else ""))
+    print(f"  per-charge     {_usd(policy[0])}")
+    print(f"  window         {_usd(policy[1])} every {policy[3]} s")
+    print(f"  lifetime       {_usd(policy[2])}")
+    print(f"  expiresAt      {policy[4]}" + (f"  ({args.now} + {doc['expiresInHours']} h)" if args.now else ""))
+    print(f"  may delegate   {policy[5]}")
+    print(f"  label          {doc.get('label', '')}")
+    print(f"  allowlist      {allow or 'any registered payee'}")
+    if args.parent and args.parent_doc:
+        parent_doc = policies.load(args.parent_doc)
+        reasons = policies.why_not_under(dict(doc, parent=args.parent), parent_doc, now=args.now)
+        print("  under parent   " + ("fits" if not reasons else "; ".join(reasons)))
+    print("\nNothing was signed: this is the plan an owner (or a parent key) would submit to openSession().")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="tab402", description="Talk to a Tab402 deployment.")
     ap.add_argument("--url", default=DEFAULT_URL, help=f"merchant base URL (default {DEFAULT_URL})")
@@ -214,6 +251,17 @@ def main(argv: list[str] | None = None) -> int:
         if name == "recover":
             p.add_argument("--order", required=True, help="the order id the lost response named")
         p.set_defaults(fn=fn)
+
+    sub.add_parser("policy", help="list the shipped session-policy templates").set_defaults(fn=cmd_policy_list)
+
+    p = sub.add_parser("policy-show", help="turn one template into the numbers openSession takes")
+    p.add_argument("name", help="template name, e.g. research-agent")
+    p.add_argument("--key", default="", help="the session key the policy is for (default: 0x00…00)")
+    p.add_argument("--parent", type=int, default=0, help="parent session id (0 = a root session)")
+    p.add_argument("--parent-doc", default="", help="check this template against another one as its parent")
+    p.add_argument("--now", type=int, default=None, help="resolve expiresInHours against this unix time")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_policy_show)
 
     args = ap.parse_args(argv)
     return int(args.fn(args))
