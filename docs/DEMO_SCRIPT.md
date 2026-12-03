@@ -1,6 +1,6 @@
-# Tab402 — the 2:36 demo (script and recorded run)
+# Tab402 — the 2:57 demo (script and recorded run)
 
-The recorded video is [`tab402-demo.mp4`](tab402-demo.mp4) (2:36, 1920×1080, captioned, no narration).
+The recorded video is [`tab402-demo.mp4`](tab402-demo.mp4) (2:57, 1920×1080, captioned, no narration).
 The live dashboard it was recorded from is <https://tab402.amerb.com>. The file the site serves is
 `web/demo.mp4` (also reachable as `/demo-v2.mp4`), so a redeploy is what republishes it.
 
@@ -27,7 +27,7 @@ The live tab holds a fresh root session (agent A) and one delegated child (agent
 per-charge cap is below the forecast price so the refusal beat reproduces. The dashboard names
 whichever pair is current (this cut: #22 / #23).
 
-## Beats (as recorded, 2:36)
+## Beats (as recorded, 2:57)
 
 **0:00 — title (6 s).** "Give an AI agent a budget, not your wallet."
 
@@ -72,5 +72,5 @@ the EIP-712 shape a wallet needs.
 **2:04 — verify without trusting the merchant (10 s).** `/api/verify?tx=…` re-reads the receipt, the
 `Charged` and the `FeePaid` events from chain.
 
-**2:36 — closing card (10 s).** 335 tests (105 contract + 230 off-chain), the live URLs, the on-chain price list, the 97/3
+**2:47 — closing card (10 s).** 335 tests (105 contract + 230 off-chain), the live URLs, the on-chain price list, the 97/3
 split.

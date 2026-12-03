@@ -36,7 +36,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 WORK = ROOT / "downloads" / "demo-v3-work"
-SIBLING_TX = "0xdcd55236ff15a43de6cb0ce022c834c1274ab0b86ae188394c1b85bed2fd5c1b"
+SIBLING_TX = "0x10667ea8e53f57d7a2511068cc03173fb389504b08e37c4354b8d4e3605aef56"  # the parent refuses the third buy
+PRICE_TX = "0x2ce2655a725d1d3e7d2f7e77bb4ee34c0b0143b8282e989cd708a275bd97e3c1"  # 0.30 for a 0.25 resource
 
 CAPTION_JS = """
 (() => {
@@ -141,7 +142,7 @@ def prepare() -> int:
           f"· net {totals['netTusd8']} · unmatched {len(export['unmatchedFee'])}")
 
     policy_out = run([sys.executable, "sdk/tab402_cli.py", "policy-show", "research-agent",
-                      "--parent", "16", "--parent-doc", "research-child"])
+                      "--parent", "3", "--parent-doc", "research-child"])
     (WORK / "policy.txt").write_text(policy_out)
     print("policy-show:", policy_out.strip().splitlines()[-2][:120])
 
@@ -231,13 +232,38 @@ def prepare() -> int:
             "    <span class=k>return</span> [body]\n\n"
             "serve(quote, tab, port=<span class=s>8403</span>)</pre>",
             "<div>live at <b>/shop/</b></div><div>paid by the buyer SDK on chain</div>"
-            "<div>37 tests</div>",
+            "<div>42 tests</div>",
+        ),
+        "menu": card(
+            "The price is contract state, not the merchant's word",
+            "A merchant cannot charge a price it never <span>published</span>",
+            "Each resource and its price are written on the tab by the merchant. Enforced, the contract "
+            "settles a charge only at exactly that amount — and the buyer reads the menu before it signs.",
+            "<style>"
+            ".menu-demo{display:grid;gap:14px;margin-top:18px}"
+            ".menu-demo>div{display:grid;grid-template-columns:1fr auto;gap:4px 18px;padding:16px 20px;"
+            "border:1px solid rgba(34,211,238,.28);border-radius:12px;background:rgba(34,211,238,.05)}"
+            ".menu-demo code{font:600 20px/1.3 ui-monospace,SFMono-Regular,monospace;color:#8be9fd}"
+            ".menu-demo b{font:700 26px/1 ui-monospace,monospace;color:#e6f6ff}"
+            ".menu-demo span{grid-column:1/-1;color:#8aa6b8;font-size:17px}"
+            ".menu-demo .bad{border-color:rgba(248,113,113,.5);background:rgba(248,113,113,.06)}"
+            ".menu-demo .bad b{color:#fca5a5}"
+            "</style>"
+            "<div class=\"menu-demo\">"
+            "<div><code>/api/v1/market-signal</code><b>0.25</b><span>published · settles at this price</span></div>"
+            "<div><code>/api/v1/sentiment</code><b>0.20</b><span>published · settles at this price</span></div>"
+            "<div><code>/api/v1/forecast</code><b>0.35</b><span>published · settles at this price</span></div>"
+            "<div class=\"bad\"><code>priceOf(payee, keccak(path))</code><b>on chain</b>"
+            "<span>a charge at any other amount reverts PriceMismatch</span></div>"
+            "</div>",
+            "<div>setPrice · priceListEnforced · quote()</div><div>19 contract tests for v3</div>"
+            "<div>live at tab402.amerb.com/api/menu</div>",
         ),
         "close": card(
-            "305 tests · 86 contract + 219 off-chain · all green",
+            "335 tests · 105 contract + 230 off-chain · all green",
             "tab402.amerb.com",
-            "A budget an agent can sub-delegate, bounded by the contract at settlement, with a ledger "
-            "an accountant can take away and a re-download that buys exactly one resource.",
+            "A budget an agent can sub-delegate, bounded by the contract at settlement, at a price the "
+            "contract publishes, with a ledger an accountant can take away.",
             "",
             "<div>live split: <b>97%</b> merchant · <b>3%</b> facilitator</div>"
             "<div>github.com/hhddyhiid/tab402</div><div>chain 44005 · tUSD8</div>",
@@ -343,8 +369,16 @@ def record() -> int:
         scroll("#lab-section")
         page.wait_for_selector(".lab-card", timeout=90000)
         page.wait_for_timeout(700)
-        cap("Five questions go to previewCharge() — the same checks, in the same order, as a charge.", 5.5)
-        cap("One base unit past a cap: refused, and the contract names the session that refuses.", 5.5)
+        cap("Nine questions go to quote() — the same checks, in the same order, as a charge, price included.", 5.0)
+        cap("One base unit past the published price: refused — and the answer carries the right price.", 5.0)
+        cap("Two sub-agents already spent 0.45 of their parent's 0.50: the parent refuses the next buy.", 5.0)
+
+        # 0:26 the menu
+        scroll("#menu-section")
+        page.wait_for_selector(".menu-card", timeout=60000)
+        page.wait_for_timeout(600)
+        cap("The price list is contract state: priceOf(payee, keccak256(path)), read from the tab.", 5.0)
+        cap("With it enforced, a charge settles at exactly this amount — or not at all.", 4.5)
 
         # 0:22 the tree
         scroll("#sessions-heading")
@@ -377,8 +411,8 @@ def record() -> int:
         page.goto(f"https://explorer-test.qday.info/tx/{SIBLING_TX}", wait_until="load")
         page.evaluate(CAPTION_JS)
         page.wait_for_timeout(3000)
-        cap("A sibling asks for 0.10 with 0.05 of its own left: the transaction is mined and reverts.", 6.0)
-        cap("0xfa0f3c69 = TotalCapExceeded(17, 100000, 500000) — the contract names the parent.", 6.0)
+        cap("A sub-agent asks for 0.20 with 0.05 left at its parent: mined, and reverted.", 6.0)
+        cap("WindowCapExceeded(7, 200000, 500000) — the contract names the parent, not the child.", 6.0)
 
         # 1:38 one payment buys one resource
         open_card("binding", 11.0)
@@ -395,6 +429,12 @@ def record() -> int:
         page.evaluate(CAPTION_JS)
         cap("No need to trust the merchant: /api/verify re-reads the receipt and both events from chain.", 5.0)
         cap("Same hash, three answers from chain: the transaction, the Charged event, its FeePaid.", 4.5)
+
+        # the price refusal, mined
+        page.goto(f"https://explorer-test.qday.info/tx/{PRICE_TX}", wait_until="load")
+        page.evaluate(CAPTION_JS)
+        page.wait_for_timeout(2500)
+        cap("0.30 offered for a resource published at 0.25: PriceMismatch, refused on chain.", 5.0)
 
         # 2:16 closing
         open_card("close", 9.5)

@@ -1,9 +1,9 @@
 {
   "resource": "/shop/signal",
-  "orderId": "0xc149c1366a0705a576f200979a45cda5a71bf86cf8157f8601cefbfb959c0295",
-  "tx": "0xedfa653e47d9fb0786bf7731ae17eb568f7240f3c8084bafe74befd45a61f71e",
+  "orderId": "0xdf6f40465f01df6d5fb4af5e8c953fec7435605f5743c490d7364433abf313ec",
+  "tx": "0x20677928b322b1202cb6ff0b1c3eb89fa2c70e4f00136b2804949b1c72952702",
   "amount": "1000",
-  "sessionId": 22,
+  "sessionId": 3,
   "body": null,
   "sameResource": {
     "status": 200,
@@ -13,6 +13,6 @@
     "resource": "/shop/quote",
     "status": 403,
     "error": "that order was paid for another resource",
-    "detail": "order 0xc149c1366a\u2026 bought /shop/signal; a re-download reads only what was paid for"
+    "detail": "order 0xdf6f40465f\u2026 bought /shop/signal; a re-download reads only what was paid for"
   }
 }

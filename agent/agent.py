@@ -176,8 +176,9 @@ class Agent:
         # Ask with the resource named: with the tab's price list enforced the amount alone is not
         # enough to clear the price gate, and the agent should refuse to sign rather than discover
         # the refusal after a gas-paying relay.
-        q = tab402.quote(self.tab, self.session_id, payee, price,
-                         tab402.resource_memo(_urlparse(challenge.get("resource") or "").path))
+        # the path the merchant's challenge names, falling back to the one we asked for
+        paid_path = _urlparse(accepts.get("resource") or resource).path or resource
+        q = tab402.quote(self.tab, self.session_id, payee, price, tab402.resource_memo(paid_path))
         code, failing = int(q["code"]), int(q["failing"])
         if code != 0 or price > cap:
             reason = tab402.REASON.get(code) or "amount above the remaining budget"

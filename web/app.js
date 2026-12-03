@@ -1220,7 +1220,7 @@
     }
     const list = Array.isArray(d.scenarios) ? d.scenarios : [];
     meta.textContent = list.length
-      ? list.length + " questions asked of block " + d.asOfBlock + " on chain " + d.chainId + " · previewCharge is a read, nothing was signed or spent"
+      ? list.length + " questions asked of block " + d.asOfBlock + " on chain " + d.chainId + " · quote() is a read, nothing was signed or spent"
       : "This tab has no session tree to ask about yet.";
     box.replaceChildren(...list.map((sc) => renderLabCard(sc, d)));
   }
