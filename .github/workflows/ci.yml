@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+      branches: [main]
+        pull_request:
+          workflow_dispatch:
+
+          concurrency:
+            group: ci-${{ github.ref }}
+              cancel-in-progress: true
+
+              jobs:
+                contracts:
+                    runs-on: ubuntu-latest
+                        steps:
+                              - uses: actions/checkout@v4
+                                      with:
+                                                submodules: recursive
+                                                      - uses: foundry-rs/foundry-toolchain@v1
+                                                              with:
+                                                                        version: stable
+                                                                              - run: forge build --sizes
+                                                                                      working-directory: contracts
+                                                                                            - run: forge test --no-match-path 'test/fork/*' -vv
+                                                                                                    working-directory: contracts
+                                                                                                    
+                                                                                                      offchain:
+                                                                                                          runs-on: ubuntu-latest
+                                                                                                              steps:
+                                                                                                                    - uses: actions/checkout@v4
+                                                                                                                          - uses: actions/setup-python@v5
+                                                                                                                                  with:
+                                                                                                                                            python-version: "3.12"
+                                                                                                                                                  - run: |
+                                                                                                                                                            python -m pip install --upgrade pip
+                                                                                                                                                                      python -m pip install -r requirements.txt pytest
+                                                                                                                                                                            - run: python -m pytest tests/test_server.py sdk/test_client.py sdk/test_merchant.py -q
+                                                                                                                                                                            
+                                                                                                                                                                              fork:
+                                                                                                                                                                                  runs-on: ubuntu-latest
+                                                                                                                                                                                      continue-on-error: true
+                                                                                                                                                                                          steps:
+                                                                                                                                                                                                - uses: actions/checkout@v4
+                                                                                                                                                                                                        with:
+                                                                                                                                                                                                                  submodules: recursive
+                                                                                                                                                                                                                        - uses: foundry-rs/foundry-toolchain@v1
+                                                                                                                                                                                                                                with:
+                                                                                                                                                                                                                                          version: stable
+                                                                                                                                                                                                                                                - run: forge test --match-path 'test/fork/*' -vv
+                                                                                                                                                                                                                                                        working-directory: contracts
+                                                                                                                                                                                                                                                        
