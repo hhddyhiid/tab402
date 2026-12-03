@@ -133,6 +133,88 @@ def _has_charged_event(rc: dict, session_id: int, payee: str, amount: int, order
     return False
 
 
+_CHARGED_MEMO_CACHE: dict[str, tuple[float, bytes | None]] = {}
+_CHARGED_MEMO_LOCK = threading.Lock()
+CHARGED_MEMO_TTL = 3600
+_CHARGED_BLOCK_CACHE: dict[int, int] = {}
+CHARGED_BLOCK_SPAN = 24  # blocks scanned around the settlement's timestamp
+
+
+def _charged_memo_for(session_id: int, payee: str, order_id: bytes,
+                      settled_at: int = 0) -> tuple[str, bytes | None]:
+    """What the contract itself says this order paid for: the memo of its `Charged` event.
+
+    `receiptOf` knows the payee, the amount and the fee, but not the resource. The memo does: the
+    session key signs it as part of the `Charge`, the contract emits it in `Charged`, and this
+    server's challenges set it to `keccak256(resource path)`. Reading it back is what makes
+    "one payment, one resource" a fact of the chain rather than a fact of this process's memory —
+    so a merchant whose quote store was lost or restarted still refuses to answer a second URL
+    with the first URL's payment.
+
+    The event is found by turning the settlement timestamp (also from `receiptOf`) into a block
+    number and querying a narrow window: a public RPC refuses a `eth_getLogs` range that wide.
+
+    Returns `("ok", memo)` when the log is there, `("none", None)` when the chain has no such
+    event, and `("error", None)` when the log could not be read at all. The two failures are kept
+    apart on purpose: a caller may fall back to its own record for `error`, never for `none`.
+    """
+    order_hex = "0x" + order_id.hex()
+    key = f"{int(session_id)}:{payee.lower()}:{order_hex}"
+    now = time.time()
+    with _CHARGED_MEMO_LOCK:
+        hit = _CHARGED_MEMO_CACHE.get(key)
+        if hit is not None and now - hit[0] < CHARGED_MEMO_TTL:
+            return ("ok", hit[1]) if hit[1] is not None else ("none", None)
+    if CHAIN is None:
+        return "error", None
+    first = DEPLOY_BLOCK if DEPLOY_BLOCK > 0 else 0
+    try:
+        latest = int(CHAIN.w3.eth.block_number)
+        if settled_at:
+            anchor = tab402.block_at_timestamp(CHAIN.w3, int(settled_at), first, latest,
+                                               _CHARGED_BLOCK_CACHE)
+        else:
+            anchor = latest
+        start = max(first, anchor - CHARGED_BLOCK_SPAN)
+        end = min(latest, anchor + CHARGED_BLOCK_SPAN)
+        logs = []
+        step = max(1, end - start + 1)
+        while True:  # halve the range if this node still refuses it
+            try:
+                logs = CHAIN.tab.events.Charged().get_logs(
+                    from_block=start, to_block=end,
+                    argument_filters={"sessionId": int(session_id), "payee": payee,
+                                      "orderId": order_id},
+                )
+                break
+            except Exception:
+                if step <= 1:
+                    raise
+                step = max(1, step // 4)
+                start = max(first, anchor - step // 2)
+                end = min(latest, anchor + step // 2)
+    except Exception as exc:
+        _warn("could not read the Charged log for order %s (%s)", order_hex[:12], _short(exc))
+        return "error", None
+    memo = None
+    for log in logs or []:
+        args = log.get("args") or {}
+        try:
+            if int(args["sessionId"]) != int(session_id):
+                continue
+            if str(args["payee"]).lower() != payee.lower():
+                continue
+            if bytes(args["orderId"]) != order_id:
+                continue
+            memo = bytes(args["memo"])
+        except Exception:
+            continue
+        break
+    with _CHARGED_MEMO_LOCK:
+        _CHARGED_MEMO_CACHE[key] = (now, memo)
+    return ("ok", memo) if memo is not None else ("none", None)
+
+
 def _sig_hash(signature: str) -> str:
     return hashlib.sha256(signature.encode("utf-8", "replace")).hexdigest()
 
@@ -2006,6 +2088,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(404, {"error": str(exc)})
             except Exception as exc:
                 return self._json(503, {"error": "could not read that tab", "detail": _short(exc)})
+        if path == "/api/export/contract":
+            # The shape of the export, served so a client can code against it without a sample:
+            # field names, types, the CSV column order, the status codes and the invariants.
+            if not _challenge_rate_ok("export-contract:" + _client_ip(self), limit=60, window=60):
+                return self._json(429, {"error": "too many contract reads from this address"})
+            return self._json(200, audit_export.contract())
         if path == "/api/export":
             if not _challenge_rate_ok("export:" + _client_ip(self), limit=30, window=60):
                 return self._json(429, {"error": "too many export requests from this address"})
@@ -2028,7 +2116,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not snapshot.get("deployed", True):
                     return self._json(404, {"error": "no tab at that address on this chain"})
                 charges, fees = _tab_logs(address, from_block, to_block)
-                export = audit_export.ledger(snapshot, charges, fees)
+                export = audit_export.ledger(
+                    snapshot, charges, fees,
+                    chain_id=CHAIN.w3.eth.chain_id if CHAIN else 0,
+                    window={"from": from_block, "to": to_block},
+                )
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)})
             except LookupError as exc:
@@ -2301,7 +2393,7 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 # recorded as settled but no body cached (the data read failed on the first try):
                 # rebuild it now, instead of answering "pending" for a transaction that is mined
-                if settled and self._rebuild_from_chain(path, order_hex, session_id) is not None:
+                if settled and self._rebuild_from_chain(path, order_hex, session_id) is None:
                     return
                 if self._serve_if_pending(
                     order_hex, path, price, session_id, payee, amount, order_id, signature
@@ -2466,10 +2558,38 @@ class Handler(BaseHTTPRequestHandler):
                 200, result["body"],
                 {"X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(result["receipt"]).encode()).decode()},
             )
+        # 2b. the order record itself may name a different resource: that is not a recovery
+        entry = QUOTES.entry(order_hex)
+        if entry is not None:
+            bound = entry.get("resource")
+            if bound not in (None, path):
+                return self._json(403, {
+                    "error": "that order was settled for another resource",
+                    "detail": f"order {order_hex[:12]}… paid for {bound}; a re-download reads the "
+                              f"resource that was paid for, never a second one",
+                    "resource": bound,
+                })
+            if entry.get("sessionId") is not None and int(entry["sessionId"]) != session_id:
+                return self._json(403, {
+                    "error": "this order was settled by another session",
+                    "detail": "recover with the session that paid for it",
+                })
         # 3. the answer may have been lost after the charge landed: the chain knows
         rebuilt = self._rebuild_from_chain(path, order_hex, session_id)
-        if rebuilt is not None:
-            return rebuilt
+        if rebuilt is None:
+            return  # `_rebuild_from_chain` already wrote the 200
+        if rebuilt == "foreign-resource":
+            return self._json(403, {
+                "error": "that order was paid for another resource",
+                "detail": ("the payment is bound to a different resource: the session key signed "
+                           "memo = keccak256(path) for the path it bought, and the Charged event "
+                           "on chain keeps that binding"),
+            })
+        if rebuilt == "unreadable":
+            return self._json(503, {
+                "error": "the merchant cannot check that order right now; nothing was charged again",
+                "detail": "retry the re-download in a moment",
+            })
         # 4. a broadcast this order is still waiting on: say so, with the same order id, so the
         # client retries the recovery instead of taking a fresh quote and paying a second time
         pending = QUOTES.pending_tx(order_hex)
@@ -2537,44 +2657,61 @@ class Handler(BaseHTTPRequestHandler):
         )
         return True
 
-    def _rebuild_from_chain(self, path: str, order_hex: str, session_id: int):
+    def _rebuild_from_chain(self, path: str, order_hex: str, session_id: int) -> str | None:
         """Deliver a body the chain says was paid, even if the cached answer was lost.
 
-        `receiptOf` is the authority: a stored receipt from this session, for this order id, paid
-        to this merchant at no less than the catalogue price of `path`. The caller has already
-        proved it holds the session key. The local quote, when it survived, may only make the test
-        stricter (it names the resource and the price that was quoted).
+        Three things must agree before anything is delivered, and each one answers a different
+        question. `receiptOf` says this session paid this merchant for this order id. The `Charged`
+        log says *which resource* that payment bought: its memo is `keccak256(path)`, signed by the
+        session key and emitted by the contract. The local quote, when it survived, may only make
+        the test stricter.
+
+        The memo is what closes "buy A, re-download B": an order paid for one path cannot be
+        redeemed for another even when the store has no record of it and the other path happens to
+        cost the same, because the chain itself carries the binding.
+
+        Returns `None` when the body was delivered, otherwise a reason code — `foreign-resource`
+        (the payment is bound to another path), `not-paid` (no sale this server can see) or
+        `unreadable` (the chain could not be asked and no local record fills the gap).
         """
         entry = QUOTES.entry(order_hex)
         if entry is not None:
             if entry.get("resource") != path:
-                return None
+                return "foreign-resource"
             if entry.get("sessionId") is not None and int(entry["sessionId"]) != int(session_id):
-                return None
+                return "foreign-resource"
         order_id = bytes.fromhex(order_hex.removeprefix("0x"))
         try:
             r = CHAIN.tab.functions.receiptOf(int(session_id), order_id).call()
             amount, fee = int(r[2]), int(r[3])
         except Exception:
-            return None
+            return "unreadable"
         if amount <= 0:
-            return None  # no stored receipt: nothing was settled under this order
+            return "not-paid"  # no stored receipt: nothing was settled under this order
         if str(r[0]).lower() != MERCHANT_ADDRESS.lower():
-            return None  # not our sale: anyone can call charge() with an order id we issued
-        catalogue = int(RESOURCES[path]["price"])
+            return "not-paid"  # not our sale: anyone can call charge() with an order id we issued
+        # 1. The chain's own resource binding: the memo of the `Charged` event for this order.
+        #    Read only when the local record cannot answer (a lost store): when the order record is
+        #    there, it already names the resource, and a chain round trip would only cost latency.
         if entry is None:
-            # The memo that binds a charge to one resource lives in the `Charged` log, not in
-            # `receiptOf`, so a store that lost the entry cannot prove which resource this sale was
-            # for. Accept only an exact catalogue payment, and record the order below so the same
-            # receipt cannot then be redeemed for a second resource.
-            if amount != catalogue:
-                return None
+            state, chain_memo = _charged_memo_for(session_id, r[0], order_id, int(r[4]))
+            if state == "none":
+                # receiptOf holds an amount, yet the tab never emitted Charged for it: not a sale
+                # this server can reason about, so nothing is delivered.
+                return "not-paid"
+            if state == "error":
+                # with no local record and no log, nothing proves which resource was bought
+                return "unreadable"
+            if chain_memo != tab402.resource_memo(path):
+                return "foreign-resource"  # paid for another resource
+            binding = "memo keccak256(path) verified in the Charged event"
         else:
-            floor = catalogue
-            if entry.get("price"):
-                floor = max(floor, int(entry["price"]))
-            if amount < floor:
-                return None
+            chain_memo = None
+            binding = "merchant's own order record (the order was quoted for this path)"
+        catalogue = int(RESOURCES[path]["price"])
+        floor = catalogue if entry is None else max(catalogue, int(entry.get("price") or 0))
+        if amount < floor:
+            return "not-paid"
         receipt = {
             "scheme": "tab402-exact",
             "network": NETWORK,
@@ -2585,14 +2722,18 @@ class Handler(BaseHTTPRequestHandler):
             "merchantAmount": str(amount - fee),
             "orderId": order_hex,
             "settledAt": int(r[4]),
+            "memo": "0x" + chain_memo.hex() if chain_memo is not None else None,
+            "resourceBinding": binding,
             "recovered": "rebuilt from receiptOf after a lost response",
         }
         # the entry bound this sale to one resource: if two recoveries raced, only the one that
         # wrote the entry (or asked for the same resource) may deliver
         if not QUOTES.adopt(order_hex, receipt, path, amount, session_id):
-            return None
+            return "foreign-resource"
         # `_deliver_paid` writes the response, so the caller must not fall through to a 402
-        return self._deliver_paid(order_hex, path, receipt, None, "", session_id)
+        self._deliver_paid(order_hex, path, receipt, None, "", session_id)
+        return None
+
     def _receipt_or_none(self, tx_hash: str) -> dict | None:
         try:
             return CHAIN.w3.eth.get_transaction_receipt(tx_hash)

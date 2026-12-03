@@ -92,6 +92,9 @@ class FakeChain(Chain):
         self.receipts[(int(session_id), bytes(order_id))] = {
             "payee": payee, "signer": self.session_key(session_id), "amount": amount,
             "fee": fee, "settledAt": int(time.time()),
+            # the real chain carries the resource binding in the `Charged` memo; a fake that left
+            # it out would let a test pass on a rule the deployed merchant never enforces
+            "memo": "0x" + bytes(memo).hex(),
         }
         return {
             "success": True, "network": "qday-aevum-44005",
@@ -466,7 +469,42 @@ class MerchantTest(unittest.TestCase):
         proof = tab402.sign_refetch(SESSION_KEY, TAB, CHAIN_ID, 5, order)
         status, _, body = get(self.server.base + "/other", {"X-PAYMENT-REFETCH": _b64(proof)})
         self.assertEqual(status, 403)
-        self.assertIn("not paid for this resource", body["error"])
+        self.assertIn("another resource", body["error"])
+
+    def test_a_re_download_cannot_unlock_a_second_route_at_the_same_price(self):
+        """The dangerous case is not a cheaper route: it is one that costs exactly the same.
+
+        Before the memo binding, the chain record was matched by amount alone, so a merchant with
+        two routes at one price handed the second one's data to whoever paid for the first. The
+        order's `Charged` memo is `keccak256(path)`, so the binding survives even with no cache.
+        """
+        self.merchant.price("/same-price", "0.001")     # exactly what /quote costs
+        terms = self.challenge()
+        self.pay(terms)
+        self.merchant.store._entries.clear()             # a restart: no order record at all
+        order = bytes.fromhex(terms["orderId"][2:])
+        proof = tab402.sign_refetch(SESSION_KEY, TAB, CHAIN_ID, 5, order)
+        status, _, body = get(self.server.base + "/same-price", {"X-PAYMENT-REFETCH": _b64(proof)})
+        self.assertEqual(status, 403)
+        self.assertIn("another resource", body["error"])
+        # …and the resource that was actually paid for still recovers, no second charge
+        status, headers, body = get(self.server.base + "/quote", {"X-PAYMENT-REFETCH": _b64(proof)})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["pair"], "TUSD8/USDT")
+        self.assertEqual(len(self.chain.settlements), 1)
+
+    def test_a_re_download_without_a_memo_or_a_record_is_refused(self):
+        """An adapter that cannot read logs gives no proof of the resource: refuse, do not guess."""
+        terms = self.challenge()
+        self.pay(terms)
+        self.merchant.store._entries.clear()
+        key = (5, bytes.fromhex(terms["orderId"][2:]))
+        self.chain.receipts[key].pop("memo")
+        proof = tab402.sign_refetch(SESSION_KEY, TAB, CHAIN_ID, 5, bytes.fromhex(terms["orderId"][2:]))
+        status, _, body = get(self.server.base + "/quote", {"X-PAYMENT-REFETCH": _b64(proof)})
+        self.assertEqual(status, 403)
+        self.assertIn("cannot prove which resource", body["error"])
+        self.assertEqual(len(self.chain.settlements), 1)
 
     def test_duplicate_response_headers_and_write_are_preserved(self):
         def two_cookies(environ, start_response):
@@ -490,6 +528,60 @@ class MerchantTest(unittest.TestCase):
         self.assertEqual(body["ok"], 1)
         self.assertIn("receipt", body)
         self.assertEqual(cookies, ["a=1; Path=/", "b=2; Path=/"])
+
+    def test_write_and_yields_keep_the_order_the_application_sent_them(self):
+        """PEP 3333: `write()` output goes out where it was written, not before every yielded chunk.
+
+        A handler that flushes a first field with `write()` and streams the rest would otherwise
+        hand the buyer a body with its pieces in the wrong order — a corrupt paid answer that no
+        header could warn about.
+        """
+        def interleaved(environ, start_response):
+            write = start_response("200 OK", [("content-type", "application/json")])
+
+            def generate():
+                yield b'{"a": '
+                write(b"1")
+                yield b', "b": 2}'
+
+            return generate()
+
+        server = Server(self.merchant, app=interleaved)
+        self.addCleanup(server.close)
+        status, headers, _ = get(server.base + "/quote")
+        self.assertEqual(status, 402)
+        terms = _terms(headers)
+        req = urllib.request.Request(server.base + "/quote", headers={
+            "user-agent": "tab402-test/1.0", "X-PAYMENT": self.buyer.payment(terms)})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            body = json.loads(resp.read())
+        self.assertEqual(body["a"], 1)
+        self.assertEqual(body["b"], 2)
+
+    def test_a_handler_header_never_becomes_a_duplicate_of_the_middlewares_own(self):
+        """One header name, one value — except `set-cookie`, which is legitimately a list.
+
+        The middleware adds `content-length`, `content-type` and `cache-control`. A handler that
+        also sets `cache-control` must not leave two of them in the response: a strict client (and
+        any cache in between) treats a duplicated single-valued header as a protocol error.
+        """
+        def chatty(environ, start_response):
+            body = json.dumps({"ok": 1}).encode()
+            start_response("200 OK", [("content-type", "application/json"),
+                                      ("cache-control", "public, max-age=600"),
+                                      ("content-length", str(len(body)))])
+            return [body]
+
+        server = Server(self.merchant, app=chatty)
+        self.addCleanup(server.close)
+        status, headers, _ = get(server.base + "/quote")
+        terms = _terms(headers)
+        req = urllib.request.Request(server.base + "/quote", headers={
+            "user-agent": "tab402-test/1.0", "X-PAYMENT": self.buyer.payment(terms)})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            self.assertEqual(len(resp.headers.get_all("content-type") or []), 1)
+            self.assertEqual(len(resp.headers.get_all("content-length") or []), 1)
+            self.assertEqual(resp.headers.get_all("cache-control"), ["no-store"])
 
     def test_an_unknown_settlement_outcome_keeps_the_order_reserved(self):
         self.chain.settle_raises = True

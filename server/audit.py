@@ -19,6 +19,9 @@ from decimal import Decimal
 DECIMALS = 6
 _SCALE = Decimal(10) ** DECIMALS
 
+CONTRACT_NAME = "tab402.audit-export"
+CONTRACT_VERSION = "1.0"
+
 CSV_COLUMNS = [
     "block",
     "tx",
@@ -39,7 +42,8 @@ def tusd8(value: int) -> str:
     return str((Decimal(int(value)) / _SCALE).quantize(Decimal("0.000001")))
 
 
-def ledger(snapshot: dict, charges: list[dict], fees: list[dict]) -> dict:
+def ledger(snapshot: dict, charges: list[dict], fees: list[dict], chain_id: int = 0,
+          window: dict | None = None) -> dict:
     """Join settlements to their fee events and to the session tree.
 
     A charge with no `FeePaid` row is exported with a zero fee and flagged in `unmatchedFee`, not
@@ -107,10 +111,13 @@ def ledger(snapshot: dict, charges: list[dict], fees: list[dict]) -> dict:
     totals.update({f"{k}Tusd8": tusd8(v) for k, v in totals.items() if k != "charges"})
 
     return {
+        "contract": {"name": CONTRACT_NAME, "version": CONTRACT_VERSION,
+                     "csvColumns": CSV_COLUMNS},
         "tab": snapshot.get("address", ""),
         "owner": snapshot.get("owner", ""),
         "token": snapshot.get("token", ""),
         "tokenSymbol": snapshot.get("tokenSymbol", "tUSD8"),
+        "chainId": int(chain_id or snapshot.get("chainId", 0)),
         "feeBps": snapshot.get("feeBps", 0),
         "asOfBlock": snapshot.get("asOfBlock", 0),
         "sessionCount": snapshot.get("sessionCount", len(sessions)),
@@ -137,6 +144,7 @@ def ledger(snapshot: dict, charges: list[dict], fees: list[dict]) -> dict:
         "perSession": list(per_session.values()),
         "totals": totals,
         "unmatchedFee": unmatched_fee,
+        "window": window or {},
         "note": (
             "Every row is a Charge event the tab emitted, joined to its FeePaid event by transaction hash. "
             "Amounts are tUSD8 base units (6 decimals) and their decimal form; net = gross - fee. "
@@ -173,3 +181,147 @@ def _tx_url(tx: str) -> str:
     if not tx:
         return ""
     return f"https://explorer-test.qday.info/tx/{tx}"
+
+
+# ---------------------------------------------------------------------------
+# the contract
+# ---------------------------------------------------------------------------
+# A judge (or an accountant's script) should not have to run the export to know its shape. The
+# schema below is what `/api/export/contract` serves and what `tests/test_export_contract.py`
+# checks the live payload against: field names, types and required-ness are a promise, and a
+# change to any of them has to bump CONTRACT_VERSION.
+_COUNT = {"type": "integer", "minimum": 0}
+_MONEY = {"type": "integer", "minimum": 0, "description": "tUSD8 base units (6 decimals)"}
+_DECIMAL = {"type": "string", "pattern": r"^-?[0-9]+\.[0-9]{6}$",
+            "description": "the same figure as a fixed 6-decimal string"}
+
+_CHARGE = {
+    "type": "object",
+    "required": ["block", "tx", "session", "payee", "gross", "fee", "net", "orderId", "memo",
+                 "signer", "grossTusd8", "feeTusd8", "netTusd8", "explorer"],
+    "properties": {
+        "block": {"type": "integer", "minimum": 0},
+        "tx": {"type": "string", "description": "transaction hash, 0x + 64 hex"},
+        "session": {"type": "integer", "minimum": 0},
+        "sessionLabel": {"type": "string"},
+        "payee": {"type": "string"},
+        "signer": {"type": "string"},
+        "orderId": {"type": "string"},
+        "memo": {"type": "string"},
+        "gross": _MONEY, "fee": _MONEY, "net": _MONEY,
+        "grossTusd8": _DECIMAL, "feeTusd8": _DECIMAL, "netTusd8": _DECIMAL,
+        "windowSpent": _MONEY, "totalSpent": _MONEY,
+        "explorer": {"type": "string"},
+    },
+    "additionalProperties": False,
+}
+
+_SESSION = {
+    "type": "object",
+    "required": ["id", "parent", "depth", "perChargeCap", "windowCap", "totalCap",
+                 "windowSpent", "totalSpent", "expiresAt", "active", "live"],
+    "properties": {
+        "id": {"type": "integer", "minimum": 0},
+        "parent": {"type": "integer", "minimum": 0},
+        "depth": {"type": "integer", "minimum": 0},
+        "key": {"type": "string"},
+        "label": {"type": "string"},
+        "perChargeCap": _MONEY, "windowCap": _MONEY, "totalCap": _MONEY,
+        "windowSpent": _MONEY, "totalSpent": _MONEY,
+        "expiresAt": {"type": "integer", "minimum": 0},
+        "active": {"type": "boolean"},
+        "live": {"type": "boolean"},
+        "status": {"type": "string"},
+    },
+    "additionalProperties": False,
+}
+
+_SUBTOTAL = {
+    "type": "object",
+    "required": ["session", "charges", "gross", "fee", "net"],
+    "properties": {
+        "session": {"type": "integer", "minimum": 0},
+        "label": {"type": "string"},
+        "charges": _COUNT, "gross": _MONEY, "fee": _MONEY, "net": _MONEY,
+        "grossTusd8": _DECIMAL, "feeTusd8": _DECIMAL, "netTusd8": _DECIMAL,
+    },
+    "additionalProperties": False,
+}
+
+_TOTALS = {
+    "type": "object",
+    "required": ["charges", "gross", "fee", "net", "grossTusd8", "feeTusd8", "netTusd8"],
+    "properties": {
+        "charges": _COUNT, "gross": _MONEY, "fee": _MONEY, "net": _MONEY,
+        "grossTusd8": _DECIMAL, "feeTusd8": _DECIMAL, "netTusd8": _DECIMAL,
+    },
+    "additionalProperties": False,
+}
+
+EXPORT_SCHEMA = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://tab402.amerb.com/api/export/contract",
+    "title": f"{CONTRACT_NAME} {CONTRACT_VERSION}",
+    "type": "object",
+    "required": ["contract", "tab", "token", "chainId", "asOfBlock", "charges", "perSession",
+                 "totals", "unmatchedFee", "sessions"],
+    "properties": {
+        "contract": {
+            "type": "object",
+            "required": ["name", "version", "csvColumns"],
+            "properties": {
+                "name": {"const": CONTRACT_NAME},
+                "version": {"const": CONTRACT_VERSION},
+                "csvColumns": {"type": "array", "items": {"type": "string"},
+                               "const": CSV_COLUMNS},
+            },
+            "additionalProperties": False,
+        },
+        "tab": {"type": "string"},
+        "owner": {"type": "string"},
+        "token": {"type": "string"},
+        "tokenSymbol": {"type": "string"},
+        "chainId": {"type": "integer"},
+        "feeBps": {"type": "integer", "minimum": 0},
+        "asOfBlock": {"type": "integer", "minimum": 0},
+        "sessionCount": {"type": "integer", "minimum": 0},
+        "sessions": {"type": "array", "items": _SESSION},
+        "charges": {"type": "array", "items": _CHARGE},
+        "perSession": {"type": "array", "items": _SUBTOTAL},
+        "totals": _TOTALS,
+        "unmatchedFee": {"type": "array", "items": {"type": "string"},
+                         "description": "transaction hashes whose FeePaid row was missing"},
+        "note": {"type": "string"},
+        "window": {"type": "object"},
+    },
+    "additionalProperties": True,
+    "x-status": {
+        "200": "the ledger (JSON, or CSV when format=csv)",
+        "400": "address is not 0x-hex, format is not json|csv, or from/to are not block numbers",
+        "404": "no tab at that address on this chain",
+        "429": "more than 30 exports a minute from one address",
+        "503": "the chain could not be read",
+    },
+    "x-csv-columns": CSV_COLUMNS,
+    "x-invariants": [
+        "totals.gross = sum(charges[].gross), totals.fee = sum(charges[].fee), "
+        "totals.net = sum(charges[].net)",
+        "charges[].net = charges[].gross - charges[].fee",
+        "perSession[] aggregates exactly the charges of its session",
+        "a charge with no FeePaid row is exported with fee 0 and its tx listed in unmatchedFee",
+        "the CSV has one row per charge, in the same order, with the columns in @x-csv-columns",
+    ],
+}
+
+
+def contract() -> dict:
+    """The served contract: the schema plus the few facts a client needs before parsing."""
+    return {
+        "name": CONTRACT_NAME,
+        "version": CONTRACT_VERSION,
+        "json": "/api/export?address=0x…",
+        "csv": "/api/export?address=0x…&format=csv",
+        "csvColumns": CSV_COLUMNS,
+        "decimals": DECIMALS,
+        "schema": EXPORT_SCHEMA,
+    }

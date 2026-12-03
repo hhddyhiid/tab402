@@ -242,6 +242,21 @@ exported with a zero fee and listed in `unmatchedFee` rather than dropped — an
 gap is worse than no export. `server/audit.py` is a pure function over (snapshot, charges, fees) so
 the joining and the decimal formatting are tested without an RPC (`tests/test_audit.py`, 11 tests).
 
+The shape is a **contract**, not a convention: `GET /api/export/contract` serves the JSON Schema
+(`server/audit.EXPORT_SCHEMA`) with the field names and types, the CSV column order, the status codes
+(`200` ledger, `400` bad address/format/range, `404` no tab there, `429` rate limit, `503` chain
+unreadable) and the invariants — totals are the sums of the rows, `net = gross - fee` per row, and
+every charge appears exactly once. `tests/test_export_contract.py` (13 tests) validates real payloads
+against that schema, so a renamed field fails the suite instead of silently breaking someone's
+spreadsheet.
+
+```
+$ curl -s https://tab402.amerb.com/api/export/contract | head -20
+{ "name": "tab402.audit-export", "version": "1.0",
+  "csvColumns": ["block","tx","session","payee","gross_tusd8","fee_tusd8","net_tusd8",
+                 "order_id","memo","signer","explorer"], "decimals": 6, "schema": { … } }
+```
+
 ### Start from a policy, not a blank form
 
 `policies/` holds five reviewable session templates — a research agent, the narrower sub-agent it
@@ -414,7 +429,8 @@ revocation races, and what the list does not cover.
 | Fee cannot be abused | capped at 500 bps in the contract, charged on the gross amount, and `facilitator` must be non-zero whenever the rate is |
 | Signature cannot be replayed | `orderUsed[sessionId][orderId]`; the merchant also issues and remembers each order id and answers an identical retry with the stored receipt instead of charging again |
 | A paid body cannot be read by a bystander | the `charge` signature is public calldata, so the merchant never unlocks a stored body on it alone: a retry must also carry `X-PAYMENT-REFETCH`, a short-lived `Refetch(sessionId, orderId, issuedAt)` signature from the session key (EOA or ERC-1271). The SDK and the agent add it automatically |
-| A payment survives a merchant restart | claimed and settled orders (with their receipts) are written to a small state file (`TAB402_STATE_DIR`, default `.tab402-state/`) **before** the paid data is read, so a restart — or an RPC failure — after settlement still delivers the data and answers a retry. If even that answer is lost, the merchant rebuilds it from `receiptOf` on chain — and only when that receipt names this merchant as the payee, covers the quoted price, and (when the local record is gone) matches the price exactly, because anyone may call `charge()` with an order id the merchant issued |
+| One payment buys one resource, not the whole catalogue | the signed memo is `keccak256(path)` and the contract emits it in `Charged`; a re-download answers only for the path that was paid for. The merchant's order record names it (403 when it disagrees), and when that record is gone the `Charged` memo is read back from the chain — so buying A and re-downloading B is refused even when A and B cost exactly the same, and an adapter that cannot show a memo is refused rather than matched by price |
+| A payment survives a merchant restart | claimed and settled orders (with their receipts) are written to a small state file (`TAB402_STATE_DIR`, default `.tab402-state/`) **before** the paid data is read, so a restart — or an RPC failure — after settlement still delivers the data and answers a retry. If even that answer is lost, the merchant rebuilds it from `receiptOf` on chain — and only when that receipt names this merchant as the payee, covers the quoted price, and its `Charged` memo names this resource |
 | A settlement is never lost to a failing data source | the charge lands, then the data is read: a failing read answers `200` with the receipt, `dataUnavailable` and no cached body, and the same order can be re-downloaded with `X-PAYMENT-REFETCH` until the source recovers — instead of a dropped connection that hides a completed payment |
 | The merchant's own bookkeeping cannot silently lose money | a claim that cannot be written to disk is rolled back and refused (503, `charged: false`) **before** any chain call; records written after a charge keep serving from memory, are logged and flagged `durable: false`, reported by `/healthz`; a corrupt state file is kept aside, never overwritten |
 | A retry never turns into a second payment | a retry of an order whose transaction is still in flight is answered with `settlement pending` **and the same order id** (a new quote would invite a second payment), the quote stays claimed until the broadcast resolves, and the SDK/agent report `SettlementUnknown` with the URL and order id to recover instead of treating the pending answer as a refusal |
@@ -618,17 +634,25 @@ suite had then; the current suite is 86).
  1 scripted test proving that handler settles, delegates and freezes for real
  3 tests passed (fork of live Aevum: real tUSD8, real EntryPoint, real chain id)
 110 tests passed (merchant server: quote binding, replay + re-download proof, lost-response recovery, restart durability, settlement-before-delivery, store write failures, pending-tx revert release, ERC-1271, HTTP, verifier, fee pairing, receipt/payee/amount checks on a rebuilt body, HEAD probes, the read-only tab inspector and its single-flight cache, the visitor session endpoint and the browser-signable challenge, the policy lab's scenario selection and its two endpoints, the sibling-overdraw scenario)
+117 tests passed (merchant server, current: the above plus six on the re-download's resource binding and one more on a rebuilt body's price floor)
+11 tests passed (the audit export as a pure function: block order, fee join by transaction hash, six-decimal formatting, the missing-fee row flagged, the subtotals reconciled)
+13 tests passed (the `/api/export` contract: the served schema validates a real payload, the totals are the sums, the CSV header and row order are the contract's, an empty tab is still valid, and `/api/export/contract` answers without a chain)
+13 tests passed (policy templates: a child is never wider, longer or richer than its parent, and the CLI names the field that breaks)
 28 tests passed (Python SDK client: strict terms, live-session discovery, preflight, quote split, SettlementUnknown and DeliveryIncomplete carrying a recoverable order)
-33 tests passed (Python SDK merchant: the 402 terms, EIP-712 and wrong-key refusal, the contract's refusal passed through, one settlement per order under concurrency, a body readable only by the session that paid, re-download proof and the chain rebuild behind it, handler failure after a charge, duplicate headers and write(), real client paying the middleware over HTTP)
+37 tests passed (Python SDK merchant: the 402 terms, EIP-712 and wrong-key refusal, the contract's refusal passed through, one settlement per order under concurrency, a body readable only by the session that paid, re-download proof and the chain rebuild behind it, a re-download that cannot unlock a second route at the same price, `write()` order and duplicate headers, handler failure after a charge, the real client paying the middleware over HTTP)
 ```
 
-**86 contract + 134 server (110 + 11 audit-export + 13 policy-template) + 28 client SDK + 33 merchant SDK = 281 tests.**
+**86 contract + 219 off-chain (117 server + 11 audit-export + 13 export-contract + 13 policy-template + 28 client SDK + 37 merchant SDK) = 305 tests.**
 
 `tests/test_server.py`, `sdk/test_client.py` and `sdk/test_merchant.py` need no chain and no network
 beyond localhost:
 
 ```bash
+make test-py                         # all six off-chain suites (219)
 python3 tests/test_server.py        # merchant: retries, the re-download proof, restarts
+python3 tests/test_audit.py         # the ledger as a pure function
+python3 tests/test_export_contract.py   # /api/export against its published contract
+python3 tests/test_policies.py      # session templates
 python3 sdk/test_client.py          # client: strict terms, discovery, what the merchant verifies
 python3 sdk/test_merchant.py        # merchant SDK: the same flow as a ten-line integration
 ```
@@ -674,7 +698,7 @@ test with them), so the suite is not passing vacuously. `make test` runs them in
 | 2. Demo and verifiable on-chain activity | the lab's verdicts are re-asked from chain on every visit, so the demo cannot drift from the deployment; 5 settled charges (1.25 tUSD8 gross, 0.0375 fee) plus deployment, revoke and withdraw in the main run; 4 **mined refusals** in the adversarial run, 1 more for the sibling overdraw (status 0, `TotalCapExceeded` on the parent); every hash links to the explorer; `/api/verify` re-reads the receipt, the `Charged` and the `FeePaid` events (paired per charge) from chain |
 | 3. Documentation | this README, `docs/ARCHITECTURE.md` (sequence + state machine + failure table), `docs/AUDIT_REPORT.md`, `docs/DEMO_SCRIPT.md`, `docs/SUBMISSION.md`, the env-var table in §5 and `ops/verify_create2.py` (source ↔ deployment check) |
 | 4. Innovation | spending *mandates* with hierarchical delegation (agent sub-contracts part of its budget), an identity-verified payee set, and a facilitator fee split inside the settlement — not a plain checkout template; a ten-line merchant SDK so an ordinary API can become a paid resource |
-| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, ERC-1271, an ERC-8004 identity adapter, on-chain receipts, merchant relayer so the agent needs no gas, 86 contract tests (six of them invariants over a fuzzed handler) plus 195 off-chain tests (281 in total) |
+| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, ERC-1271, an ERC-8004 identity adapter, on-chain receipts, merchant relayer so the agent needs no gas, 86 contract tests (six of them invariants over a fuzzed handler) plus 219 off-chain tests (305 in total) |
 | 6. Real-world utility | metered API billing for agents: the buyer is a program, the seller is an API, the risk is a leaked key. The 97/3 split is **live**, not a slide: the collector holds exactly the fees of the recorded run, so the operator's revenue is on chain and auditable. A three-line Python **buyer** SDK lets any agent pay; a merchant-side SDK that turns an endpoint into a paid one is roadmap item 4 (§9) |
 | 7. Safety and controls | caps, expiry, allowlist, payee identity registry, instant revocation, least privilege, audit events + on-chain receipts, no lock-up, documented limits; the invariants above assert them over random sequences instead of a few examples; the site never holds a visitor's key |
 
@@ -774,7 +798,43 @@ contract:
 - **The budget bar a judge can see**: the inspector already drew each session's remaining window; the
   export links now sit beside it, so "what is left" and "what was actually paid" are one click apart.
 
-Tests after this round: **281** (86 contract + 134 server + 61 SDK), all green.
+Tests after this round: **281** (86 contract + 134 server + 61 SDK), all green — superseded by §13 the
+same day.
+
+## 13. What changed on 3 Dec 2026 (third review round: the two findings, and the numbers)
+
+A judge who read the repository line by line (not just the page) named two defects worth 1–1.5 points
+each on a 100-point sheet, plus a documentation problem. All three are closed, and the counts this
+page prints now come from the suite itself.
+
+1. **A paid order could be re-downloaded as a different resource.** `receiptOf` names the payee, the
+   amount and the fee — not the resource — so the recovery path matched a receipt to a route by
+   amount alone. When two routes cost the same, that handed the second one's data to whoever paid
+   for the first: buy A, wipe the merchant's cache, read B. The `Charge` memo was already
+   `keccak256(path)`, signed by the session key and emitted in `Charged`; the fix is to *read it
+   back* and refuse a mismatch. A recovery now succeeds only when the chain says the payment was for
+   this path (or the merchant's own order record does, and the chain cannot be asked).
+   `ReceiptOf`'s `settledAt` locates the block by binary search over headers, so the log query stays
+   a few dozen blocks wide — this RPC refuses `eth_getLogs` ranges over 1,000 blocks.
+   **Six server tests, three SDK tests**, including the exact shape that used to pass: two routes at
+   one price, no cached body, no order record, 403.
+2. **The WSGI shim corrupted a paid answer and could duplicate a header.** `write()` output was
+   collected separately and sent before every yielded chunk, so a streamed body came out in the
+   wrong order; and a handler's `cache-control` survived next to the middleware's own, sending the
+   same header twice. One ordered buffer for both kinds of bytes, and one line per header name
+   except `set-cookie` (which is a list by design). **Three SDK tests**, two of them written before
+   the fix and failing on it.
+3. **`/api/export` is now a contract, not just an endpoint.** `server/audit.EXPORT_SCHEMA` is served
+   at `GET /api/export/contract`: field names, types, the CSV column order, the status codes and the
+   arithmetic invariants (totals are the sums; each row's net is gross minus fee; a charge without a
+   fee row is exported with fee 0 and named in `unmatchedFee`). **13 tests** validate real payloads
+   against it, including a comma in a label and an empty tab.
+4. **One test count, everywhere.** README, `TEST_REPORT.md`, `docs/DEMO_SCRIPT.md`, the video's
+   closing card and the DoraHacks description all say 305 = 86 contract + 219 off-chain, and
+   `make test-py` now runs all six off-chain suites (it used to run two of them, which is how the
+   drift started).
+
+Tests after this round: **305** (86 contract + 219 off-chain), all green.
 
 ## 12. What changed in v2 (29 Nov 2026)
 

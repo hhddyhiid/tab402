@@ -431,6 +431,7 @@ class PaidDeliveryTest(unittest.TestCase):
 
     def setUp(self):
         merchant.QUOTES = merchant.Quotes()
+        merchant._CHARGED_MEMO_CACHE.clear()
         self._dataset = merchant.dataset
         self.addCleanup(setattr, merchant, "dataset", self._dataset)
         self.order = "0x" + "77" * 32
@@ -478,11 +479,26 @@ class PaidDeliveryTest(unittest.TestCase):
         self.assertTrue(seen["entry"]["used"])
         self.assertEqual(seen["entry"]["settled"]["txHash"], "0x" + "55" * 32)
 
-    def _chain_with_receipt(self, row) -> SimpleNamespace:
+    def _chain_with_receipt(self, row, memo: bytes | None = None, logs_readable: bool = True) -> SimpleNamespace:
+        """`receiptOf` plus the `Charged` log: the two halves of a chain's own sale record."""
+        order_id = bytes.fromhex(self.order[2:])
+        if memo is None:
+            memo = tab402.resource_memo(RESOURCE)
+
+        class Charged:
+            def get_logs(self, **_kwargs):
+                if not logs_readable:
+                    raise RuntimeError("log query failed")
+                return [{"args": {"sessionId": SESSION_ID, "payee": PAYEE,
+                                  "orderId": order_id, "memo": memo}}]
+
         return SimpleNamespace(
-            w3=SimpleNamespace(eth=SimpleNamespace(chain_id=44005)),
-            tab=SimpleNamespace(functions=SimpleNamespace(
-                receiptOf=lambda sid, oid: SimpleNamespace(call=lambda: row))),
+            w3=SimpleNamespace(eth=SimpleNamespace(chain_id=44005, block_number=1_000,
+                                                   get_block=lambda n: {"timestamp": 1})),
+            tab=SimpleNamespace(
+                functions=SimpleNamespace(receiptOf=lambda sid, oid: SimpleNamespace(call=lambda: row)),
+                events=SimpleNamespace(Charged=lambda: Charged()),
+            ),
             invalidate=lambda: None, lock=threading.Lock(),
             balance=lambda: 0, receipts=lambda: [],
         )
@@ -495,7 +511,7 @@ class PaidDeliveryTest(unittest.TestCase):
         merchant.CHAIN = self._chain_with_receipt((PAYEE, SESSION_ADDRESS, PRICE, 7_500, 1_795_944_000))
         try:
             h = self._handler()
-            self.assertTrue(h._rebuild_from_chain(RESOURCE, self.order, SESSION_ID))
+            self.assertIsNone(h._rebuild_from_chain(RESOURCE, self.order, SESSION_ID))
         finally:
             merchant.CHAIN = original
         self.assertEqual(h.sent[0], 200)
@@ -510,7 +526,7 @@ class PaidDeliveryTest(unittest.TestCase):
         merchant.CHAIN = self._chain_with_receipt((PAYEE, SESSION_ADDRESS, PRICE, 0, 1_795_944_000))
         try:
             h = self._handler()
-            self.assertTrue(h._rebuild_from_chain(RESOURCE, self.order, SESSION_ID))
+            self.assertIsNone(h._rebuild_from_chain(RESOURCE, self.order, SESSION_ID))
         finally:
             merchant.CHAIN = original
         self.assertEqual(h.sent[0], 200)
@@ -521,27 +537,39 @@ class PaidDeliveryTest(unittest.TestCase):
         merchant.QUOTES._quotes.clear()
         for row in ((PAYEE, SESSION_ADDRESS, 1, 0, 1_795_944_000),
                     ("0x" + "99" * 20, SESSION_ADDRESS, PRICE, 0, 1_795_944_000)):
+            merchant._CHARGED_MEMO_CACHE.clear()
             original = merchant.CHAIN
             merchant.CHAIN = self._chain_with_receipt(row)
             try:
                 h = self._handler()
-                self.assertIsNone(h._rebuild_from_chain(RESOURCE, self.order, SESSION_ID))
+                self.assertEqual(h._rebuild_from_chain(RESOURCE, self.order, SESSION_ID), "not-paid")
             finally:
                 merchant.CHAIN = original
             self.assertFalse(hasattr(h, "sent"))
 
-    def test_a_receipt_without_a_quote_is_only_accepted_at_the_exact_price(self):
-        """The memo binding the charge to this resource is not in `receiptOf`, so an over- or
-        under-paid receipt cannot show it was bought here."""
+    def test_an_underpaid_receipt_does_not_unlock_the_resource(self):
+        """The memo names the path, but the amount must still cover its catalogue price."""
         merchant.QUOTES._quotes.clear()
-        for amount in (PRICE - 1, PRICE + 1):
-            original = merchant.CHAIN
-            merchant.CHAIN = self._chain_with_receipt((PAYEE, SESSION_ADDRESS, amount, 0, 1_795_944_000))
-            try:
-                h = self._handler()
-                self.assertIsNone(h._rebuild_from_chain(RESOURCE, self.order, SESSION_ID))
-            finally:
-                merchant.CHAIN = original
+        original = merchant.CHAIN
+        merchant.CHAIN = self._chain_with_receipt((PAYEE, SESSION_ADDRESS, PRICE - 1, 0, 1_795_944_000))
+        try:
+            h = self._handler()
+            self.assertEqual(h._rebuild_from_chain(RESOURCE, self.order, SESSION_ID), "not-paid")
+        finally:
+            merchant.CHAIN = original
+        self.assertFalse(hasattr(h, "sent"))
+
+    def test_an_overpaid_receipt_for_the_same_resource_still_delivers(self):
+        """Overpaying is not evidence of another purchase: the signed memo is, and it matches."""
+        merchant.QUOTES._quotes.clear()
+        original = merchant.CHAIN
+        merchant.CHAIN = self._chain_with_receipt((PAYEE, SESSION_ADDRESS, PRICE + 1, 0, 1_795_944_000))
+        try:
+            h = self._handler()
+            self.assertIsNone(h._rebuild_from_chain(RESOURCE, self.order, SESSION_ID))
+        finally:
+            merchant.CHAIN = original
+        self.assertEqual(h.sent[0], 200)
 
     def test_an_adopted_sale_cannot_then_be_redeemed_for_another_resource(self):
         """A recovery records the resource it was for, so one payment reads one thing."""
@@ -549,10 +577,11 @@ class PaidDeliveryTest(unittest.TestCase):
         original = merchant.CHAIN
         merchant.CHAIN = self._chain_with_receipt((PAYEE, SESSION_ADDRESS, PRICE, 0, 1_795_944_000))
         try:
-            self.assertTrue(self._handler()._rebuild_from_chain(RESOURCE, self.order, SESSION_ID))
+            self.assertIsNone(self._handler()._rebuild_from_chain(RESOURCE, self.order, SESSION_ID))
             self.assertEqual(merchant.QUOTES.entry(self.order)["resource"], RESOURCE)
             other = self._handler()
-            self.assertIsNone(other._rebuild_from_chain("/api/v1/sentiment", self.order, SESSION_ID))
+            self.assertEqual(other._rebuild_from_chain("/api/v1/sentiment", self.order, SESSION_ID),
+                             "foreign-resource")
         finally:
             merchant.CHAIN = original
         self.assertFalse(hasattr(other, "sent"))
@@ -633,7 +662,11 @@ class PaymentRequestTest(unittest.TestCase):
         merchant.QUOTES = merchant.Quotes()
         merchant.CHAIN = SimpleNamespace(
             w3=SimpleNamespace(eth=SimpleNamespace(chain_id=44005)),
-            tab=SimpleNamespace(),
+            tab=SimpleNamespace(
+                functions=SimpleNamespace(receiptOf=lambda sid, oid: SimpleNamespace(
+                    call=lambda: (merchant.MERCHANT_ADDRESS, "0x" + "00" * 20, 0, 0, 0))),
+                events=SimpleNamespace(Charged=lambda: SimpleNamespace(get_logs=lambda **k: [])),
+            ),
             lock=threading.Lock(),
             balance=lambda: 1_000_000,
             invalidate=lambda: None,
@@ -663,6 +696,7 @@ class PaymentRequestTest(unittest.TestCase):
     def setUp(self):
         # any chain read is a failure for the cases that must be decided before RPC
         self.reads = []
+        merchant._CHARGED_MEMO_CACHE.clear()
         original = merchant.tab402.session
         self._original_session = original
         merchant.tab402.session = lambda tab, sid: self.reads.append(sid) or {
@@ -879,6 +913,174 @@ class PaymentRequestTest(unittest.TestCase):
         code, _, body = self._get(_payment(signature, order, deadline=deadline))
         self.assertEqual(code, 402)
         self.assertEqual(body["error"], "expired quote")
+
+
+class RedownloadResourceBindingTest(unittest.TestCase):
+    """"Buy A, re-download B“ — the authorization gap the third review round named.
+
+    The dangerous shape is two resources that cost the *same*: matching the chain record by amount
+    cannot tell them apart, so before this round a buyer who paid for one could read the other with
+    the same order id, the same refetch proof and no second charge. The fix binds the order to one
+    resource twice over: the merchant's own record, and the `Charged` memo on chain, which the
+    session key signed as `keccak256(path)`.
+    """
+
+    TWIN = "/api/v1/twin-signal"   # same price as RESOURCE, different data
+    PAID_MEMO = None
+
+    @classmethod
+    def setUpClass(cls):
+        merchant.QUOTES = merchant.Quotes()
+        cls.httpd = merchant.Server(("127.0.0.1", 0), merchant.Handler)
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+        merchant.RESOURCES[cls.TWIN] = {**merchant.RESOURCES[RESOURCE], "title": "twin tUSD8 flow"}
+
+    @classmethod
+    def tearDownClass(cls):
+        merchant.RESOURCES.pop(cls.TWIN, None)
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def setUp(self):
+        merchant.QUOTES = merchant.Quotes()
+        merchant._CHARGED_MEMO_CACHE.clear()
+        self.paid: dict[bytes, tuple] = {}
+        self.memos: dict[bytes, bytes] = {}
+        self.memo_readable = True
+        tab = _fake_tab(fee=0, amount=PRICE)
+        tab.functions = SimpleNamespace(
+            orderUsed=lambda sid, oid: SimpleNamespace(call=lambda: oid in self.paid),
+            charge=lambda *a, **k: SimpleNamespace(call=lambda *a, **k: None),
+            receiptOf=lambda sid, oid: SimpleNamespace(
+                call=lambda: self.paid[oid] if oid in self.paid else (PAYEE, "0x" + "33" * 20, 0, 0, 0)),
+        )
+        own = self
+
+        class Charged:
+            def get_logs(self, **kwargs):
+                if not own.memo_readable:
+                    raise RuntimeError("log query failed")
+                return [{"args": {"sessionId": SESSION_ID, "payee": PAYEE, "orderId": oid,
+                                  "memo": memo}}
+                        for oid, memo in own.memos.items()]
+
+        tab.events = SimpleNamespace(Charged=lambda: Charged())
+        self._saved = (merchant.CHAIN, merchant.tab402.session, merchant.tab402.preview,
+                       merchant.dataset, merchant.refresh_state_async, merchant.QUOTES)
+        merchant.CHAIN = SimpleNamespace(
+            w3=SimpleNamespace(eth=SimpleNamespace(chain_id=44005, block_number=1_000,
+                                                   get_block=lambda n: {"timestamp": 1})),
+            tab=tab, lock=threading.Lock(), invalidate=lambda: None, balance=lambda: 0,
+        )
+        merchant.tab402.session = lambda t, sid: {
+            "key": SESSION_ADDRESS, "id": sid, "depth": 1, "perChargeCap": 500_000,
+        }
+        merchant.tab402.preview = lambda t, sid, payee, amount: (0, 0)
+        merchant.dataset = lambda path, session_id=None: {"path": path}
+        merchant.refresh_state_async = lambda: None
+
+    def tearDown(self):
+        (merchant.CHAIN, merchant.tab402.session, merchant.tab402.preview,
+         merchant.dataset, merchant.refresh_state_async, merchant.QUOTES) = self._saved
+
+    # -- helpers ---------------------------------------------------------
+    def _get(self, path: str = RESOURCE, payment: str | None = None,
+             refetch: str | None = None) -> tuple[int, dict, dict]:
+        req = urllib.request.Request(self.base + path)
+        if payment:
+            req.add_header("X-PAYMENT", payment)
+        if refetch:
+            req.add_header("X-PAYMENT-REFETCH", refetch)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, dict(resp.headers), json.loads(resp.read() or b"{}")
+        except urllib.error.HTTPError as exc:
+            return exc.code, dict(exc.headers), json.loads(exc.read() or b"{}")
+
+    def _restart(self) -> None:
+        """A merchant process that came back with an empty store and only the chain to ask."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        merchant.QUOTES = merchant.Quotes(Path(tmp.name) / "quotes.json")
+        merchant._CHARGED_MEMO_CACHE.clear()
+
+    def _proof(self, order: str, session_id: int = SESSION_ID) -> str:
+        proof = tab402.sign_refetch(
+            SESSION_KEY, TAB, CHAIN_ID, session_id, bytes.fromhex(order.removeprefix("0x"))
+        )
+        return base64.b64encode(json.dumps(proof).encode()).decode()
+
+    def _settle(self, resource: str = RESOURCE) -> tuple[str, str]:
+        """Quote, claim and settle on the fake chain; returns (order, signature)."""
+        code, _, body = self._get(resource)
+        self.assertEqual(code, 402)
+        order = body["accepts"][0]["orderId"]
+        deadline = int(time.time()) + 120
+        signature = tab402.sign_charge(
+            SESSION_KEY, TAB, CHAIN_ID, SESSION_ID, PAYEE, PRICE,
+            bytes.fromhex(order.removeprefix("0x")), deadline, tab402.resource_memo(resource),
+        )
+        merchant.QUOTES.claim(order, resource, PRICE, session_id=SESSION_ID)
+        self.paid[bytes.fromhex(order[2:])] = (PAYEE, SESSION_ADDRESS, PRICE, 0, int(time.time()))
+        self.memos[bytes.fromhex(order[2:])] = tab402.resource_memo(resource)
+        merchant.QUOTES.remember(order, {"resource": resource, "data": {"path": resource}},
+                                 {"amount": str(PRICE)}, signature, session_id=SESSION_ID)
+        return order, signature
+
+    # -- the negative case ------------------------------------------------
+    def test_a_payment_for_one_resource_cannot_be_redownloaded_as_another(self):
+        order, _ = self._settle(RESOURCE)
+        code, _, body = self._get(self.TWIN, refetch=self._proof(order))
+        self.assertEqual(code, 403)
+        self.assertEqual(body["error"], "that order was settled for another resource")
+        self.assertEqual(body["resource"], RESOURCE)
+        self.assertEqual(len(self.paid), 1)  # nothing was charged again
+
+    def test_a_payment_for_one_resource_cannot_be_redownloaded_as_another_without_a_store(self):
+        """Same price, no cached body, no order record: the `Charged` memo is all that is left."""
+        order, _ = self._settle(RESOURCE)
+        self._restart()                          # a restart: the merchant remembers nothing
+        code, _, body = self._get(self.TWIN, refetch=self._proof(order))
+        self.assertEqual(code, 403)
+        self.assertIn("another resource", body["error"])
+        self.assertEqual(len(self.paid), 1)
+
+    def test_the_resource_that_was_paid_for_still_recovers_without_a_second_charge(self):
+        order, _ = self._settle(RESOURCE)
+        self._restart()
+        code, _, body = self._get(RESOURCE, refetch=self._proof(order))
+        self.assertEqual(code, 200)
+        self.assertEqual(body["resource"], RESOURCE)
+        self.assertEqual(body["receipt"]["resourceBinding"],
+                         "memo keccak256(path) verified in the Charged event")
+        self.assertEqual(body["receipt"]["memo"], "0x" + tab402.resource_memo(RESOURCE).hex())
+        self.assertEqual(len(self.paid), 1)
+
+    def test_a_charge_whose_memo_names_another_path_is_not_delivered(self):
+        order, _ = self._settle(RESOURCE)
+        self._restart()
+        self.memos[bytes.fromhex(order[2:])] = tab402.resource_memo(self.TWIN)
+        code, _, body = self._get(RESOURCE, refetch=self._proof(order))
+        self.assertEqual(code, 403)
+        self.assertIn("another resource", body["error"])
+
+    def test_no_charged_event_means_no_delivery(self):
+        order, _ = self._settle(RESOURCE)
+        self._restart()
+        self.memos.clear()
+        code, _, body = self._get(RESOURCE, refetch=self._proof(order))
+        self.assertEqual(code, 402)
+        self.assertIn("no settled payment", body["error"])
+
+    def test_an_unreadable_log_falls_back_to_the_merchants_own_record(self):
+        order, _ = self._settle(RESOURCE)
+        self.memo_readable = False
+        self._restart()
+        code, _, body = self._get(RESOURCE, refetch=self._proof(order))
+        self.assertEqual(code, 503)      # no record left: it refuses instead of guessing
+        self.assertIn("cannot check that order", body["error"])
 
 
 class SettledPurchaseTest(unittest.TestCase):

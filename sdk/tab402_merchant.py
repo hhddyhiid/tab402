@@ -246,6 +246,14 @@ class Chain:
     def preview(self, session_id: int, payee: str, amount: int) -> tuple[int, int]: ...
     def order_used(self, session_id: int, order_id: bytes) -> bool: ...
     def receipt_for(self, session_id: int, order_id: bytes) -> dict | None: ...
+    def charge_memo(self, session_id: int, order_id: bytes, settled_at: int = 0) -> str | None:
+        """The memo of this order's `Charged` event, when the adapter can read logs.
+
+        Optional on purpose: an adapter that cannot answer it still works, but a re-download whose
+        store entry is gone then has no on-chain proof of which resource was bought, so it is
+        refused instead of guessed from the amount.
+        """
+        return None
     def fee_bps(self) -> int: ...
     def settle(self, session_id: int, payee: str, amount: int, order_id: bytes, deadline: int,
                memo: bytes, signature: str) -> dict: ...
@@ -265,6 +273,8 @@ class LiveChain(Chain):
         self._tab = self._w3.eth.contract(address=self._tab_address, abi=tab402.artifact("SpendTab").abi)
         self._account = Account.from_key(payee_key)
         self._fee: tuple[float, int] = (0.0, 0)
+        self._block_stamps: dict[int, int] = {}
+        self._memo_cache: dict[tuple[int, bytes], tuple[float, str | None]] = {}
         self._lock = threading.Lock()
 
     @property
@@ -287,7 +297,9 @@ class LiveChain(Chain):
         """The chain's own record of a settlement, or None when the order never settled.
 
         This is how a merchant that lost its cache (a restart, a failed handler) knows it was paid:
-        `receiptOf` is the authority, and it names the payee, the signer and the amount.
+        `receiptOf` is the authority, and it names the payee, the signer and the amount. It does not
+        name the resource, so the memo of the `Charged` event is read alongside it — that memo is
+        `keccak256(path)`, signed by the session key, which is what binds one payment to one URL.
         """
         try:
             r = self._tab.functions.receiptOf(int(session_id), order_id).call()
@@ -297,7 +309,55 @@ class LiveChain(Chain):
         if amount <= 0:
             return None
         return {"payee": r[0], "signer": r[1], "amount": amount, "fee": int(r[3]),
-                "settledAt": int(r[4])}
+                "settledAt": int(r[4]),
+                "memo": self.charge_memo(session_id, order_id, int(r[4]))}
+
+    def charge_memo(self, session_id: int, order_id: bytes, settled_at: int = 0) -> str | None:
+        """The memo the tab emitted for this order in its `Charged` event (`0x…`), or None.
+
+        A merchant compares it with `keccak256(path)` before answering a re-download, so a payment
+        for one resource cannot unlock a second one even when the order was never cached.
+
+        The event is located through the settlement timestamp: public RPCs cap `eth_getLogs` at a
+        few thousand blocks, so the query is a narrow window around the block that timestamp names.
+        """
+        start = int(getattr(self, "deploy_block", 0) or 0)
+        cache_key = (int(session_id), bytes(order_id))
+        cached = self._memo_cache.get(cache_key)
+        if cached is not None and time.time() - cached[0] < 3600:
+            return cached[1]
+        try:
+            latest = int(self._w3.eth.block_number)
+            anchor = (tab402.block_at_timestamp(self._w3, int(settled_at), start, latest,
+                                                self._block_stamps)
+                      if settled_at else latest)
+        except Exception:
+            return None
+        span = 24
+        for _attempt in range(4):  # halve the window if the node still refuses the range
+            try:
+                logs = self._tab.events.Charged().get_logs(
+                    from_block=max(start, anchor - span), to_block=min(latest, anchor + span),
+                    argument_filters={"sessionId": int(session_id), "orderId": order_id},
+                )
+                break
+            except Exception:
+                span = max(1, span // 4)
+        else:
+            return None
+        for log in logs or []:
+            args = log.get("args") or {}
+            try:
+                if int(args["sessionId"]) != int(session_id):
+                    continue
+                if bytes(args["orderId"]) != bytes(order_id):
+                    continue
+                memo = "0x" + bytes(args["memo"]).hex()
+                self._memo_cache[cache_key] = (time.time(), memo)
+                return memo
+            except Exception:
+                continue
+        return None
 
     def fee_bps(self) -> int:
         stamp, value = self._fee
@@ -685,8 +745,17 @@ class Tab402Merchant:
                 "X-PAYMENT-RESPONSE": base64.b64encode(json.dumps(entry.settled).encode()).decode()})
 
         # no body in memory: the answer may have been lost after the charge landed (a restart, or a
-        # handler that raised). The chain knows; if it says this session paid this merchant for this
-        # order, the middleware re-runs the handler instead of asking the buyer to pay again.
+        # handler that raised). The order record, when it survived, is already the resource binding.
+        known = self.store.get(order)
+        if known is not None and known.resource and known.resource != path:
+            raise Refused("that order was paid for another resource",
+                          f"order {order[:12]}… bought {known.resource}; a re-download reads only "
+                          f"what was paid for", status=403)
+        if known is not None and known.session_id is not None and int(known.session_id) != session_id:
+            raise Refused("this order was settled by another session",
+                          "recover with the session that paid for it", status=403)
+
+        # The chain knows the payee, the amount — and, in the `Charged` memo, the resource.
         try:
             receipt = self.chain.receipt_for(session_id, order_id)
         except Exception:
@@ -696,11 +765,26 @@ class Tab402Merchant:
                           "the order must have been settled under this resource")
         if str(receipt.get("payee", "")).lower() != self.payee.lower():
             raise Refused("that order was paid to another merchant", "", status=403)
-        # The chain record does not say which resource the order was for (the memo lives in the
-        # `Charged` log, not in `receiptOf`), so the catalogue price is the binding: an exact match
-        # only. A cheaper purchase cannot unlock a dearer route, and a dearer purchase is not
-        # silently accepted for a cheaper one.
-        if int(receipt.get("amount") or 0) != int(self._prices[path]):
+        # 1. the memo the session key signed and the contract emitted is the real binding: it is
+        #    `keccak256(path)`, so a payment for A can never be redeemed for B, whatever B costs.
+        memo = receipt.get("memo")
+        if memo:
+            try:
+                paid_memo = bytes.fromhex(str(memo).removeprefix("0x"))
+            except ValueError:
+                paid_memo = b""
+            if paid_memo != _kei(path):
+                raise Refused("that order was paid for another resource",
+                              "the payment is bound to a different memo, so it bought a different "
+                              "path; ask for a fresh 402 for this one", status=403)
+        elif known is None or not known.resource:
+            # no memo and no order record: nothing proves which resource was bought, and the amount
+            # alone is not a proof — two routes can cost the same. Refuse rather than guess.
+            raise Refused("this merchant cannot prove which resource that order paid for",
+                          "recover needs the order's resource binding; ask for a fresh 402 to pay",
+                          status=403)
+        # 2. the amount must still cover this route (a receipt cannot be cheaper than the price)
+        if int(receipt.get("amount") or 0) < int(self._prices[path]):
             raise Refused("that order was not paid for this resource",
                           f"the receipt shows {tab402.fmt(int(receipt.get('amount') or 0))} tUSD8, "
                           f"this resource costs {tab402.fmt(int(self._prices[path]))}", status=403)
@@ -786,35 +870,44 @@ class Tab402Middleware:
 
     def _call_app(self, environ: dict) -> tuple[int, list[tuple[str, str]], bytes]:
         """Run the handler and buffer its body, honouring the parts of PEP 3333 that matter here:
-        `write()`, duplicate headers, `close()`, and an app that never called `start_response`."""
-        captured: dict = {}
+        `write()`, duplicate headers, `close()`, and an app that never called `start_response`.
+
+        `write()` and the yielded chunks share one ordered list: the spec says data written through
+        `write()` goes out at the moment it is written, before anything yielded after it. Buffering
+        them in two lists and concatenating the write list first (the earlier shape of this method)
+        silently reordered a streamed body.
+        """
+        captured: dict = {"pieces": [], "size": 0}
 
         def collect(status: str, headers: list, exc_info=None) -> Callable:
+            if exc_info is not None and captured.get("started") and captured["size"]:
+                # the headers are already part of the paid answer: re-raise as PEP 3333 requires
+                raise exc_info[1].with_traceback(exc_info[2])
             captured["status"] = int(status.split(" ", 1)[0])
             captured["headers"] = [(str(k), str(v)) for k, v in headers]
-            return captured.setdefault("write", []).append
+            captured["started"] = True
+            return _sink  # write(): its bytes belong exactly where it was called
 
-        chunks: list[bytes] = []
-        size = 0
+        def _sink(data: bytes) -> None:
+            raw = bytes(data)
+            captured["pieces"].append(raw)
+            captured["size"] += len(raw)
+            if captured["size"] > self.max_body:
+                raise ValueError(
+                    f"a paid response over {self.max_body} bytes needs the core API, not the "
+                    "buffering middleware (raise max_body)")
+
         result = self.app(environ, collect)
         try:
             for chunk in result:
-                chunks.append(chunk)
-                size += len(chunk)
-                if size > self.max_body:
-                    raise ValueError(
-                        f"a paid response over {self.max_body} bytes needs the core API, not the "
-                        "buffering middleware (raise max_body)")
+                _sink(chunk)
         finally:
             close = getattr(result, "close", None)
             if callable(close):
                 close()
         if "status" not in captured:
             raise RuntimeError("the wrapped app returned without calling start_response")
-        early = list(captured.get("write", []))
-        if len(b"".join(early)) + size > self.max_body:
-            raise ValueError(f"a paid response over {self.max_body} bytes needs the core API")
-        return captured["status"], captured.get("headers", []), b"".join(early + chunks)
+        return captured["status"], captured.get("headers", []), b"".join(captured["pieces"])
 
 
 # ---------------------------------------------------------------------------
@@ -851,16 +944,29 @@ def _send(start_response: Callable, status: int, body: Any,
     from http import HTTPStatus
 
     pairs = list(headers.items()) if isinstance(headers, Mapping) else list(headers)
-    given = {k.lower(): v for k, v in pairs}
+    # One line per header name, except `set-cookie`, which is a list on purpose. The middleware's
+    # own three are the authority: a handler that also sets `cache-control` must not leave a
+    # duplicate behind, because a duplicated single-valued header is a protocol error to a strict
+    # client (and ambiguous to anything that caches).
+    single: dict[str, tuple[str, str]] = {}
+    cookies: list[tuple[str, str]] = []
+    for key, value in pairs:
+        lowered = str(key).lower()
+        if lowered == "set-cookie":
+            cookies.append((str(key), str(value)))
+        else:
+            single.setdefault(lowered, (str(key), str(value)))
     if isinstance(body, bytes):
         raw = body
-        content_type = given.get("content-type", "application/octet-stream")
+        content_type = single.get("content-type", ("content-type", "application/octet-stream"))[1]
     else:
         raw = json.dumps(body, separators=(",", ":")).encode()
         content_type = "application/json; charset=utf-8"
     out = [("content-type", content_type), ("content-length", str(len(raw))),
            ("cache-control", "no-store")]
-    out += [(k, v) for k, v in pairs if k.lower() not in ("content-type", "content-length")]
+    out += [(k, v) for name, (k, v) in single.items()
+            if name not in ("content-type", "content-length", "cache-control")]
+    out += cookies
     try:
         phrase = HTTPStatus(status).phrase
     except ValueError:

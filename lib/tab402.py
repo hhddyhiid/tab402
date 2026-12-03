@@ -450,5 +450,34 @@ def explorer_tx(h: str) -> str:
     return f"{AEVUM_EXPLORER}/tx/{h}"
 
 
+def block_at_timestamp(w3: Any, when: int, from_block: int = 0, to_block: int | None = None,
+                       cache: dict | None = None) -> int:
+    """The highest block whose timestamp is <= `when`, by binary search over block headers.
+
+    Public RPCs cap `eth_getLogs` at a few thousand blocks, so "find the `Charged` event of this
+    order" cannot be one query over the whole chain. `receiptOf` gives the settlement's timestamp
+    though, and ~20 header reads turn that into a block number: the log query is then a handful of
+    blocks wide instead of the whole deployment history.
+    """
+    cache = cache if cache is not None else {}
+    lo = max(0, int(from_block))
+    hi = int(to_block if to_block is not None else w3.eth.block_number)
+
+    def stamp(number: int) -> int:
+        if number not in cache:
+            cache[number] = int(w3.eth.get_block(number)["timestamp"])
+        return cache[number]
+
+    if stamp(hi) <= when:
+        return hi
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if stamp(mid) <= when:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
 def explorer_address(a: str) -> str:
     return f"{AEVUM_EXPLORER}/address/{a}"

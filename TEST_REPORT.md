@@ -1,15 +1,20 @@
 # Tab402 test report
 
-Generated 2026-12-03 from `forge test` (the committed `evidence/forge-test.log` is the 29 Nov
-capture, when the suite was 79 tests; the tables below are the current 86) (solc 0.8.24, `evm_version = shanghai`, optimizer on, via-ir);
-the off-chain suites re-run the same day after the "ask the contract" lab and the merchant SDK were added.
+Generated 2026-12-03 from `forge test` and the six off-chain suites (solc 0.8.24,
+`evm_version = shanghai`, optimizer on, via-ir); the committed `evidence/forge-test.log` is the 29 Nov
+capture, when the suite was 79 tests.
 
-**86 tests passed, 0 failed** — 57 unit, boundary, permission, audit-regression and fuzz tests,
-19 v2 tests (fee / registry / adapter), 6 invariants over a fuzzed handler plus 1 scripted test of that
-handler, plus 3 integration tests that fork the live QDay Aevum testnet state (chain
-44005). Off-chain, `tests/test_server.py` adds 110,
-`sdk/test_client.py` adds 28 and `sdk/test_merchant.py` adds 33, for **257 tests** (86 contract, 171
-off-chain) in total.
+**86 contract tests + 219 off-chain tests = 305 tests, 0 failed.**
+
+The contract side: 86 passed — 57 unit, boundary, permission, audit-regression and fuzz tests, 19 v2
+tests (fee / registry / adapter), 6 invariants over a fuzzed handler plus 1 scripted test of that
+handler, plus 3 integration tests that fork the live QDay Aevum testnet state (chain 44005).
+The off-chain side: `tests/test_server.py` 117, `tests/test_audit.py` 11,
+`tests/test_export_contract.py` 13, `tests/test_policies.py` 13, `sdk/test_client.py` 28 and
+`sdk/test_merchant.py` 37 — 219 in total, none of which needs a chain or a network beyond localhost.
+
+Every count in this file is the count `make test-py` and `make test` actually print; the repository's
+numbers, the video's closing card and the DoraHacks description are the same figures.
 
 The tree case has two proofs now: `testTwoSiblingsCannotJointlyOverdrawTheParentBudget` in Foundry,
 and the same outcome as a mined status-0 transaction on chain 44005
@@ -162,8 +167,8 @@ Reproduce:
 
 ```bash
 cd contracts
-forge test                              # everything (78)
-forge test --no-match-path 'test/fork/*'  # unit + fuzz (75)
+forge test                              # everything (86)
+forge test --no-match-path 'test/fork/*'  # unit + fuzz (83)
 forge test --match-path 'test/fork/*'   # live-state integration (3)
 ```
 
@@ -173,9 +178,10 @@ Neither needs a chain or a network beyond localhost.
 
 | suite | tests | what it pins |
 |---|---|---|
-| `tests/test_server.py::PaymentRequestTest` | 17 | HTTP level: an invented order id and an out-of-`uint16` session id are refused **before any RPC call**; a settled retry inside the deadline margin still delivers **with** a fresh `X-PAYMENT-REFETCH` proof and is refused **without** one; a stale proof and another key's proof are refused; a mangled signature cannot read the paid body; recovery rebuilds a lost body with the session key and rejects a one-wei receipt or a receipt paid to another payee |
+| `tests/test_server.py::PaymentRequestTest` | 18 | HTTP level: an invented order id and an out-of-`uint16` session id are refused **before any RPC call**; a settled retry inside the deadline margin still delivers **with** a fresh `X-PAYMENT-REFETCH` proof and is refused **without** one; a stale proof and another key's proof are refused; a mangled signature cannot read the paid body; recovery rebuilds a lost body with the session key and rejects a one-wei receipt or a receipt paid to another payee |
+| `tests/test_server.py::RedownloadResourceBindingTest` | 6 | the resource binding of a re-download: a payment for one resource cannot be read as another (with the order record, and with the store wiped and only the chain's `Charged` memo left), the resource that was paid for still recovers without a second charge, a charge whose memo names another path is not delivered, no `Charged` event means no delivery, and an unreadable log with no local record is a 503 rather than a guess |
 | `tests/test_server.py::QuotesTest` | 14 | an order id is bound to its resource and price; issuing a new quote never evicts a live pending or settled one; a settled answer is handed back only to the exact signature that paid; a settled order and its body survive a merchant restart, an unused quote does not; a claim that cannot be saved is rolled back, a corrupt store is kept aside, and a write failure after a charge is reported rather than swallowed |
-| `tests/test_server.py::PaidDeliveryTest` | 10 | the settlement is written before the data is read; a failed data read still hands back the receipt; a rebuild needs no local quote but still checks the payee and the price; a recovery cannot bind a receipt to another session or another resource |
+| `tests/test_server.py::PaidDeliveryTest` | 11 | the settlement is written before the data is read; a failed data read still hands back the receipt; a rebuild needs no local quote but still checks the payee and the price (an underpaid receipt is refused, an overpaid one for the same resource is not); a recovery cannot bind a receipt to another session or another resource |
 | `tests/test_server.py::Erc1271Test` | 6 | the pre-check accepts only the ABI-padded 32-byte magic and is gas-bounded (matches OpenZeppelin `SignatureChecker`) |
 | `tests/test_server.py::TabInspectTest` | 6 | the read-only tab inspector: the rules and the session tree come from chain, the owner is resolved through the factory before deployment, a token without metadata does not break the read, a non-contract address is a 404, label decoding keeps only readable text |
 | `tests/test_server.py::ClientIpTest` | 5 | behind nginx the limit key comes from `CF-Connecting-IP`, or the rightmost `X-Forwarded-For` entry, and a forged or malformed value falls back safely |
@@ -186,7 +192,7 @@ Neither needs a chain or a network beyond localhost.
 | `tests/test_server.py::TabEndpointTest` | 3 | a chain that cannot answer is a 503 rather than a crash; a non-address and an empty address are refused |
 | `tests/test_server.py::RateLimitTest` | 2 | the challenge window refills, and the public-buy budget is separate from it |
 | `tests/test_server.py::DemoGuardTest` | 2 | owner actions need the demo token, buying does not, and demo mode off refuses everything |
-| `tests/test_server.py::LabPlanTest` | 5 | the policy lab's scenario selection over a recorded tree: the deepest live sub-session is asked for a healthy charge, one base unit past its cap for the per-charge refusal, an exhausted budget gets its own question, the identity question appears only when the gate is on, a quiet tab still offers the unknown-session proof, and every scenario is a valid uint128 charge on a uint16 session |
+| `tests/test_server.py::LabPlanTest` | 9 | the policy lab's scenario selection over a recorded tree: the deepest live sub-session is asked for a healthy charge, one base unit past its cap for the per-charge refusal, an exhausted budget gets its own question, the identity question appears only when the gate is on, a quiet tab still offers the unknown-session proof, and every scenario is a valid uint128 charge on a uint16 session |
 | `tests/test_server.py::PreviewAnswerTest` | 3 | one free preview: a refusal from an ancestor is named **as the ancestor** (while the signing session stays live), a refusal on the session itself is not called an ancestor, and out-of-range session ids, a zero amount, a bad payee and an amount over uint128 are refused before any chain call |
 | `tests/test_server.py::LabEndpointTest` | 3 | `/api/lab` answers with the split, the block it was asked at and the mined proof link; `/api/preview` refuses malformed input with a 400 before reading the chain and answers a valid probe with the code and the named session |
 | `tests/test_server.py::VerifyReceiptTest` | 2 | a malformed hash is refused before any RPC; the hash must be a full transaction hash |
@@ -195,11 +201,29 @@ Neither needs a chain or a network beyond localhost.
 | `tests/test_server.py::BroadcastRecordingTest` | 2 | the signed transaction hash is recorded even when the send raises |
 | `tests/test_server.py::TabViewConcurrencyTest` | 1 | concurrent reads of one tab share a single build |
 | `sdk/test_client.py` | 28 | the client signs exactly what the merchant verifies (tab, chain, payee, amount, order id, memo); a missing tab, a foreign tab, another chain, a past or far-future deadline and a price over the local ceiling are refused before signing; `discover_session` picks the newest **live** session and refuses a dead one; header lookup is case-insensitive; `quote()` reports the split; a lost response hands back the order id and URL, a settled charge whose data never arrived is an `IncompleteDelivery` rather than a purchase, and `recover()` finishes it |
+| `sdk/test_merchant.py` | 37 | the middleware over real HTTP with a fake chain: the challenge carries everything a buyer needs; the client's own SDK pays it; a settled body is re-served to the same session only with a fresh proof; another session, a stale proof and a handler error page are refused; a non-JSON body keeps its content type; the same order is settled once under two concurrent payments; **a re-download cannot unlock a second route, including one at exactly the same price**; `write()` and yields keep their order; a handler header never duplicates the middleware's own; an unknown settlement keeps the order reserved |
+| `tests/test_audit.py` | 11 | the ledger is a pure function: rows sort by block, the fee joins by transaction hash, decimals never round, a missing fee row is flagged, the per-session subtotals and the totals reconcile |
+| `tests/test_export_contract.py` | 13 | `/api/export` is a contract: the served schema validates a real payload, the totals are the sums, every row balances, the per-session subtotals reconcile, the CSV header and row order are the contract's, a comma in a label cannot shatter a row, an empty tab is still valid, and `/api/export/contract` answers without touching the chain |
+| `tests/test_policies.py` | 13 | the session templates: a child is never wider, longer-lived or richer than its parent, the CLI names the exact field that breaks, and the six-decimal amounts round-trip |
 
 ```bash
-python3 tests/test_server.py     # 94 passed
+make test-py                     # 219 passed
+python3 tests/test_server.py     # 117 passed
+python3 tests/test_audit.py      # 11 passed
+python3 tests/test_export_contract.py  # 13 passed
+python3 tests/test_policies.py   # 13 passed
 python3 sdk/test_client.py       # 28 passed
+python3 sdk/test_merchant.py     # 37 passed
 ```
+
+## The third review round's findings, and the tests that hold them shut
+
+| finding | fix | tests |
+|---|---|---|
+| A buyer who paid for resource A could re-download resource B with the same order id (fatal where two routes cost the same: the chain record was matched by amount alone) | the `Charge` memo is `keccak256(path)`, signed by the session key and emitted in `Charged`; a recovery reads it back from the chain (located through the settlement timestamp, since public RPCs cap `eth_getLogs` ranges) and refuses a mismatch with 403 | `RedownloadResourceBindingTest` (6), `test_a_re_download_cannot_unlock_a_second_route_at_the_same_price`, `test_a_re_download_without_a_memo_or_a_record_is_refused` |
+| The WSGI shim reordered `write()` output ahead of every yielded chunk, and let a handler's header duplicate the middleware's own | one ordered buffer for both; one line per header name except `set-cookie` | `test_write_and_yields_keep_the_order_the_application_sent_them`, `test_a_handler_header_never_becomes_a_duplicate_of_the_middlewares_own` |
+| `/api/export` had a shape but no contract | `server/audit.EXPORT_SCHEMA`, served at `/api/export/contract`, with the CSV columns, the status codes and the invariants written down | `tests/test_export_contract.py` (13) |
+| Test counts drifted between README, this file, the demo script and the video card | one figure everywhere (305 = 86 + 219), and `make test-py` runs all six off-chain suites instead of two | this file, `README.md`, `docs/DEMO_SCRIPT.md` |
 
 ## Adversarial run (not `forge test`, but part of the evidence)
 

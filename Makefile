@@ -16,10 +16,14 @@ test-fork:
 ## every suite: contracts (unit + fork) and the two off-chain suites
 test-all: test test-fork test-py
 
-## merchant server + SDK tests: no chain, no network beyond localhost
+## merchant server + SDK tests: no chain, no network beyond localhost (219 tests)
 test-py:
 	python3 tests/test_server.py
+	python3 tests/test_audit.py
+	python3 tests/test_export_contract.py
+	python3 tests/test_policies.py
 	python3 sdk/test_client.py
+	python3 sdk/test_merchant.py
 
 ## Full end-to-end run on a local fork of Aevum (no faucet needed)
 demo:
