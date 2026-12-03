@@ -1,0 +1,660 @@
+{
+  "generatedAt": "2026-12-03T15:44:12Z",
+  "deployment": {
+    "version": 3,
+    "chainId": 44005,
+    "rpc": "https://rpc-test.qday.info",
+    "factory": "0xf912a44d8A765C4136B0bE2547FA6fB1f345A3f3",
+    "tab": "0x5fC5AD048bB091A8Ba25110791a78D5Fb30ce6Ff",
+    "registry": "0xacB563f05BBC2caE4D237a9027eA75CEed96EF24",
+    "token": "0x456569838f1d43009A91ebA4263147Afd7233483",
+    "owner": "0xA903d243889f868D39b8C57dE309355F95ee9F11",
+    "merchant": "0x9fc008E16F826Db6dA94671925C4412231277720",
+    "feeCollector": "0xdF84dAFd7a574472223Efd84C2D64B0c0be83e28",
+    "feeBps": 300,
+    "agentA": {
+      "address": "0x32926aBB5bbbbFeCFEdb2b49f7D9AC302378849D",
+      "sessionId": 1
+    },
+    "agentB": {
+      "address": "0xE2C04086a2688bae81f9f528CD273632362130e9",
+      "sessionId": 2,
+      "parent": 1
+    },
+    "deposit": 2594200,
+    "deployBlock": 4781257,
+    "deployedAt": "2026-12-03T15:30:27Z",
+    "menu": {
+      "/api/v1/market-signal": 250000,
+      "/api/v1/sentiment": 200000,
+      "/api/v1/forecast": 350000,
+      "/shop/quote": 1000,
+      "/shop/signal": 1000
+    },
+    "priceListEnforced": true
+  },
+  "menuOnChain": {
+    "/api/v1/market-signal": {
+      "amount": 250000,
+      "active": true,
+      "updatedAt": 1796311804
+    },
+    "/api/v1/sentiment": {
+      "amount": 200000,
+      "active": true,
+      "updatedAt": 1796311807
+    },
+    "/api/v1/forecast": {
+      "amount": 350000,
+      "active": true,
+      "updatedAt": 1796311809
+    },
+    "/shop/quote": {
+      "amount": 1000,
+      "active": true,
+      "updatedAt": 1796311811
+    },
+    "/shop/signal": {
+      "amount": 1000,
+      "active": true,
+      "updatedAt": 1796311813
+    }
+  },
+  "quoteForThePublishedPrice": {
+    "code": 0,
+    "failing": 0,
+    "reason": "ok",
+    "gross": 250000,
+    "fee": 7500,
+    "merchantNet": 242500,
+    "published": 250000,
+    "priceListEnforced": true
+  },
+  "quoteForOneWeiMore": {
+    "code": 14,
+    "failing": 1,
+    "reason": "amount differs from the published price of this resource",
+    "gross": 250001,
+    "fee": 0,
+    "merchantNet": 250001,
+    "published": 250000,
+    "priceListEnforced": true
+  },
+  "quoteForAnUnlistedResource": {
+    "code": 13,
+    "failing": 1,
+    "reason": "resource is not on the payee's published menu",
+    "gross": 100000,
+    "fee": 0,
+    "merchantNet": 100000,
+    "published": 0,
+    "priceListEnforced": true
+  },
+  "purchases": [
+    {
+      "label": "session #1 buys /api/v1/market-signal at 0.25",
+      "tx": "0x0d2114455550f10ff3a5c2130a351615a3f05f5ebfc007692f395b345d9db3ef",
+      "block": 4781267,
+      "status": 1,
+      "gasUsed": 244854,
+      "explorer": "https://explorer-test.qday.info/tx/0x0d2114455550f10ff3a5c2130a351615a3f05f5ebfc007692f395b345d9db3ef",
+      "resource": "/api/v1/market-signal",
+      "amount": 250000,
+      "sessionId": 1,
+      "orderId": "0x4b08c27dba069e4360c94f1f2bb9c469a0520879c5a11914c207c154c683b449",
+      "tag": "a-signal",
+      "refused": false
+    },
+    {
+      "label": "session #1 buys /api/v1/sentiment at 0.2",
+      "tx": "0x989cdf521a7cce8d76db5a0d7d75ddb25d140fb3f3db706d6d769711efd3d7b2",
+      "block": 4781269,
+      "status": 1,
+      "gasUsed": 227754,
+      "explorer": "https://explorer-test.qday.info/tx/0x989cdf521a7cce8d76db5a0d7d75ddb25d140fb3f3db706d6d769711efd3d7b2",
+      "resource": "/api/v1/sentiment",
+      "amount": 200000,
+      "sessionId": 1,
+      "orderId": "0x2e8312f5cdf09e8174fc1f94703f618a2fba5316b268a7b34c5f0768cabe7136",
+      "tag": "a-sentiment",
+      "refused": false
+    },
+    {
+      "label": "session #1 buys /api/v1/forecast at 0.35",
+      "tx": "0x5839c5e30e95d626acc6d1d345cb7fb94a110e3c121953297e021a65cbd5cbc4",
+      "block": 4781271,
+      "status": 1,
+      "gasUsed": 227742,
+      "explorer": "https://explorer-test.qday.info/tx/0x5839c5e30e95d626acc6d1d345cb7fb94a110e3c121953297e021a65cbd5cbc4",
+      "resource": "/api/v1/forecast",
+      "amount": 350000,
+      "sessionId": 1,
+      "orderId": "0xf017d7ee236ccf5cf394639ffba32a5a869bf7be3635b31e3f239ee0197583a2",
+      "tag": "a-forecast",
+      "refused": false
+    },
+    {
+      "label": "session #2 buys /api/v1/sentiment at 0.2",
+      "tx": "0xd95596fe55e14ae7c43575dd20f05a53508ab47f369827199e3980446a350527",
+      "block": 4781273,
+      "status": 1,
+      "gasUsed": 264997,
+      "explorer": "https://explorer-test.qday.info/tx/0xd95596fe55e14ae7c43575dd20f05a53508ab47f369827199e3980446a350527",
+      "resource": "/api/v1/sentiment",
+      "amount": 200000,
+      "sessionId": 2,
+      "orderId": "0xf7bf94c3d1d6a24c5a2a3fc909bc795d3e3110d792fb3ddd84769d7f4a4653c1",
+      "tag": "b-sentiment",
+      "refused": false
+    },
+    {
+      "label": "session #1 buys /shop/quote at 0.001",
+      "tx": "0xf1f3dfb53c83e2dda032bae5336a6c988c8f64242a5e5649ae776af315dad2eb",
+      "block": 4781275,
+      "status": 1,
+      "gasUsed": 227742,
+      "explorer": "https://explorer-test.qday.info/tx/0xf1f3dfb53c83e2dda032bae5336a6c988c8f64242a5e5649ae776af315dad2eb",
+      "resource": "/shop/quote",
+      "amount": 1000,
+      "sessionId": 1,
+      "orderId": "0x10a2c69fc7b9c0e0532da27f664341b4f09807d3207228de87c677c894cad516",
+      "tag": "a-shop",
+      "refused": false
+    }
+  ],
+  "refusals": [
+    {
+      "label": "session #1 tries /api/v1/market-signal at 0.3",
+      "tx": "0x2ce2655a725d1d3e7d2f7e77bb4ee34c0b0143b8282e989cd708a275bd97e3c1",
+      "block": 4781277,
+      "status": 0,
+      "gasUsed": 54517,
+      "explorer": "https://explorer-test.qday.info/tx/0x2ce2655a725d1d3e7d2f7e77bb4ee34c0b0143b8282e989cd708a275bd97e3c1",
+      "resource": "/api/v1/market-signal",
+      "amount": 300000,
+      "sessionId": 1,
+      "orderId": "0x249de66446ee9bbb1723f1049a7ddd7f89ebf317f0cb77331f4f014cf9cb680b",
+      "tag": "a-overpay",
+      "refused": true
+    },
+    {
+      "label": "session #1 tries /api/v1/not-on-the-menu at 0.1",
+      "tx": "0x3c9f4930d7708ec4034e7433db4167f4d926aca7fd59522caec8ea461e9e94ba",
+      "block": 4781279,
+      "status": 0,
+      "gasUsed": 54395,
+      "explorer": "https://explorer-test.qday.info/tx/0x3c9f4930d7708ec4034e7433db4167f4d926aca7fd59522caec8ea461e9e94ba",
+      "resource": "/api/v1/not-on-the-menu",
+      "amount": 100000,
+      "sessionId": 1,
+      "orderId": "0x1f6e96a72654ce385d90297c01c1701b30fff1b99162a3273a84ebb3b0aeec61",
+      "tag": "a-unpriced",
+      "refused": true
+    },
+    {
+      "label": "session #2 tries /api/v1/market-signal at 0.35",
+      "tx": "0xaeb38ec704b18f70c318f621e2d121be8dedfada9a98212d2aac490720ab5191",
+      "block": 4781281,
+      "status": 0,
+      "gasUsed": 54517,
+      "explorer": "https://explorer-test.qday.info/tx/0xaeb38ec704b18f70c318f621e2d121be8dedfada9a98212d2aac490720ab5191",
+      "resource": "/api/v1/market-signal",
+      "amount": 350000,
+      "sessionId": 2,
+      "orderId": "0xe6e0e240d4cc05cac83479558fc14309cca37fbb6126ebd9b8616e72cc333e6a",
+      "tag": "b-overpay",
+      "refused": true
+    },
+    {
+      "label": "session #2 tries /api/v1/sentiment at 0.2",
+      "tx": "0x07a6c9a0c8af9405ca2bad2395bcc91f9bd552d254c9126a216baa60520b11f9",
+      "block": 4781285,
+      "status": 0,
+      "gasUsed": 63690,
+      "explorer": "https://explorer-test.qday.info/tx/0x07a6c9a0c8af9405ca2bad2395bcc91f9bd552d254c9126a216baa60520b11f9",
+      "resource": "/api/v1/sentiment",
+      "amount": 200000,
+      "sessionId": 2,
+      "orderId": "0xc4109352dc8e037deeb320d7095285c91ab77ab7c43693950476bf43171125c1",
+      "tag": "b-after-tighten",
+      "refused": true
+    },
+    {
+      "label": "session #2 tries /api/v1/sentiment at 0.2",
+      "tx": "0x864e79aab18cd911af7f0fd7d9dd7f495ff2c932b19f5c712ad45b0c8e8d1177",
+      "block": 4781289,
+      "status": 0,
+      "gasUsed": 63690,
+      "explorer": "https://explorer-test.qday.info/tx/0x864e79aab18cd911af7f0fd7d9dd7f495ff2c932b19f5c712ad45b0c8e8d1177",
+      "resource": "/api/v1/sentiment",
+      "amount": 200000,
+      "sessionId": 2,
+      "orderId": "0xf486c77ce777ae839b952f762e859ec22f095ecf32fdfce2d757c8c7a9e9ddbf",
+      "tag": "b-after-revoke",
+      "refused": true
+    }
+  ],
+  "receipts": [
+    {
+      "payee": "0x9fc008E16F826Db6dA94671925C4412231277720",
+      "signer": "0x32926aBB5bbbbFeCFEdb2b49f7D9AC302378849D",
+      "amount": 250000,
+      "fee": 7500,
+      "settledAt": 1796311835
+    },
+    {
+      "payee": "0x9fc008E16F826Db6dA94671925C4412231277720",
+      "signer": "0x32926aBB5bbbbFeCFEdb2b49f7D9AC302378849D",
+      "amount": 200000,
+      "fee": 6000,
+      "settledAt": 1796311837
+    },
+    {
+      "payee": "0x9fc008E16F826Db6dA94671925C4412231277720",
+      "signer": "0x32926aBB5bbbbFeCFEdb2b49f7D9AC302378849D",
+      "amount": 350000,
+      "fee": 10500,
+      "settledAt": 1796311839
+    },
+    {
+      "payee": "0x9fc008E16F826Db6dA94671925C4412231277720",
+      "signer": "0xE2C04086a2688bae81f9f528CD273632362130e9",
+      "amount": 200000,
+      "fee": 6000,
+      "settledAt": 1796311841
+    },
+    {
+      "payee": "0x9fc008E16F826Db6dA94671925C4412231277720",
+      "signer": "0x32926aBB5bbbbFeCFEdb2b49f7D9AC302378849D",
+      "amount": 1000,
+      "fee": 30,
+      "settledAt": 1796311843
+    }
+  ],
+  "flows": {
+    "gross": 1001000,
+    "fee": 30030,
+    "merchantNet": 970970,
+    "featuredSession": {
+      "root": 1,
+      "child": 2
+    }
+  },
+  "balances": {
+    "before": {
+      "tab": 2594200,
+      "merchant": 80000,
+      "feeCollector": 235800
+    },
+    "after": {
+      "tab": 1593200,
+      "merchant": 1050970,
+      "feeCollector": 265830
+    }
+  },
+  "allTransactions": [
+    {
+      "label": "withdraw 1 tUSD8 from the v2 tab",
+      "tx": "0xf881af79f1c0f8419d4fd837fa441045e895530f07c999d00a4830dd64e93957",
+      "block": 4781217,
+      "status": 1,
+      "gasUsed": 70863,
+      "explorer": "https://explorer-test.qday.info/tx/0xf881af79f1c0f8419d4fd837fa441045e895530f07c999d00a4830dd64e93957",
+      "amount": 1000000
+    },
+    {
+      "label": "pull 1.5942 tUSD8 of v2 merchant earnings back",
+      "tx": "0x8ee53cf981de1aedd1932366d774eeaf42e54af42c9003884a10023fa76423a9",
+      "block": 4781220,
+      "status": 1,
+      "gasUsed": 45283,
+      "explorer": "https://explorer-test.qday.info/tx/0x8ee53cf981de1aedd1932366d774eeaf42e54af42c9003884a10023fa76423a9"
+    },
+    {
+      "label": "deploy PayeeRegistry",
+      "tx": "0x4772c347176225f6051d36e079eb4219e04f27f68aeaed4612ab093414acc2c6",
+      "block": 4781223,
+      "status": 1,
+      "gasUsed": 329837,
+      "explorer": "https://explorer-test.qday.info/tx/0x4772c347176225f6051d36e079eb4219e04f27f68aeaed4612ab093414acc2c6",
+      "address": "0xacB563f05BBC2caE4D237a9027eA75CEed96EF24"
+    },
+    {
+      "label": "register the merchant as a payee",
+      "tx": "0x269e837ad4c2d133357c67817ec5b07d8e639669c58c288c9c702c1468f43d17",
+      "block": 4781225,
+      "status": 1,
+      "gasUsed": 70694,
+      "explorer": "https://explorer-test.qday.info/tx/0x269e837ad4c2d133357c67817ec5b07d8e639669c58c288c9c702c1468f43d17",
+      "registry": "0xacB563f05BBC2caE4D237a9027eA75CEed96EF24",
+      "payee": "0x9fc008E16F826Db6dA94671925C4412231277720"
+    },
+    {
+      "label": "deploy SpendTabFactory (CREATE2 wrapper around the v3 SpendTab)",
+      "tx": "0x06b168910e3b7b03d738e52169704908dedf074c4b7ba0408308e5d4b69a8bdc",
+      "block": 4781228,
+      "status": 1,
+      "gasUsed": 4077064,
+      "explorer": "https://explorer-test.qday.info/tx/0x06b168910e3b7b03d738e52169704908dedf074c4b7ba0408308e5d4b69a8bdc",
+      "address": "0xf912a44d8A765C4136B0bE2547FA6fB1f345A3f3"
+    },
+    {
+      "label": "create the owner's tab (CREATE2)",
+      "tx": "0x2890950a33e18d96a30fda96bb9cc9dbc28181e29e67d93fb6669910b0f48464",
+      "block": 4781230,
+      "status": 1,
+      "gasUsed": 3299993,
+      "explorer": "https://explorer-test.qday.info/tx/0x2890950a33e18d96a30fda96bb9cc9dbc28181e29e67d93fb6669910b0f48464",
+      "factory": "0xf912a44d8A765C4136B0bE2547FA6fB1f345A3f3"
+    },
+    {
+      "label": "set a 3% facilitator fee",
+      "tx": "0xbf9c22851843b2b5439dbc69dfbda49a803821795e8165465b4c888d55e2ac1f",
+      "block": 4781233,
+      "status": 1,
+      "gasUsed": 45647,
+      "explorer": "https://explorer-test.qday.info/tx/0xbf9c22851843b2b5439dbc69dfbda49a803821795e8165465b4c888d55e2ac1f",
+      "feeBps": 300,
+      "facilitator": "0xdF84dAFd7a574472223Efd84C2D64B0c0be83e28"
+    },
+    {
+      "label": "point the tab at the payee registry",
+      "tx": "0x66e260832e23fa21e8971d9af88c75b75fba72762d279d29306fa2fcf39d69e7",
+      "block": 4781235,
+      "status": 1,
+      "gasUsed": 48370,
+      "explorer": "https://explorer-test.qday.info/tx/0x66e260832e23fa21e8971d9af88c75b75fba72762d279d29306fa2fcf39d69e7",
+      "registry": "0xacB563f05BBC2caE4D237a9027eA75CEed96EF24"
+    },
+    {
+      "label": "merchant publishes /api/v1/market-signal at 0.25 tUSD8",
+      "tx": "0xd9a2b447ebd9873d9d775b4e0b4f2e7e8a0bdc23acc8f10b589486044ca2fffb",
+      "block": 4781237,
+      "status": 1,
+      "gasUsed": 47829,
+      "explorer": "https://explorer-test.qday.info/tx/0xd9a2b447ebd9873d9d775b4e0b4f2e7e8a0bdc23acc8f10b589486044ca2fffb",
+      "resource": "/api/v1/market-signal",
+      "price": 250000
+    },
+    {
+      "label": "merchant publishes /api/v1/sentiment at 0.2 tUSD8",
+      "tx": "0x92bb924ddfb008665dc066591955f06b2043e63de48feb7bf800d9603f30c16b",
+      "block": 4781239,
+      "status": 1,
+      "gasUsed": 47829,
+      "explorer": "https://explorer-test.qday.info/tx/0x92bb924ddfb008665dc066591955f06b2043e63de48feb7bf800d9603f30c16b",
+      "resource": "/api/v1/sentiment",
+      "price": 200000
+    },
+    {
+      "label": "merchant publishes /api/v1/forecast at 0.35 tUSD8",
+      "tx": "0x954cb7985d3dd4bd21991f6427bccf1c9599092f63adebf94a97ba81133018c5",
+      "block": 4781241,
+      "status": 1,
+      "gasUsed": 47829,
+      "explorer": "https://explorer-test.qday.info/tx/0x954cb7985d3dd4bd21991f6427bccf1c9599092f63adebf94a97ba81133018c5",
+      "resource": "/api/v1/forecast",
+      "price": 350000
+    },
+    {
+      "label": "merchant publishes /shop/quote at 0.001 tUSD8",
+      "tx": "0x9e39b46bb6f425e074e1ed5f813e70f6ed8d367efc186a65e3cf5b0f93a24a22",
+      "block": 4781243,
+      "status": 1,
+      "gasUsed": 47817,
+      "explorer": "https://explorer-test.qday.info/tx/0x9e39b46bb6f425e074e1ed5f813e70f6ed8d367efc186a65e3cf5b0f93a24a22",
+      "resource": "/shop/quote",
+      "price": 1000
+    },
+    {
+      "label": "merchant publishes /shop/signal at 0.001 tUSD8",
+      "tx": "0xcb223da8cf66204878688dbbb4ad496a8e5787f5d5444d24848919827c50a221",
+      "block": 4781245,
+      "status": 1,
+      "gasUsed": 47817,
+      "explorer": "https://explorer-test.qday.info/tx/0xcb223da8cf66204878688dbbb4ad496a8e5787f5d5444d24848919827c50a221",
+      "resource": "/shop/signal",
+      "price": 1000
+    },
+    {
+      "label": "owner enforces the on-chain menu",
+      "tx": "0xb8fd92fe45f1c4a3c5eafa3b0891d3d6615e178520710a3ad47795ea31337341",
+      "block": 4781247,
+      "status": 1,
+      "gasUsed": 45387,
+      "explorer": "https://explorer-test.qday.info/tx/0xb8fd92fe45f1c4a3c5eafa3b0891d3d6615e178520710a3ad47795ea31337341",
+      "enforced": true
+    },
+    {
+      "label": "approve 2.5942 tUSD8",
+      "tx": "0x9876ecc5513aa22daff6dac9406f5a2e06da34c90597e464bf5c9fd6fc6b4510",
+      "block": 4781250,
+      "status": 1,
+      "gasUsed": 55580,
+      "explorer": "https://explorer-test.qday.info/tx/0x9876ecc5513aa22daff6dac9406f5a2e06da34c90597e464bf5c9fd6fc6b4510"
+    },
+    {
+      "label": "deposit 2.5942 tUSD8 into the v3 tab",
+      "tx": "0xc808e4d4f295ca9f5cf1ff92479f603dceaf0b267c12b34555f0e06faa2da887",
+      "block": 4781252,
+      "status": 1,
+      "gasUsed": 71521,
+      "explorer": "https://explorer-test.qday.info/tx/0xc808e4d4f295ca9f5cf1ff92479f603dceaf0b267c12b34555f0e06faa2da887",
+      "amount": 2594200
+    },
+    {
+      "label": "open root session for agent A (30 days, merchant allowlisted)",
+      "tx": "0x21c63106b6c64cbc6ef22918686ee945c8a5adecf292a464124db080659c7ce4",
+      "block": 4781254,
+      "status": 1,
+      "gasUsed": 236207,
+      "explorer": "https://explorer-test.qday.info/tx/0x21c63106b6c64cbc6ef22918686ee945c8a5adecf292a464124db080659c7ce4",
+      "sessionId": 1,
+      "policy": {
+        "perChargeCap": 500000,
+        "windowCap": 1500000,
+        "totalCap": 5000000,
+        "epochLength": 3600,
+        "expiryDays": 30
+      }
+    },
+    {
+      "label": "agent A delegates a sub-session to agent B (28 days)",
+      "tx": "0x03f33c36ce2478b112f14e6d81db48dfe7070de6181e3be67956e910cfbbbf75",
+      "block": 4781257,
+      "status": 1,
+      "gasUsed": 229106,
+      "explorer": "https://explorer-test.qday.info/tx/0x03f33c36ce2478b112f14e6d81db48dfe7070de6181e3be67956e910cfbbbf75",
+      "sessionId": 2,
+      "parent": 1
+    },
+    {
+      "label": "session #1 buys /api/v1/market-signal at 0.25",
+      "tx": "0x0d2114455550f10ff3a5c2130a351615a3f05f5ebfc007692f395b345d9db3ef",
+      "block": 4781267,
+      "status": 1,
+      "gasUsed": 244854,
+      "explorer": "https://explorer-test.qday.info/tx/0x0d2114455550f10ff3a5c2130a351615a3f05f5ebfc007692f395b345d9db3ef",
+      "resource": "/api/v1/market-signal",
+      "amount": 250000,
+      "sessionId": 1,
+      "orderId": "0x4b08c27dba069e4360c94f1f2bb9c469a0520879c5a11914c207c154c683b449",
+      "tag": "a-signal",
+      "refused": false
+    },
+    {
+      "label": "session #1 buys /api/v1/sentiment at 0.2",
+      "tx": "0x989cdf521a7cce8d76db5a0d7d75ddb25d140fb3f3db706d6d769711efd3d7b2",
+      "block": 4781269,
+      "status": 1,
+      "gasUsed": 227754,
+      "explorer": "https://explorer-test.qday.info/tx/0x989cdf521a7cce8d76db5a0d7d75ddb25d140fb3f3db706d6d769711efd3d7b2",
+      "resource": "/api/v1/sentiment",
+      "amount": 200000,
+      "sessionId": 1,
+      "orderId": "0x2e8312f5cdf09e8174fc1f94703f618a2fba5316b268a7b34c5f0768cabe7136",
+      "tag": "a-sentiment",
+      "refused": false
+    },
+    {
+      "label": "session #1 buys /api/v1/forecast at 0.35",
+      "tx": "0x5839c5e30e95d626acc6d1d345cb7fb94a110e3c121953297e021a65cbd5cbc4",
+      "block": 4781271,
+      "status": 1,
+      "gasUsed": 227742,
+      "explorer": "https://explorer-test.qday.info/tx/0x5839c5e30e95d626acc6d1d345cb7fb94a110e3c121953297e021a65cbd5cbc4",
+      "resource": "/api/v1/forecast",
+      "amount": 350000,
+      "sessionId": 1,
+      "orderId": "0xf017d7ee236ccf5cf394639ffba32a5a869bf7be3635b31e3f239ee0197583a2",
+      "tag": "a-forecast",
+      "refused": false
+    },
+    {
+      "label": "session #2 buys /api/v1/sentiment at 0.2",
+      "tx": "0xd95596fe55e14ae7c43575dd20f05a53508ab47f369827199e3980446a350527",
+      "block": 4781273,
+      "status": 1,
+      "gasUsed": 264997,
+      "explorer": "https://explorer-test.qday.info/tx/0xd95596fe55e14ae7c43575dd20f05a53508ab47f369827199e3980446a350527",
+      "resource": "/api/v1/sentiment",
+      "amount": 200000,
+      "sessionId": 2,
+      "orderId": "0xf7bf94c3d1d6a24c5a2a3fc909bc795d3e3110d792fb3ddd84769d7f4a4653c1",
+      "tag": "b-sentiment",
+      "refused": false
+    },
+    {
+      "label": "session #1 buys /shop/quote at 0.001",
+      "tx": "0xf1f3dfb53c83e2dda032bae5336a6c988c8f64242a5e5649ae776af315dad2eb",
+      "block": 4781275,
+      "status": 1,
+      "gasUsed": 227742,
+      "explorer": "https://explorer-test.qday.info/tx/0xf1f3dfb53c83e2dda032bae5336a6c988c8f64242a5e5649ae776af315dad2eb",
+      "resource": "/shop/quote",
+      "amount": 1000,
+      "sessionId": 1,
+      "orderId": "0x10a2c69fc7b9c0e0532da27f664341b4f09807d3207228de87c677c894cad516",
+      "tag": "a-shop",
+      "refused": false
+    },
+    {
+      "label": "session #1 tries /api/v1/market-signal at 0.3",
+      "tx": "0x2ce2655a725d1d3e7d2f7e77bb4ee34c0b0143b8282e989cd708a275bd97e3c1",
+      "block": 4781277,
+      "status": 0,
+      "gasUsed": 54517,
+      "explorer": "https://explorer-test.qday.info/tx/0x2ce2655a725d1d3e7d2f7e77bb4ee34c0b0143b8282e989cd708a275bd97e3c1",
+      "resource": "/api/v1/market-signal",
+      "amount": 300000,
+      "sessionId": 1,
+      "orderId": "0x249de66446ee9bbb1723f1049a7ddd7f89ebf317f0cb77331f4f014cf9cb680b",
+      "tag": "a-overpay",
+      "refused": true
+    },
+    {
+      "label": "session #1 tries /api/v1/not-on-the-menu at 0.1",
+      "tx": "0x3c9f4930d7708ec4034e7433db4167f4d926aca7fd59522caec8ea461e9e94ba",
+      "block": 4781279,
+      "status": 0,
+      "gasUsed": 54395,
+      "explorer": "https://explorer-test.qday.info/tx/0x3c9f4930d7708ec4034e7433db4167f4d926aca7fd59522caec8ea461e9e94ba",
+      "resource": "/api/v1/not-on-the-menu",
+      "amount": 100000,
+      "sessionId": 1,
+      "orderId": "0x1f6e96a72654ce385d90297c01c1701b30fff1b99162a3273a84ebb3b0aeec61",
+      "tag": "a-unpriced",
+      "refused": true
+    },
+    {
+      "label": "session #2 tries /api/v1/market-signal at 0.35",
+      "tx": "0xaeb38ec704b18f70c318f621e2d121be8dedfada9a98212d2aac490720ab5191",
+      "block": 4781281,
+      "status": 0,
+      "gasUsed": 54517,
+      "explorer": "https://explorer-test.qday.info/tx/0xaeb38ec704b18f70c318f621e2d121be8dedfada9a98212d2aac490720ab5191",
+      "resource": "/api/v1/market-signal",
+      "amount": 350000,
+      "sessionId": 2,
+      "orderId": "0xe6e0e240d4cc05cac83479558fc14309cca37fbb6126ebd9b8616e72cc333e6a",
+      "tag": "b-overpay",
+      "refused": true
+    },
+    {
+      "label": "owner tightens the child session to a 0.05 per-charge cap",
+      "tx": "0x702333156bccfe7e81ba2a21db7b905dc8c2887b1e2ce5721ffc3a02665b381f",
+      "block": 4781283,
+      "status": 1,
+      "gasUsed": 41297,
+      "explorer": "https://explorer-test.qday.info/tx/0x702333156bccfe7e81ba2a21db7b905dc8c2887b1e2ce5721ffc3a02665b381f",
+      "sessionId": 2
+    },
+    {
+      "label": "session #2 tries /api/v1/sentiment at 0.2",
+      "tx": "0x07a6c9a0c8af9405ca2bad2395bcc91f9bd552d254c9126a216baa60520b11f9",
+      "block": 4781285,
+      "status": 0,
+      "gasUsed": 63690,
+      "explorer": "https://explorer-test.qday.info/tx/0x07a6c9a0c8af9405ca2bad2395bcc91f9bd552d254c9126a216baa60520b11f9",
+      "resource": "/api/v1/sentiment",
+      "amount": 200000,
+      "sessionId": 2,
+      "orderId": "0xc4109352dc8e037deeb320d7095285c91ab77ab7c43693950476bf43171125c1",
+      "tag": "b-after-tighten",
+      "refused": true
+    },
+    {
+      "label": "owner revokes the root session",
+      "tx": "0xce83958274eebb4dca0c4da794895a2b38133beeecc4ee030b563ae9e71370bd",
+      "block": 4781287,
+      "status": 1,
+      "gasUsed": 31050,
+      "explorer": "https://explorer-test.qday.info/tx/0xce83958274eebb4dca0c4da794895a2b38133beeecc4ee030b563ae9e71370bd",
+      "sessionId": 1
+    },
+    {
+      "label": "session #2 tries /api/v1/sentiment at 0.2",
+      "tx": "0x864e79aab18cd911af7f0fd7d9dd7f495ff2c932b19f5c712ad45b0c8e8d1177",
+      "block": 4781289,
+      "status": 0,
+      "gasUsed": 63690,
+      "explorer": "https://explorer-test.qday.info/tx/0x864e79aab18cd911af7f0fd7d9dd7f495ff2c932b19f5c712ad45b0c8e8d1177",
+      "resource": "/api/v1/sentiment",
+      "amount": 200000,
+      "sessionId": 2,
+      "orderId": "0xf486c77ce777ae839b952f762e859ec22f095ecf32fdfce2d757c8c7a9e9ddbf",
+      "tag": "b-after-revoke",
+      "refused": true
+    }
+  ],
+  "judgingSessions": {
+    "root": 3,
+    "child": 4,
+    "openedAt": "2026-12-03T15:31:26Z"
+  },
+  "revokedDemo": {
+    "root": 5,
+    "child": 6
+  },
+  "siblingDemo": {
+    "parent": 7,
+    "kids": {
+      "a": 8,
+      "b": 9
+    },
+    "refusalTx": "0x10667ea8e53f57d7a2511068cc03173fb389504b08e37c4354b8d4e3605aef56",
+    "refusalSession": 9,
+    "refusalAmount": 200000
+  },
+  "refusalDemo": {
+    "unregisteredPayee": "0xb90c52e2df961acc9dc7886cf8e8cbd5effdb08a56e35def22ccd2b919740120",
+    "unknownSession": "0x689ee09dded2a184b7ae6819ffe4154e791832ce32d3b4f40b5c1e69613b8fcc"
+  },
+  "menuAfter": {
+    "/api/v1/market-signal": 250000,
+    "/api/v1/sentiment": 200000,
+    "/api/v1/forecast": 350000,
+    "/shop/quote": 1000,
+    "/shop/signal": 1000
+  }
+}

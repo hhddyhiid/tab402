@@ -1,17 +1,18 @@
 # Tab402 test report
 
-Generated 2026-12-03 from `forge test` and the six off-chain suites (solc 0.8.24,
+Generated 2026-12-04 from `forge test` and the six off-chain suites (solc 0.8.24,
 `evm_version = shanghai`, optimizer on, via-ir); the committed `evidence/forge-test.log` is the 29 Nov
 capture, when the suite was 79 tests.
 
-**86 contract tests + 219 off-chain tests = 305 tests, 0 failed.**
+**105 contract tests + 230 off-chain tests = 335 tests, 0 failed.**
 
-The contract side: 86 passed — 57 unit, boundary, permission, audit-regression and fuzz tests, 19 v2
-tests (fee / registry / adapter), 6 invariants over a fuzzed handler plus 1 scripted test of that
-handler, plus 3 integration tests that fork the live QDay Aevum testnet state (chain 44005).
-The off-chain side: `tests/test_server.py` 117, `tests/test_audit.py` 11,
-`tests/test_export_contract.py` 13, `tests/test_policies.py` 13, `sdk/test_client.py` 28 and
-`sdk/test_merchant.py` 37 — 219 in total, none of which needs a chain or a network beyond localhost.
+The contract side: 105 passed — 57 unit, boundary, permission, audit-regression and fuzz tests, 19 v2
+tests (fee / registry / adapter), **19 v3 tests (the on-chain price list and `tightenSession`)**, 6
+invariants over a fuzzed handler plus 1 scripted test of that handler, plus 3 integration tests that
+fork the live QDay Aevum testnet state (chain 44005).
+The off-chain side: `tests/test_server.py` 120, `tests/test_audit.py` 11,
+`tests/test_export_contract.py` 13, `tests/test_policies.py` 13, `sdk/test_client.py` 31 and
+`sdk/test_merchant.py` 42 — 230 in total, none of which needs a chain or a network beyond localhost.
 
 Every count in this file is the count `make test-py` and `make test` actually print; the repository's
 numbers, the video's closing card and the DoraHacks description are the same figures.
@@ -95,6 +96,30 @@ revoked or expired ancestor, atomic and bounded initial allowlists, an allowlist
 `preview`/`remaining` parity with `charge`, the signed memo, depth checked at open time, `status()`
 naming the session that refuses a charge, and a factory that lets a relayer deploy someone's tab
 safely.
+
+## v3 suite: the price list and the owner's brake — `contracts/test/Tab402V3.t.sol`
+
+| test | what it holds |
+|---|---|
+| `testPayeePublishesItsOwnMenu` | the payee writes its own entry, with the timestamp and the event |
+| `testOnlyThePayeeOrTheOwnerWritesAnEntry` | a stranger cannot price someone else's resource; the owner can correct a vendor |
+| `testRefusesAZeroPriceOrAZeroResource` | an active entry needs a price; withdrawing one needs none |
+| `testEnforcementToggleIsOwnerOnly` | only the owner turns the menu on for the tab |
+| `testChargeAtThePublishedPriceSettles` | the exact published amount settles and writes the receipt |
+| `testChargeAboveThePublishedPriceIsRefused` | one base unit more reverts `PriceMismatch`, nothing moves, no budget spent |
+| `testChargeBelowThePublishedPriceIsRefusedToo` | underpaying is the same refusal, not a silent discount |
+| `testChargeForAnUnpublishedResourceIsRefused` | the resource key must exist on the payee's menu |
+| `testAWithdrawnEntryClosesTheResource` | deactivating an entry stops settlement, and `quote` agrees (13) |
+| `testRepricingAppliesToTheNextChargeImmediately` | the new price settles, the old one is a mismatch |
+| `testWithEnforcementOffTheTabAcceptsAnyAmount` | a tab without enforcement behaves exactly as before |
+| `testTheMenuIsPerPayeeNotGlobal` | two vendors price the same resource differently; each settles its own |
+| `testPaymentCannotBeMovedToAnotherResourceAtTheSamePrice` | the memo is signed, so swapping it is a bad signature |
+| `testQuoteReportsThePublishedPriceAndTheSplit` | `quote` returns gross, fee, net, the published price and the flag |
+| `testPreviewAndChargeNameTheSameRefusalForPrice` | `preview` (no resource), `quote` (13/14) and `charge` agree |
+| `testFuzzOnlyThePublishedPriceSettles` | over random amounts, exactly one settles and every other reverts |
+| `testTightenSessionNarrowsLiveCaps` | the owner can cut caps on a live session; receipts survive |
+| `testTightenCanOnlyNarrow` | widening reverts `NotTightening`; zero/invalid policies and strangers refused |
+| `testTightenedExpiryStopsADescendantToo` | a tightened expiry kills the sub-sessions under it, naming the ancestor |
 
 ## v2 suite: fee split, receipt and payee identity — `contracts/test/Tab402V2.t.sol`
 

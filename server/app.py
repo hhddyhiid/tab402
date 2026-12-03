@@ -1057,6 +1057,47 @@ class Chain:
                 out["error"] = _short(exc)
         return out
 
+    def menu_view(self, ttl: float = 15.0) -> dict:
+        """The merchant's published menu, read from the tab rather than from this file.
+
+        `enforced` is the tab's own flag; each row is what the contract holds for that resource, and
+        `matches` says whether it equals the price this server would quote. A row that does not
+        match is a price the contract would refuse to settle, so the server stops quoting it
+        instead of taking a payment it cannot honour.
+        """
+        now = time.time()
+        cached = getattr(self, "_menu", None)
+        if cached and now - cached[0] < ttl:
+            return cached[1]
+        enforced = bool(self.tab.functions.priceListEnforced().call())
+        entries = []
+        for path, meta in RESOURCES.items():
+            try:
+                amount, active, updated_at = self.tab.functions.priceOf(
+                    tab402.Web3.to_checksum_address(MERCHANT_ADDRESS), tab402.resource_memo(path)
+                ).call()
+            except Exception as exc:  # a tab deployed before v3 has no menu at all
+                cached = (now, {"enforced": False, "supported": False, "entries": [], "error": _short(exc)})
+                self._menu = cached
+                return cached[1]
+            entries.append({
+                "path": path,
+                "price": int(amount),
+                "priceHuman": tab402.fmt(int(amount)),
+                "published": bool(active) and int(amount) > 0,
+                "matches": bool(active) and int(amount) == int(meta["price"]),
+                "updatedAt": int(updated_at),
+            })
+        out = {
+            "enforced": enforced,
+            "supported": True,
+            "payee": MERCHANT_ADDRESS,
+            "entries": entries,
+            "inSync": all(e["matches"] for e in entries) if enforced else True,
+        }
+        self._menu = (now, out)
+        return out
+
 CHAIN: Chain | None = None
 
 
@@ -1222,6 +1263,7 @@ def _build_state() -> dict:
         "tabReceived": sum(int(r.get("merchantAmount", r.get("amount", 0))) for r in receipts),
         "fee": fee,
         "registry": CHAIN.registry_view(),
+        "menu": CHAIN.menu_view(),
         "factory": FACTORY_ADDRESS or None,
         "publicBuy": bool(DEMO_MODE and PUBLIC_BUY),
         "serverTime": int(time.time()),
@@ -1569,36 +1611,45 @@ LAB_UNISSUED = 65535  # an id this tab never issued
 LAB_TTL = 20.0
 LAB_EVIDENCE = {
     0: {"error": "Charged (status 1)",
-        "tx": "0x26481b4d0035c2958e80a7c3b53ad3b34e8bb64ec889eef467a53aa4f574473f",
-        "of": "agent A buys one call for 0.25 and the tab settles 0.2425 to the merchant plus 0.0075 fee"},
-    1: {"error": "SessionInactive(6)",
-        "tx": "0x73d2300f8f4f12aaa35317a26fa7a5898360e870b48513068cdff5dc4eacc838",
+        "tx": "0x0d2114455550f10ff3a5c2130a351615a3f05f5ebfc007692f395b345d9db3ef",
+        "of": "agent A buys /api/v1/market-signal at the 0.25 the merchant published, and the tab settles 0.2425 to the merchant plus 0.0075 fee"},
+    1: {"error": "SessionInactive(3)",
+        "tx": "0x864e79aab18cd911af7f0fd7d9dd7f495ff2c932b19f5c712ad45b0c8e8d1177",
         "of": "agent B keeps spending after the parent session was revoked"},
     3: {"error": "PayeeNotAllowed(6, 0x…bEEF)",
         "tx": "0x78204b177b7b5a8565c81c8e8d47fe144381b56c92df5c4d9c779975c2b0d1cc",
-        "of": "agent A pays a registered agent that is not on its allowlist"},
-    4: {"error": "PerChargeCapExceeded(7, 250000, 100000)",
-        "tx": "0x02aec10b5e64a93733a34c5db4a33b2d221ebb9b32c11f8aa58a2c17693603c2",
-        "of": "a rogue agent B signs 0.25 against its 0.10 per-charge cap"},
+        "of": "agent A pays a registered agent that is not on its allowlist (v2 deployment)"},
+    4: {"error": "PerChargeCapExceeded(2, 200000, 50000)",
+        "tx": "0x07a6c9a0c8af9405ca2bad2395bcc91f9bd552d254c9126a216baa60520b11f9",
+        "of": "the owner cut a live sub-session's per-charge cap to 0.05, and the next 0.20 at a published price was refused by the new cap"},
+    5: {"error": "WindowCapExceeded(7, 200000, 500000)",
+        "tx": "0x10667ea8e53f57d7a2511068cc03173fb389504b08e37c4354b8d4e3605aef56",
+        "of": "two sub-agents spent 0.45 of their parent's 0.50, and the next 0.20 — inside the paying sub-agent's own caps — was refused by the parent"},
     6: {"error": "TotalCapExceeded(17, 100000, 500000)",
         "tx": "0xdcd55236ff15a43de6cb0ce022c834c1274ab0b86ae188394c1b85bed2fd5c1b",
-        "of": "two siblings spent 0.45 of their parent's 0.50 and the next call was refused by the parent"},
-    12: {"error": "UnknownSession(65535)",
-         "tx": "0xc34ac9d6530185a22b5dd035be5208c29e05b69ec5cc0e304f9bd5bdf6719956",
-         "of": "a charge was relayed for session 65535, which this tab never issued"},
+        "of": "two siblings spent 0.45 of their parent's 0.50 and the next call was refused by the parent (v2 deployment)"},
     11: {"error": "PayeeNotRegistered(0x…dEaD)",
-         "tx": "0xab8c8d162022bfab5724196dffeb0cb46ed2b1504806baedfe3cc3fbafba63c2",
+         "tx": "0xb90c52e2df961acc9dc7886cf8e8cbd5effdb08a56e35def22ccd2b919740120",
          "of": "an agent tries to pay an address the payee registry does not know"},
+    12: {"error": "UnknownSession(65535)",
+         "tx": "0x689ee09dded2a184b7ae6819ffe4154e791832ce32d3b4f40b5c1e69613b8fcc",
+         "of": "a charge was relayed for session 65535, which this tab never issued"},
+    13: {"error": "ResourceNotPriced(0x9fc0…7720, keccak(\"/api/v1/not-on-the-menu\"))",
+         "tx": "0x3c9f4930d7708ec4034e7433db4167f4d926aca7fd59522caec8ea461e9e94ba",
+         "of": "a charge at a real price but for a resource the merchant never published: refused before any budget is touched"},
+    14: {"error": "PriceMismatch(0x9fc0…7720, keccak(\"/api/v1/market-signal\"), 300000, 250000)",
+         "tx": "0x2ce2655a725d1d3e7d2f7e77bb4ee34c0b0143b8282e989cd708a275bd97e3c1",
+         "of": "the same session offers 0.30 for a resource the merchant published at 0.25, with the budget to cover it"},
 }
-# The tree claim, proven with a mined transaction instead of a Foundry test: two siblings settle
-# 0.25 and 0.20 of their parent's 0.50 budget, and the next 0.10 — inside the sibling's own caps —
-# is refused by the parent. ops/sibling_run.py reproduces it; evidence/sibling-run.json is the record.
+# The tree claim, proven with a mined transaction instead of a Foundry test: two sub-agents settle
+# 0.20 and 0.25 of their parent's 0.50 budget, and the next 0.20 — inside the paying child's own
+# caps — is refused by the parent. ops/deploy_v3.py reproduces it.
 SIBLING_EVIDENCE = {
-    "error": "TotalCapExceeded(17, 100000, 500000)",
-    "tx": "0xdcd55236ff15a43de6cb0ce022c834c1274ab0b86ae188394c1b85bed2fd5c1b",
-    "sessionId": 19, "parent": 17, "amount": 100_000, "code": 6,
-    "of": "two sibling sub-sessions settled 0.25 and 0.20 of their parent's 0.50; the next 0.10 was "
-          "refused by the parent, though the paying sibling had 0.30 of its own budget left",
+    "error": "WindowCapExceeded(7, 200000, 500000)",
+    "tx": "0x10667ea8e53f57d7a2511068cc03173fb389504b08e37c4354b8d4e3605aef56",
+    "sessionId": 9, "parent": 7, "amount": 200_000, "code": 5,
+    "of": "two sub-sessions settled 0.20 and 0.25 of their parent's 0.50; the next 0.20 was "
+          "refused by the parent, though the paying sub-agent's own caps all cleared it",
 }
 LAB_SNAP_TTL = 120.0
 _STATE_BUILD_LOCK = threading.Lock()
@@ -1624,46 +1675,120 @@ def _window_spent(row: dict) -> int:
 
 
 def lab_plan(snap: dict) -> list[dict]:
-    """Pick what this tab can demonstrate right now, from its real tree.
+    """Pick what this tab can demonstrate right now, from its real tree and its real menu.
 
     Pure function over a `/api/state`-shaped snapshot, so the selection can be tested against a
-    recorded tree instead of a live chain. Every scenario carries the exact session, payee and
-    amount to ask `previewCharge` about - nothing here is simulated.
+    recorded tree instead of a live chain.
+
+    Every scenario asks the contract about a **named resource at its published price**, because
+    that is the only kind of charge the tab can settle once its price list is enforced: an amount
+    with no resource behind it is refused before any budget is looked at (code 13). So the shape of
+    the question is fixed (which resource, at its price) and what changes is the session, the payee
+    and the state of the tree — which is exactly what makes each refusal unambiguous.
     """
     sessions = [s for s in (snap.get("sessions") or []) if isinstance(s, dict) and s.get("id")]
     by_id = {int(s["id"]): s for s in sessions}
     live = [s for s in sessions if (s.get("status") or {}).get("live")]
+    menu = snap.get("menu") or {}
+    priced = [
+        e for e in (menu.get("entries") or [])
+        if isinstance(e, dict) and e.get("published") and int(e.get("price") or 0) > 0
+    ]
+    priced.sort(key=lambda e: int(e["price"]))
     scenarios: list[dict] = []
+    enforced = bool(menu.get("enforced"))
 
     def rem(row: dict, key: str) -> int:
         return max(0, int((row.get("remaining") or {}).get(key) or 0))
 
+    def budget(row: dict) -> int:
+        return min(rem(row, "perCharge"), rem(row, "window"), rem(row, "total"))
+
     def add(key: str, title: str, ask: str, note: str, session_id: int, parent: int, payee: str,
-            payee_label: str, amount: int, expect: int, evidence: dict | None = None) -> None:
+            payee_label: str, amount: int, expect: int, evidence: dict | None = None,
+            resource: str | None = None) -> None:
         scenarios.append({
             "key": key, "title": title, "ask": ask, "note": note,
             "sessionId": int(session_id), "sessionName": _session_name(int(session_id), parent),
             "parent": int(parent), "payee": payee, "payeeLabel": payee_label,
             "amount": int(amount), "amountHuman": tab402.fmt(int(amount)), "expect": int(expect),
+            "resource": resource,
             **({"evidence": evidence} if evidence else {}),
         })
 
-    # 1. Something that works: a live session (a delegated one first) buys one ordinary call.
-    for s in sorted(live, key=lambda r: (-int(r.get("depth") or 0), -rem(r, "perCharge"))):
-        cap = min(rem(s, "perCharge"), rem(s, "window"), rem(s, "total"))
-        if cap < 50_000:
+    def cheapest(maximum: int | None = None, at_least: int = 1) -> dict | None:
+        for e in priced:
+            price = int(e["price"])
+            if price < at_least:
+                continue
+            if maximum is not None and price > maximum:
+                continue
+            return e
+        return None
+
+    def own_budget(row: dict) -> int:
+        """What this session could spend if its chain were live.
+
+        `remaining` answers zero for a session under a revoked ancestor — correct for spending, but
+        the revocation card needs the *dead* session's own untouched budget to show that its permit
+        is fine and only the ancestor refuses.
+        """
+        window_left = max(0, int(row.get("windowCap") or 0) - _window_spent(row))
+        total_left = max(0, int(row.get("totalCap") or 0) - int(row.get("totalSpent") or 0))
+        return min(window_left, total_left, int(row.get("perChargeCap") or 0))
+
+    def best_fit(maximum: int) -> dict | None:
+        """The most expensive published price the session can still afford: a purchase worth asking."""
+        fits = [e for e in priced if int(e["price"]) <= maximum]
+        return fits[-1] if fits else None
+
+    # 1. Something that works: a live session (a delegated one first) buys a real resource at the
+    #    price the merchant published for it.
+    for s in sorted(live, key=lambda r: (-int(r.get("depth") or 0), -budget(r))):
+        e = best_fit(budget(s))
+        if e is None:
             continue
-        amount = max(10_000, (min(200_000, cap) // 10_000) * 10_000)
-        add("allowed", "A live sub-agent buys one call",
-            f"{_session_name(int(s['id']), int(s.get('parent') or 0))} pays {tab402.fmt(amount)} tUSD8 to this merchant",
+        add("allowed", "A live agent buys one priced resource",
+            f"{_session_name(int(s['id']), int(s.get('parent') or 0))} pays {tab402.fmt(int(e['price']))} tUSD8 "
+            f"for `{e['path']}` — the price the merchant published on chain",
             "Accepted: the split below is what the contract would apply in the same transaction.",
-            int(s["id"]), int(s.get("parent") or 0), MERCHANT_ADDRESS, "this merchant", amount, 0)
+            int(s["id"]), int(s.get("parent") or 0), MERCHANT_ADDRESS, "this merchant",
+            int(e["price"]), 0, resource=e["path"])
         break
 
-    # 1b. The tree claim: a sibling with budget of its own, refused by the parent it shares.
-    #     Preferred parameters are the ones the mined transaction used (#19 asking 0.10 of #17), so
-    #     the card and its evidence agree exactly; otherwise the live tree decides and the evidence
-    #     is only "the same kind of refusal".
+    # 1b. The menu itself: the same resource, one base unit past the published price.
+    live_for_price = sorted(live, key=lambda r: -int(r.get("depth") or 0))
+    for s in live_for_price:
+        e = best_fit(max(0, budget(s) - 1))
+        if e is None:
+            continue
+        offered = int(e["price"]) + 1
+        add("price", "A price the merchant never published",
+            f"{_session_name(int(s['id']), int(s.get('parent') or 0))} offers {tab402.fmt(offered)} tUSD8 "
+            f"for `{e['path']}`, published at {tab402.fmt(int(e['price']))}",
+            "The resource is on the menu and the session has the budget; only the amount differs "
+            "from the price the contract holds. The refusal comes from the tab, not from this server.",
+            int(s["id"]), int(s.get("parent") or 0), MERCHANT_ADDRESS, "this merchant",
+            offered, 14, resource=e["path"])
+        break
+
+    # 1c. A resource the merchant never put on the menu at all.
+    if enforced and live_for_price:
+        s = live_for_price[0]
+        e = cheapest(maximum=budget(s)) or (priced[0] if priced else None)
+        if e is not None:
+            add("unpriced", "A resource with no menu entry",
+                f"{_session_name(int(s['id']), int(s.get('parent') or 0))} pays {tab402.fmt(int(e['price']))} "
+                "tUSD8 for `/api/v1/not-on-the-menu`, a path the merchant never priced",
+                "The contract can only settle a charge whose memo names a published resource, so an "
+                "unlisted endpoint is refused before any budget is touched.",
+                int(s["id"]), int(s.get("parent") or 0), MERCHANT_ADDRESS, "this merchant",
+                int(e["price"]), 13, resource="/api/v1/not-on-the-menu")
+
+    # 2. The tree claim: a sibling with budget of its own, refused by the parent it shares.
+    #    Preferred parameters are the ones the mined transaction used (#19 asking 0.10 of #17), so
+    #    the card and its evidence agree exactly; otherwise the live tree decides and the evidence
+    #    is only "the same kind of refusal".
     def _sibling_own(kid: dict) -> tuple[int, int]:
         own_window = max(0, int(kid.get("windowCap") or 0) - _window_spent(kid))
         own_total = max(0, int(kid.get("totalCap") or 0) - int(kid.get("totalSpent") or 0))
@@ -1682,87 +1807,110 @@ def lab_plan(snap: dict) -> list[dict]:
         choice = None
         # a) the mined evidence's own charge, if this tree would still refuse exactly that
         for kid in kids:
-            if int(kid["id"]) == SIBLING_EVIDENCE["sessionId"]:
+            if int(kid["id"]) == SIBLING_EVIDENCE["sessionId"] and pid == SIBLING_EVIDENCE["parent"]:
                 own_total, own_cap = _sibling_own(kid)
-                amount = SIBLING_EVIDENCE["amount"]
-                if chain_left < amount <= own_cap and pid == SIBLING_EVIDENCE["parent"]:
-                    choice = (kid, amount, SIBLING_EVIDENCE["code"], True, own_total)
-        # b) otherwise one step above whatever the parent has left
+                e = next((x for x in priced if int(x["price"]) == SIBLING_EVIDENCE["amount"]), None)
+                if e is not None and chain_left < int(e["price"]) <= own_cap:
+                    choice = (kid, int(e["price"]), SIBLING_EVIDENCE["code"], True, own_total, e["path"])
+        # b) otherwise a priced resource the parent can no longer cover but the sibling can
         if choice is None:
             for kid in sorted(kids, key=lambda r: -int(r.get("totalSpent") or 0)):
                 own_total, own_cap = _sibling_own(kid)
-                amount = ((chain_left // 10_000) + 1) * 10_000
-                if amount > own_cap:
-                    amount = chain_left + 1
-                if not 0 < amount <= own_cap:
-                    continue
-                choice = (kid, amount, expected, False, own_total)
-                break
+                e = next((x for x in priced if chain_left < int(x["price"]) <= own_cap), None)
+                if e is not None:
+                    choice = (kid, int(e["price"]), expected, False, own_total, e["path"])
+                    break
         if choice is None:
             continue
-        kid, amount, expect, exact, own_left = choice
+        kid, amount, expect, exact, own_left, resource = choice
         add("siblings", "Two siblings cannot jointly overdraw the parent",
-            f"{_session_name(int(kid['id']), pid)} asks for {tab402.fmt(amount)} tUSD8 after the "
-            f"two siblings together spent {tab402.fmt(spent)} of their parent's "
+            f"{_session_name(int(kid['id']), pid)} buys `{resource}` for {tab402.fmt(amount)} tUSD8 "
+            f"after the two siblings together spent {tab402.fmt(spent)} of their parent's "
             f"{tab402.fmt(int(p.get('totalCap') or 0))} — it still has {tab402.fmt(own_left)} of its own",
             "Its own permit allows the charge: the per-charge cap, its window and its lifetime "
-            f"budget all clear it. The parent has {tab402.fmt(chain_left)} left, and the contract "
-            "names the parent, not the sibling.",
+            f"budget all clear it, and the price is the published one. The parent has "
+            f"{tab402.fmt(chain_left)} left, and the contract names the parent, not the sibling.",
             int(kid["id"]), pid, MERCHANT_ADDRESS, "this merchant", amount,
-            expect if exact else expected,
-            evidence=SIBLING_EVIDENCE if exact else None)
+            expect, evidence=SIBLING_EVIDENCE if exact else None, resource=resource)
         break
-    else:
-        pass
 
-    # 2. One charge above the per-charge cap, on a session whose window could still afford it.
+    # 3. One charge above the per-charge cap, with a published resource that costs more than it.
     for s in sorted(live, key=lambda r: -int(r.get("depth") or 0)):
-        policy_cap = int(s.get("perChargeCap") or 0)
-        if policy_cap > 0 and rem(s, "window") > policy_cap and rem(s, "total") > policy_cap:
-            amount = policy_cap + 1
-            add("per-charge", "One charge above the per-charge cap",
-                f"{_session_name(int(s['id']), int(s.get('parent') or 0))} asks for {tab402.fmt(amount)} tUSD8, one base unit past its cap of {tab402.fmt(policy_cap)}",
-                "The budget is there; only the per-charge rule refuses, so the reason is unambiguous.",
-                int(s["id"]), int(s.get("parent") or 0), MERCHANT_ADDRESS, "this merchant", amount, 4)
-            break
+        cap = int(s.get("perChargeCap") or 0)
+        if cap <= 0:
+            continue
+        e = cheapest(at_least=cap + 1)
+        if e is None:
+            continue
+        add("per-charge", "One charge above the per-charge cap",
+            f"{_session_name(int(s['id']), int(s.get('parent') or 0))} buys `{e['path']}` for "
+            f"{tab402.fmt(int(e['price']))} tUSD8, past its per-charge cap of {tab402.fmt(cap)}",
+            "The price is the published one and the budget may even be there; only the per-charge "
+            "rule refuses, so the reason is unambiguous.",
+            int(s["id"]), int(s.get("parent") or 0), MERCHANT_ADDRESS, "this merchant",
+            int(e["price"]), 4, resource=e["path"])
+        break
 
-    # 3. One call more than a budget still holds (the window or the lifetime cap bites first).
+    # 4. One call more than a budget still holds (the window or the lifetime cap bites first).
+    #    The session must be out of *its own* budget, or the answer would be its parent's refusal
+    #    and the card would repeat the tree scenario instead of showing the deadline the budget is.
     for s in sorted(live, key=lambda r: -int(r.get("depth") or 0)):
-        policy_cap = int(s.get("perChargeCap") or 0)
         left = min(rem(s, "window"), rem(s, "total"))
-        if policy_cap > 0 and left < policy_cap:
-            amount = left + 1
-            expected = 5 if rem(s, "window") <= rem(s, "total") else 6
-            add("budget", "One call more than the budget left",
-                f"{_session_name(int(s['id']), int(s.get('parent') or 0))} asks for {tab402.fmt(amount)} tUSD8 with {tab402.fmt(left)} tUSD8 left",
-                "Under the per-charge cap, over what remains: whichever session in the chain is exhausted is the one named as the refusal.",
-                int(s["id"]), int(s.get("parent") or 0), MERCHANT_ADDRESS, "this merchant", amount, expected)
-            break
+        own_left = own_budget(s)
+        e = cheapest(at_least=left + 1)
+        if e is None or int(e["price"]) > int(s.get("perChargeCap") or 0):
+            continue  # above the per-charge cap too: scenario 3 already covers that refusal
+        if own_left >= int(e["price"]):
+            continue  # this session could still afford it on its own: not its budget that refuses
+        expected = 5 if rem(s, "window") <= rem(s, "total") else 6
+        add("budget", "One call more than the budget left",
+            f"{_session_name(int(s['id']), int(s.get('parent') or 0))} buys `{e['path']}` for "
+            f"{tab402.fmt(int(e['price']))} tUSD8 with {tab402.fmt(left)} tUSD8 left",
+            "At the published price, under the per-charge cap, over what remains: whichever session "
+            "in the chain is exhausted is the one named as the refusal.",
+            int(s["id"]), int(s.get("parent") or 0), MERCHANT_ADDRESS, "this merchant",
+            int(e["price"]), expected, resource=e["path"])
+        break
 
-    # 4. A payee the identity gate does not know (before that, the allowlist would catch it).
-    if (snap.get("registry") or {}).get("enforced") and live:
+    # 5. A payee the identity gate does not know (before that, the allowlist would catch it).
+    if (snap.get("registry") or {}).get("enforced") and live and priced:
         s = sorted(live, key=lambda r: -int(r.get("depth") or 0))[0]
-        add("payee", "A payee the identity gate does not know",
-            f"{_session_name(int(s['id']), int(s.get('parent') or 0))} pays 0.20 tUSD8 to 0x…dEaD, an address no registry entry owns",
-            "Identity is checked before any budget: an unregistered payee never gets as far as the caps.",
-            int(s["id"]), int(s.get("parent") or 0), LAB_BURNED, "0x…dEaD (unregistered)", 200_000, 11)
+        e = cheapest(maximum=budget(s))
+        if e is not None:
+            add("payee", "A payee the identity gate does not know",
+                f"{_session_name(int(s['id']), int(s.get('parent') or 0))} pays {tab402.fmt(int(e['price']))} "
+                "tUSD8 to 0x…dEaD, an address no registry entry owns",
+                "Identity is checked before any budget: an unregistered payee never gets as far as the caps.",
+                int(s["id"]), int(s.get("parent") or 0), LAB_BURNED, "0x…dEaD (unregistered)",
+                int(e["price"]), 11, resource=e["path"])
 
-    # 5. A sub-agent whose own row is fine but whose ancestor was revoked - the cascade.
+    # 6. A sub-agent whose own row is fine but whose ancestor was revoked - the cascade.
+    #    The candidate must still have budget of its own for a published price, or the tab would
+    #    refuse it for its own cap first and the card would name the wrong rule.
     for s in sessions:
         st = s.get("status") or {}
         failing = int(st.get("failing") or 0)
-        if int(st.get("code") or 0) == 1 and failing and failing != int(s["id"]):
+        if int(st.get("code") or 0) == 1 and failing and failing != int(s["id"]) and priced:
+            e = cheapest(maximum=own_budget(s))
+            if e is None:
+                continue  # this dead session can no longer afford anything: not a clean example
             add("revoked", "A sub-agent under a revoked ancestor",
-                f"{_session_name(int(s['id']), int(s.get('parent') or 0))} tries to pay 0.05 tUSD8 after {_session_name(failing)} was revoked",
-                "Its own permit is untouched (still active, still unexpired): the refusal comes from the ancestor, and the contract says which one.",
-                int(s["id"]), int(s.get("parent") or 0), MERCHANT_ADDRESS, "this merchant", 50_000, 1)
+                f"{_session_name(int(s['id']), int(s.get('parent') or 0))} tries to buy `{e['path']}` for "
+                f"{tab402.fmt(int(e['price']))} tUSD8 after {_session_name(failing)} was revoked",
+                "Its own permit is untouched (still active, still unexpired): the refusal comes from "
+                "the ancestor, and the contract says which one.",
+                int(s["id"]), int(s.get("parent") or 0), MERCHANT_ADDRESS, "this merchant",
+                int(e["price"]), 1, resource=e["path"])
             break
 
-    # 6. An agent that was never issued a session at all.
-    add("unknown", "A session id the tab never issued",
-        f"someone presents session #{LAB_UNISSUED}, which does not exist on this tab",
-        "No row, no budget, no fallback: the tab answers UNKNOWN instead of treating a stranger as a zero-cap session.",
-        LAB_UNISSUED, 0, MERCHANT_ADDRESS, "this merchant", 50_000, 12)
+    # 7. An agent that was never issued a session at all.
+    if priced:
+        e = cheapest()
+        add("unknown", "A session id the tab never issued",
+            f"someone presents session #{LAB_UNISSUED}, which does not exist on this tab, for `{e['path']}`",
+            "No row, no budget, no fallback: the tab answers UNKNOWN instead of treating a stranger "
+            "as a zero-cap session.",
+            LAB_UNISSUED, 0, MERCHANT_ADDRESS, "this merchant", int(e["price"]), 12, resource=e["path"])
 
     return scenarios
 
@@ -1826,6 +1974,7 @@ def _read_lab_snapshot() -> dict:
         fresh = {
             "sessions": sessions,
             "registry": CHAIN.registry_view(),
+            "menu": CHAIN.menu_view(),
             "fee": {"bps": int(CHAIN.tab.functions.feeBps().call())},
         }
         with _LAB_LOCK:
@@ -1852,7 +2001,8 @@ def lab_payload(force: bool = False) -> dict:
         row = dict(sc)
         own_evidence = row.pop("evidence", None)
         try:
-            q = tab402.preview_charge(CHAIN.tab, sc["sessionId"], sc["payee"], sc["amount"])
+            q = tab402.quote(CHAIN.tab, sc["sessionId"], sc["payee"], sc["amount"],
+                             tab402.resource_memo(sc["resource"]) if sc.get("resource") else bytes(32))
             st = tab402.status(CHAIN.tab, sc["sessionId"])
             failing = int(q["failing"])
             row["result"] = {
@@ -1861,6 +2011,8 @@ def lab_payload(force: bool = False) -> dict:
                 "gross": q["gross"], "grossHuman": tab402.fmt(q["gross"]),
                 "fee": q["fee"], "feeHuman": tab402.fmt(q["fee"]),
                 "merchantNet": q["merchantNet"], "merchantNetHuman": tab402.fmt(q["merchantNet"]),
+                "published": int(q.get("published") or 0),
+                "publishedHuman": tab402.fmt(int(q.get("published") or 0)),
                 "failingSession": failing,
                 "failingSessionName": _session_name(failing, int((by_id.get(failing) or {}).get("parent") or 0)) if failing else "",
                 "refusedByAncestor": bool(failing and failing != int(sc["sessionId"])),
@@ -1898,7 +2050,7 @@ def lab_payload(force: bool = False) -> dict:
         "asOfBlock": int(CHAIN.w3.eth.block_number),
         "serverTime": int(time.time()),
         "scenarios": out,
-        "how": "previewCharge() is a view call: the contract runs the same checks, in the same order, as charge(), and nothing is signed or spent.",
+        "how": "quote() is a view call: the contract runs the same checks, in the same order, as charge() — including the payee's published menu — and nothing is signed or spent.",
     }
     with _LAB_LOCK:
         _LAB["payload"] = payload
@@ -1906,8 +2058,13 @@ def lab_payload(force: bool = False) -> dict:
     return payload
 
 
-def preview_answer(session_id: int, payee: str, amount: int) -> dict:
-    """One free preview of one charge, for a reader who wants to probe a number of their own."""
+def preview_answer(session_id: int, payee: str, amount: int, resource: str | None = None) -> dict:
+    """One free preview of one charge, for a reader who wants to probe a number of their own.
+
+    `resource` is the path the charge would be for. With the tab's menu enforced, the amount alone
+    cannot be answered (the contract needs to know which resource the price belongs to), so the
+    answer without one says exactly that.
+    """
     if CHAIN is None:
         raise RuntimeError("chain not ready")
     if not 0 <= int(session_id) <= 65_535:
@@ -1918,12 +2075,17 @@ def preview_answer(session_id: int, payee: str, amount: int) -> dict:
         raise ValueError("amount does not fit uint128")
     if not ADDRESS_RE.match(payee or ""):
         raise ValueError("payee must be a 0x address")
-    q = tab402.preview_charge(CHAIN.tab, int(session_id), payee, int(amount))
+    memo = tab402.resource_memo(resource) if resource else bytes(32)
+    q = tab402.quote(CHAIN.tab, int(session_id), payee, int(amount), memo)
     st = tab402.status(CHAIN.tab, int(session_id))
     failing = int(q["failing"])
     return {
         "sessionId": int(session_id), "payee": payee, "amount": str(int(amount)),
         "amountHuman": tab402.fmt(int(amount)),
+        "resource": resource or None,
+        "published": int(q.get("published") or 0),
+        "publishedHuman": tab402.fmt(int(q.get("published") or 0)),
+        "priceListEnforced": bool(q.get("priceListEnforced")),
         "allowed": q["code"] == 0, "code": int(q["code"]), "reason": q["reason"],
         "failingSession": failing,
         "failingSessionName": f"session #{failing}" if failing else "",
@@ -2169,6 +2331,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, lab_payload(force=force))
             except Exception as exc:
                 return self._json(503, {"error": "the contract could not be asked right now", "detail": _short(exc)})
+        if path == "/api/menu":
+            if not _challenge_rate_ok("menu:" + _client_ip(self), limit=120, window=60):
+                return self._json(429, {"error": "too many menu reads from this address"})
+            if CHAIN is None:
+                return self._json(503, {"error": "chain not ready"})
+            try:
+                menu = CHAIN.menu_view()
+            except Exception as exc:
+                return self._json(503, {"error": "the menu could not be read", "detail": _short(exc)})
+            return self._json(200, {
+                **menu,
+                "tab": TAB_ADDRESS,
+                "chainId": CHAIN.w3.eth.chain_id,
+                "how": "priceOf(payee, keccak256(path)) on the tab; with enforcement on, a charge "
+                       "settles only at exactly the published price for exactly that resource",
+            })
         if path == "/api/preview":
             if not _challenge_rate_ok("preview:" + _client_ip(self), limit=120, window=60):
                 return self._json(429, {"error": "too many previews from this address"})
@@ -2179,8 +2357,9 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, TypeError):
                 return self._json(400, {"error": "session must be an integer and amount a decimal number"})
             payee = (q.get("payee") or [MERCHANT_ADDRESS])[0].strip() or MERCHANT_ADDRESS
+            resource = (q.get("resource") or [""])[0].strip()
             try:
-                return self._json(200, preview_answer(sid, payee, amount))
+                return self._json(200, preview_answer(sid, payee, amount, resource or None))
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)})
             except Exception as exc:
@@ -2218,6 +2397,25 @@ class Handler(BaseHTTPRequestHandler):
     def _challenge(self, path: str, reason: str, detail: str = "", order_id: str | None = None,
                    issue_quote: bool = True) -> None:
         r = RESOURCES[path]
+        # Fail closed when the tab enforces its menu and this merchant's price is not the one on
+        # chain: the contract would refuse the settlement, so quoting it would take a payment the
+        # merchant cannot honour. The buyer gets a 503 with the reason instead.
+        try:
+            menu = CHAIN.menu_view() if CHAIN else {"enforced": False}
+        except Exception:
+            menu = {"enforced": False}
+        if menu.get("enforced") and menu.get("supported"):
+            row = next((e for e in menu.get("entries", []) if e["path"] == path), None)
+            if row is None or not row["matches"]:
+                on_chain = tab402.fmt(int(row["price"])) if row and row["published"] else "not published"
+                return self._json(503, {
+                    "error": "the merchant's price for this resource is not the one published on chain; "
+                             "nothing was charged",
+                    "resource": path,
+                    "merchantPrice": tab402.fmt(int(r["price"])),
+                    "chainPrice": on_chain,
+                    "menu": menu,
+                })
         if order_id is None and issue_quote:
             if not _challenge_rate_ok(_client_ip(self)):
                 return self._json(429, {"error": "too many quotes from this address, retry in a minute"})
@@ -2255,6 +2453,9 @@ class Handler(BaseHTTPRequestHandler):
                     "memo": "0x" + tab402.resource_memo(path).hex(),
                     "memoNote": "must equal keccak256(resource path); the signature covers it",
                     "deadline": int(time.time()) + 300,
+                    # the price is a fact the contract holds, not only this server's opinion
+                    "priceSource": ("chain:priceOf(%s)" % path) if menu.get("enforced") else "merchant",
+                    "priceEnforcedOnChain": bool(menu.get("enforced")),
                     "eip712": _eip712_template(),
                 }
             ],
@@ -2420,9 +2621,12 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             return refuse("cannot read order state", str(exc))
 
-        code, failing = tab402.preview(CHAIN.tab, session_id, payee, amount)
+        q = tab402.quote(CHAIN.tab, session_id, payee, amount, memo)
+        code, failing = int(q["code"]), int(q["failing"])
         if code != 0:
             detail = f"session {failing}: {tab402.REASON.get(code, 'refused')}"
+            if code in (13, 14):
+                detail += f" (published {tab402.fmt(int(q.get('published') or 0))})"
             return refuse("policy refused the charge", detail)
 
         # 3b. Reserve the quote before touching the chain; release it again if settlement fails
@@ -2444,13 +2648,15 @@ class Handler(BaseHTTPRequestHandler):
         #    payment may have landed in between.
         try:
             with CHAIN.lock:
-                code2, failing2 = tab402.preview(CHAIN.tab, session_id, payee, amount)
+                q2 = tab402.quote(CHAIN.tab, session_id, payee, amount, memo)
+                code2, failing2 = int(q2["code"]), int(q2["failing"])
                 if code2 != 0:
                     QUOTES.release(order_hex)
+                    extra = f" (published {tab402.fmt(int(q2.get('published') or 0))})" if code2 in (13, 14) else ""
                     return self._challenge(
                         path,
                         "policy refused the charge",
-                        f"session {failing2}: {tab402.REASON.get(code2, 'refused')}",
+                        f"session {failing2}: {tab402.REASON.get(code2, 'refused')}{extra}",
                     )
                 if int(time.time()) > deadline - MIN_DEADLINE:
                     QUOTES.release(order_hex)

@@ -15,6 +15,7 @@ import secrets
 import sys
 import threading
 import time
+import types
 import unittest
 import urllib.error
 import urllib.request
@@ -55,6 +56,10 @@ class FakeChain(Chain):
         self.settlements: list[dict] = []
         self.receipts: dict[tuple[int, bytes], dict] = {}
         self.settle_delay = 0.0
+        self.published: dict[str, int] = {}
+        self.enforced = False
+        self._tab = types.SimpleNamespace(functions=types.SimpleNamespace(
+            priceListEnforced=lambda: types.SimpleNamespace(call=lambda: self.enforced)))
         self.settle_reverts = False
         self.settle_raises = False
 
@@ -66,8 +71,18 @@ class FakeChain(Chain):
             raise KeyError(f"session {session_id}")
         return self.sessions[session_id]
 
-    def preview(self, session_id: int, payee: str, amount: int) -> tuple[int, int]:
+    def preview(self, session_id: int, payee: str, amount: int, resource=None) -> tuple[int, int]:
         return self.preview_answer
+
+    def published_price(self, resource) -> dict:
+        path = resource if isinstance(resource, str) else str(resource)
+        # a keyed path may be given as a path or as its 32-byte key; the fake stores paths
+        if path.startswith("0x") and path not in self.published:
+            path = next((p for p in self.published if tab402.resource_memo(p).hex() == path[2:]), path)
+        amount = int(self.published.get(path, 0))
+        return {"amount": amount, "active": amount > 0, "updatedAt": 0}
+
+
 
     def order_used(self, session_id: int, order_id: bytes) -> bool:
         return (int(session_id), bytes(order_id)) in self.used
@@ -325,14 +340,15 @@ class MerchantTest(unittest.TestCase):
 
     def test_the_client_does_not_sign_a_charge_the_contract_would_refuse(self):
         seen = []
-        original = tab402.preview
-        tab402.preview = lambda tab, sid, payee, amount: (seen.append(amount), (4, 7))[1]
+        original = tab402.quote
 
-        def fake_preview(*args, **kwargs):
-            seen.append(args)
-            return 4, 7
-        tab402.preview = fake_preview
-        self.addCleanup(lambda: setattr(tab402, "preview", original))
+        def fake_quote(tab, sid, payee, amount, memo=None):
+            seen.append(amount)
+            return {"code": 4, "failing": 7, "reason": "amount above the per-charge cap",
+                    "gross": amount, "fee": 0, "merchantNet": amount,
+                    "published": 0, "priceListEnforced": False}
+        tab402.quote = fake_quote
+        self.addCleanup(lambda: setattr(tab402, "quote", original))
         client = Tab402Client(SESSION_KEY, TAB, session_id=5, chain_id=CHAIN_ID, max_price=PRICE)
         with self.assertRaises(Exception) as ctx:
             client.pay(self.server.base + "/quote")
@@ -697,6 +713,62 @@ class MerchantTest(unittest.TestCase):
         status, _, body = self.pay(terms)
         self.assertEqual(status, 402)
         self.assertEqual(body["error"], "settlement reverted on chain")
+
+
+class MenuTest(unittest.TestCase):
+    """A merchant whose price is not the one published on chain must not sell that route.
+
+    With the tab's price list enforced the contract would refuse the settlement, so taking the
+    order first would be taking money the merchant cannot keep. The gate answers 503 instead, and
+    the challenge it does issue carries the chain's own numbers.
+    """
+
+    def setUp(self):
+        self.chain = FakeChain()
+        self.merchant = Tab402Merchant(tab=TAB, chain=self.chain)
+        self.merchant.price("/quote", "0.001")
+
+    def test_an_unpublished_route_is_not_sold(self):
+        self.chain.enforced = True
+        answer = self.merchant.gate("/quote", {})
+        self.assertEqual(answer.status, 503)
+        self.assertIn("not the one published on chain", answer.body["error"])
+        self.assertEqual(answer.body["chainPrice"], "not published")
+        self.assertEqual(self.chain.settlements, [])
+
+    def test_a_stale_price_is_not_sold_either(self):
+        self.chain.enforced = True
+        self.chain.published["/quote"] = PRICE * 3
+        answer = self.merchant.gate("/quote", {})
+        self.assertEqual(answer.status, 503)
+        self.assertEqual(answer.body["chainPrice"], tab402.fmt(PRICE * 3))
+        self.assertEqual(answer.body["merchantPrice"], tab402.fmt(PRICE))
+
+    def test_a_published_price_issues_a_challenge_that_names_its_source(self):
+        self.chain.enforced = True
+        self.chain.published["/quote"] = PRICE
+        answer = self.merchant.gate("/quote", {})
+        self.assertEqual(answer.status, 402)
+        accept = answer.body["accepts"][0]
+        self.assertTrue(accept["priceEnforcedOnChain"])
+        self.assertEqual(accept["priceSource"], "chain:priceOf")
+        self.assertEqual(accept["maxAmountRequired"], str(PRICE))
+
+    def test_an_unenforced_tab_keeps_the_old_behaviour(self):
+        self.chain.enforced = False
+        self.chain.published["/quote"] = 999
+        answer = self.merchant.gate("/quote", {})
+        self.assertEqual(answer.status, 402)
+        self.assertFalse(answer.body["accepts"][0]["priceEnforcedOnChain"])
+
+    def test_the_published_price_helper_reads_this_payees_price(self):
+        self.chain.published = {"/quote": PRICE}
+        self.assertEqual(self.merchant.chain.published_price("/quote")["amount"], PRICE)
+        self.assertFalse(self.merchant.chain.published_price("/other")["active"])
+        # a 32-byte key resolves to the same entry, because that is what a charge carries
+        key = "0x" + tab402.resource_memo("/quote").hex()
+        self.assertEqual(self.merchant.chain.published_price(key)["amount"], PRICE)
+
 
 
 if __name__ == "__main__":

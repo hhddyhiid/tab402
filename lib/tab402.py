@@ -48,6 +48,8 @@ REASON = {
     10: "tab balance too low",
     11: "payee is not a registered agent in the payee registry",
     12: "unknown session",
+    13: "resource is not on the payee's published menu",
+    14: "amount differs from the published price of this resource",
 }
 
 
@@ -112,7 +114,10 @@ def deploy(w3: Web3, acct: Any, art: Artifact, *args: Any, gas: int | None = Non
     rc = w3.eth.wait_for_transaction_receipt(h)
     if rc.status != 1:
         raise RuntimeError(f"deploy failed: {h.hex()}")
-    return w3.eth.contract(address=rc.contractAddress, abi=art.abi)
+    contract = w3.eth.contract(address=rc.contractAddress, abi=art.abi)
+    # Keep the creation receipt on the object: the ops scripts record it as evidence.
+    contract.deployment = dict(rc)
+    return contract
 
 
 def send(w3: Web3, acct: Any, fn: Any, gas: int = 2_000_000, value: int = 0, on_broadcast: Any = None) -> dict:
@@ -295,6 +300,37 @@ def preview_charge(tab: Contract, session_id: int, payee: str, amount: int) -> d
         "fee": int(fee),
         "merchantNet": int(net),
     }
+
+
+def quote(tab: Contract, session_id: int, payee: str, amount: int, resource: bytes | str) -> dict:
+    """The full answer for one named resource: refusal code, split, and the published price.
+
+    `resource` is the resource key the charge will carry as its `memo` (pass the path and it is
+    hashed). With the price list enforced this is the call that tells an agent, before it signs,
+    whether the contract will settle exactly this charge — and if not, whether the resource is
+    simply not on the menu or the amount is not the published price.
+    """
+    key = resource_memo(resource) if isinstance(resource, str) else resource
+    code, failing, gross, fee, net, published, enforced = tab.functions.quote(
+        int(session_id), Web3.to_checksum_address(payee), int(amount), key
+    ).call()
+    return {
+        "code": int(code),
+        "failing": int(failing),
+        "reason": REASON.get(int(code), ""),
+        "gross": int(gross),
+        "fee": int(fee),
+        "merchantNet": int(net),
+        "published": int(published),
+        "priceListEnforced": bool(enforced),
+    }
+
+
+def price_of(tab: Contract, payee: str, resource: bytes | str) -> dict:
+    """One entry of the on-chain menu: the published price, whether it is live, when it was set."""
+    key = resource_memo(resource) if isinstance(resource, str) else resource
+    amount, active, updated_at = tab.functions.priceOf(Web3.to_checksum_address(payee), key).call()
+    return {"amount": int(amount), "active": bool(active), "updatedAt": int(updated_at)}
 
 
 def fee_info(tab: Contract) -> dict:

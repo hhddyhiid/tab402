@@ -184,7 +184,8 @@ new build cannot be dropped into an older tab. Three builds exist on chain 44005
 | v1 (pre-audit) | `0x02ab78640b6203Bcd9d1b22974c13c38EbBe452e` | `0x238b9Ec92292D89d4b3C9AC7768c24BeC87A4572` | the original submission run; superseded |
 | v1.1 | `0x09D84edd87A8b528EA7A2016B8eE7AeB0a86277f` | `0xC1Fa4BE4aA3ca323B5A804E556b3098E187363C7` | first fixed build; superseded by round-7 fixes |
 | v1.2 | `0x5dD71BbaFeB36CF99D221303D8509C75735081aC` | `0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5` | deployed 2026-11-29 03:34 UTC; superseded by v2 (its 2.15 tUSD8 was withdrawn and recycled into the v2 tab) |
-| **v2 (this build)** | **`0xecC6c2Bfcc589F8F8Dc2dcF1BDE90e796845f446`** | **`0x64b6549d64De6B51CC75948932135f9C4203E4AD`** | deployed 2026-11-29 09:21 UTC; adds `feeBps`/`facilitator`/`FeePaid`/`receiptOf`/`previewCharge` and the payee registry; `PayeeRegistry` at `0xc662A004c9AaaE0cb6a0Aaea1f0e70f0201df65D`; README, SUBMISSION and evidence point here |
+| **v3 (this build)** | **`0xf912a44d8A765C4136B0bE2547FA6fB1f345A3f3`** | **`0x5fC5AD048bB091A8Ba25110791a78D5Fb30ce6Ff`** | deployed 2026-12-03 15:30 UTC; adds the on-chain price list (`setPrice`, `priceOf`, `priceListEnforced`, `quote`) and `tightenSession`; `PayeeRegistry` at `0xacB563f05BBC2caE4D237a9027eA75CEed96EF24`; README, SUBMISSION and `evidence/V3_RUN.md` point here |
+| v2 | **`0xecC6c2Bfcc589F8F8Dc2dcF1BDE90e796845f446`** | **`0x64b6549d64De6B51CC75948932135f9C4203E4AD`** | deployed 2026-11-29 09:21 UTC; adds `feeBps`/`facilitator`/`FeePaid`/`receiptOf`/`previewCharge` and the payee registry; `PayeeRegistry` at `0xc662A004c9AaaE0cb6a0Aaea1f0e70f0201df65D`; README, SUBMISSION and evidence point here |
 
 Nothing was migrated or destroyed: each older tab is still owned by the same owner key and its
 balance was withdrawn in full, so no test tUSD8 is stranded. v2 changed the storage layout again

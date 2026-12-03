@@ -34,6 +34,15 @@ contract SpendTab is EIP712, ReentrancyGuard {
     // Types
     // ---------------------------------------------------------------------
 
+    /// @notice One published price: what a payee charges for one resource key. The resource key is
+    ///         the same 32 bytes the charge carries as its `memo`, so a settled charge names both
+    ///         the resource and the exact amount the merchant published for it.
+    struct Price {
+        uint128 amount; // published price in token base units; 0 means "not on the menu"
+        bool active; // false once the payee withdraws the entry
+        uint64 updatedAt; // when the entry was last written
+    }
+
     /// @notice A scoped spending authorisation handed to one agent key.
     struct Session {
         address key; // the agent key allowed to sign charges (EOA or ERC-1271 wallet)
@@ -88,6 +97,8 @@ contract SpendTab is EIP712, ReentrancyGuard {
     uint8 internal constant BALANCE = 10;
     uint8 internal constant NOT_REGISTERED = 11;
     uint8 internal constant UNKNOWN = 12;
+    uint8 internal constant RESOURCE_NOT_PRICED = 13;
+    uint8 internal constant PRICE_MISMATCH = 14;
 
     uint8 public constant MAX_DEPTH = 4;
     /// @notice Hard ceiling on the facilitator fee: 5% of a settled charge.
@@ -124,6 +135,14 @@ contract SpendTab is EIP712, ReentrancyGuard {
     /// @notice One charge per order id per session; the same order can never be paid twice.
     mapping(uint16 => mapping(bytes32 => bool)) public orderUsed;
 
+    /// @notice The published price list: payee => resource key (the charge's `memo`) => price.
+    mapping(address => mapping(bytes32 => Price)) private _prices;
+
+    /// @notice When true, a charge is only accepted if `memo` is a resource the payee has
+    ///         published and `amount` is exactly the published price. Off by default, so a tab
+    ///         keeps working for merchants that do not publish a menu.
+    bool public priceListEnforced;
+
     bytes32 private constant CHARGE_TYPEHASH = keccak256(
         "Charge(uint256 sessionId,address payee,uint256 amount,bytes32 orderId,uint256 deadline,bytes32 memo)"
     );
@@ -153,6 +172,18 @@ contract SpendTab is EIP712, ReentrancyGuard {
     event FeePaid(uint16 indexed sessionId, address indexed payee, uint256 merchantAmount, address indexed facilitator, uint256 fee);
     event PayeeRegistryUpdated(address indexed registry);
     event AllowlistToggled(uint16 indexed sessionId, bool enabled);
+    /// @notice A payee published, repriced or withdrew one resource.
+    event PriceSet(address indexed payee, bytes32 indexed resource, uint128 amount, bool active);
+    /// @notice The owner turned the on-chain menu on or off for the whole tab.
+    event PriceListEnforced(bool enabled);
+    /// @notice The owner cut a live session's caps or expiry without revoking it.
+    event SessionTightened(
+        uint16 indexed sessionId,
+        uint128 perChargeCap,
+        uint128 windowCap,
+        uint128 totalCap,
+        uint64 expiresAt
+    );
     event Charged(
         uint16 indexed sessionId,
         address indexed payee,
@@ -193,6 +224,10 @@ contract SpendTab is EIP712, ReentrancyGuard {
     error FeeTooHigh(uint16 feeBps);
     error PayeeNotRegistered(address payee);
     error RegistryNotContract(address registry);
+    error NotPayeeOrOwner();
+    error ResourceNotPriced(address payee, bytes32 resource);
+    error PriceMismatch(address payee, bytes32 resource, uint256 offered, uint256 published);
+    error NotTightening();
 
     // ---------------------------------------------------------------------
     // Construction
@@ -355,8 +390,9 @@ contract SpendTab is EIP712, ReentrancyGuard {
 
     /// @notice Settle one signed charge. Callable by anyone (typically the merchant or a
     ///         relayer); the signature must come from the session key it spends under.
-    /// @param memo Opaque tag that is part of the signature (e.g. the hash of the resource the
-    ///        payment is for), so it cannot be rewritten by the relayer.
+    /// @param memo The resource key (e.g. `keccak256(path)`), part of the signature so the
+    ///        relayer cannot rewrite it. With the price list enforced this is looked up in the
+    ///        payee's published menu, which is also the only way a charge can name a resource.
     function charge(
         uint16 sessionId,
         address payee,
@@ -381,6 +417,11 @@ contract SpendTab is EIP712, ReentrancyGuard {
         // Optional identity gate, checked once and before any budget is touched: when a payee
         // registry is set, only a registered agent address can be paid at all.
         _requireRegisteredPayee(payee);
+
+        // Optional price gate: the resource and the amount must match the payee's own published
+        // menu, so a merchant cannot charge one price and settle another, and a payment cannot
+        // be silently moved to a different resource at the same price.
+        _requirePublishedPrice(payee, memo, amount);
 
         _applyPolicy(sessionId, payee, amount);
 
@@ -426,6 +467,55 @@ contract SpendTab is EIP712, ReentrancyGuard {
         emit PayeeRegistryUpdated(registry_);
     }
 
+    /// @notice Publish, reprice or withdraw one resource. The payee speaks for its own menu; the
+    ///         tab's owner may also write an entry (to correct a vendor without a support ticket).
+    /// @param resource the resource key, the same bytes32 a charge carries as `memo`
+    /// @param amount the price in token base units; refused for an active entry at 0
+    function setPrice(address payee, bytes32 resource, uint128 amount, bool active) external {
+        if (payee == address(0) || resource == bytes32(0)) revert ZeroAddress();
+        if (msg.sender != payee && msg.sender != owner) revert NotPayeeOrOwner();
+        if (active && amount == 0) revert ZeroAmount();
+        _prices[payee][resource] = Price({amount: amount, active: active, updatedAt: uint64(block.timestamp)});
+        emit PriceSet(payee, resource, amount, active);
+    }
+
+    /// @notice Turn the on-chain menu on or off for the whole tab (owner only). On means every
+    ///         charge must name a priced resource at exactly the published price.
+    function setPriceListEnforced(bool enabled) external onlyOwner {
+        priceListEnforced = enabled;
+        emit PriceListEnforced(enabled);
+    }
+
+    /// @notice What a payee charges for one resource. `active == false` means it is not on the
+    ///         menu, and with enforcement on nothing can be paid for it.
+    function priceOf(address payee, bytes32 resource) external view returns (Price memory) {
+        return _prices[payee][resource];
+    }
+
+    /// @notice Cut a live session's caps or expiry without revoking it (owner only). Every value
+    ///         must stay at or below the current one, so this can only ever narrow a mandate — a
+    ///         session that is running away can be slowed down while it keeps its receipts and its
+    ///         remaining budget, instead of being killed and re-issued.
+    function tightenSession(uint16 sessionId, uint128 perChargeCap, uint128 windowCap, uint128 totalCap, uint64 expiresAt)
+        external
+        onlyOwner
+    {
+        Session storage s = _sessions[sessionId];
+        if (s.key == address(0)) revert UnknownSession(sessionId);
+        if (perChargeCap == 0 || windowCap == 0 || totalCap == 0) revert InvalidPolicy();
+        if (perChargeCap > windowCap || windowCap > totalCap) revert InvalidPolicy();
+        if (expiresAt <= block.timestamp) revert ExpiryInPast();
+        if (
+            perChargeCap > s.perChargeCap || windowCap > s.windowCap || totalCap > s.totalCap
+                || expiresAt > s.expiresAt
+        ) revert NotTightening();
+        s.perChargeCap = perChargeCap;
+        s.windowCap = windowCap;
+        s.totalCap = totalCap;
+        s.expiresAt = expiresAt;
+        emit SessionTightened(sessionId, perChargeCap, windowCap, totalCap, expiresAt);
+    }
+
     /// @notice The fee this tab would take from `amount` right now.
     function feeFor(uint256 amount) public view returns (uint256) {
         if (feeBps == 0 || facilitator == address(0)) return 0;
@@ -435,16 +525,21 @@ contract SpendTab is EIP712, ReentrancyGuard {
     /// @notice Dry-run a charge without changing state, with the same checks and order as
     ///         `charge`. Codes: 0 ok, 1 inactive, 2 expired, 3 payee, 4 per-charge cap,
     ///         5 window cap, 6 total cap, 7 depth, 8 zero payee, 9 zero amount, 10 tab balance,
-    ///         11 payee not registered in the payee registry, 12 unknown session.
+    ///         11 payee not registered in the payee registry, 12 unknown session,
+    ///         13 resource not on the payee's published menu, 14 amount differs from the
+    ///         published price.
     ///         Signature, deadline and replay are up to the caller.
     function preview(uint16 sessionId, address payee, uint128 amount)
         external
         view
         returns (uint8 code, uint16 failingSessionId)
     {
-        return _preview(sessionId, payee, amount);
+        return _preview(sessionId, payee, amount, bytes32(0));
     }
 
+    /// @notice What a charge would cost both sides right now: the same refusal code as
+    ///         `preview`, the gross amount debited from the session, the fee the tab keeps and
+    ///         what the merchant would actually receive. One call quotes a price.
     /// @notice What a charge would cost both sides right now: the same refusal code as
     ///         `preview`, the gross amount debited from the session, the fee the tab keeps and
     ///         what the merchant would actually receive. One call quotes a price.
@@ -453,10 +548,38 @@ contract SpendTab is EIP712, ReentrancyGuard {
         view
         returns (uint8 code, uint16 failingSessionId, uint256 gross, uint256 fee, uint256 merchantNet)
     {
-        (code, failingSessionId) = _preview(sessionId, payee, amount);
+        (code, failingSessionId) = _preview(sessionId, payee, amount, bytes32(0));
         gross = amount;
         if (code == OK) fee = feeFor(amount);
         merchantNet = gross - fee;
+    }
+
+    /// @notice The same quote for a named resource: `resource` is the key the charge will carry
+    ///         as its `memo`, so with the price list enforced this is the call that answers
+    ///         "would the contract settle exactly this charge?". It also returns what the payee
+    ///         published (`published`, 0 when the resource is not on the menu) and whether the
+    ///         price list is enforced at all, so a buyer can compare a quote against chain state
+    ///         before signing.
+    function quote(uint16 sessionId, address payee, uint128 amount, bytes32 resource)
+        external
+        view
+        returns (
+            uint8 code,
+            uint16 failingSessionId,
+            uint256 gross,
+            uint256 fee,
+            uint256 merchantNet,
+            uint128 published,
+            bool enforced
+        )
+    {
+        (code, failingSessionId) = _preview(sessionId, payee, amount, resource);
+        gross = amount;
+        if (code == OK) fee = feeFor(amount);
+        merchantNet = gross - fee;
+        Price memory p = _prices[payee][resource];
+        published = p.active ? p.amount : 0;
+        enforced = priceListEnforced;
     }
 
     /// @notice The receipt of a settled charge, or a zeroed struct when the order was never
@@ -466,7 +589,7 @@ contract SpendTab is EIP712, ReentrancyGuard {
         return _receipts[sessionId][orderId];
     }
 
-    function _preview(uint16 sessionId, address payee, uint128 amount)
+    function _preview(uint16 sessionId, address payee, uint128 amount, bytes32 memo)
         internal
         view
         returns (uint8 code, uint16 failingSessionId)
@@ -476,6 +599,11 @@ contract SpendTab is EIP712, ReentrancyGuard {
         if (sessionId == ROOT || _sessions[sessionId].key == address(0)) return (UNKNOWN, sessionId);
         if (payeeRegistry != address(0) && !IPayeeRegistry(payeeRegistry).isRegistered(payee)) {
             return (NOT_REGISTERED, sessionId);
+        }
+        if (priceListEnforced) {
+            Price storage p = _prices[payee][memo];
+            if (!p.active || p.amount == 0) return (RESOURCE_NOT_PRICED, sessionId);
+            if (amount != p.amount) return (PRICE_MISMATCH, sessionId);
         }
         (code, failingSessionId) = _checkPolicy(sessionId, payee, amount);
         if (code != OK) return (code, failingSessionId);
@@ -651,6 +779,15 @@ contract SpendTab is EIP712, ReentrancyGuard {
         if (payeeRegistry != address(0) && !IPayeeRegistry(payeeRegistry).isRegistered(payee)) {
             revert PayeeNotRegistered(payee);
         }
+    }
+
+    /// @dev Reverts unless the price list is off, or `memo` is a resource this payee has
+    ///      published and `amount` is exactly its published price.
+    function _requirePublishedPrice(address payee, bytes32 memo, uint128 amount) internal view {
+        if (!priceListEnforced) return;
+        Price storage p = _prices[payee][memo];
+        if (!p.active || p.amount == 0) revert ResourceNotPriced(payee, memo);
+        if (amount != p.amount) revert PriceMismatch(payee, memo, amount, p.amount);
     }
 
     function _checkPolicy(uint16 sessionId, address payee, uint128 amount)

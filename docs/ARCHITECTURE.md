@@ -202,6 +202,32 @@ registry's storage layout:
 An address that is not registered is refused with `PayeeNotRegistered` at charge time and with code
 11 from `preview()`, which is what the dashboard's lookup box shows.
 
+## 5c. The price list (v3)
+
+```
+ merchant (payee)                      SpendTab                          buyer (agent)
+      │ setPrice(payee,             ┌──────────────────────┐
+      │   keccak256("/api/x"), 0.25,│ prices[payee][res]   │◄── priceOf / quote (free eth_call)
+      │   true) ────────────────────►│ priceListEnforced    │    "this resource costs 0.25"
+      │                             └──────────┬───────────┘
+ owner ── setPriceListEnforced(true) ──────────┤
+                                              │ charge(session, payee, 0.25, order, …, memo=keccak("/api/x"))
+                                              │  1. signature over the memo
+                                              │  2. payee registry
+                                              │  3. prices[payee][memo] == amount   ← v3
+                                              │  4. per-charge / window / lifetime on the whole chain
+                                              ▼
+                                         settlement, receipt, Charged(memo), FeePaid
+```
+
+The menu is per payee and per resource key. It is written by the payee (the owner may correct it), and
+the owner decides whether the tab enforces it at all; a tab with `priceListEnforced == false` behaves
+exactly like v2. `quote()` is the read an agent should use: it answers the refusal code, the split
+**and** the published price, so a client can compare a merchant's 402 terms with chain state before
+signing and refuse a drift with numbers in the message. `tightenSession()` is the owner's brake: a
+live session can have its caps or expiry cut (never widened) without revoking it, so the worker keeps
+its receipts and its remaining budget.
+
 ## 6. Design decisions and their reasons
 
 * **No ERC-4337 dependency, but ERC-1271 compatible.** Aevum has the canonical EntryPoint v0.7

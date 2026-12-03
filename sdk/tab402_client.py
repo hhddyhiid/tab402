@@ -63,6 +63,18 @@ class PaymentRequired(Tab402Error):
         self.terms = terms or {}
 
 
+class PriceMismatch(Tab402Error):
+    """The merchant asked one price and the tab's published menu says another.
+
+    With the price list enforced the contract would refuse the charge, so the client does not sign
+    it. `terms` is the challenge so a caller can show both numbers.
+    """
+
+    def __init__(self, reason: str, terms: dict | None = None):
+        super().__init__(reason)
+        self.terms = terms or {}
+
+
 class SettlementUnknown(Tab402Error):
     """The request that settles a charge did not come back: the payment may still have landed.
 
@@ -226,15 +238,40 @@ class Tab402Client:
             )
         raise Tab402Error(f"no session in {self.tab_address} is keyed by {self.address}")
 
-    def quote(self, payee: str, amount: int) -> dict:
+    def quote(self, payee: str, amount: int, resource: str | None = None) -> dict:
         """What a charge would do right now: refusal code, gross, the tab's fee and the merchant net.
 
-        Read from the contract's `previewCharge`, so an agent can show its user the split before
-        signing anything.
+        Read from the contract's `quote`, so an agent can show its user the split before signing
+        anything. With the price list enforced, pass the resource path: the contract needs it to
+        check the amount against the price the merchant published on chain.
         """
         if self.session_id is None:
             self.discover_session()
+        if resource is not None:
+            return tab402.quote(self.tab, int(self.session_id or 0), payee, int(amount), resource)
         return tab402.preview_charge(self.tab, int(self.session_id or 0), payee, int(amount))
+
+    def menu(self, payee: str, resources: list[str]) -> dict:
+        """The merchant's published prices, read from the tab rather than from the merchant's page.
+
+        `enforced` is the tab's own flag. When it is on, a charge settles only if the resource is on
+        this menu and the amount is exactly the published price, which is why `fetch` checks it
+        before signing whenever the challenge says the price is enforced on chain.
+        """
+        payee = tab402.Web3.to_checksum_address(payee)
+        entries = {}
+        for resource in resources:
+            try:
+                entries[resource] = {**tab402.price_of(self.tab, payee, resource), "resource": resource}
+            except Exception as exc:  # a tab deployed before v3 has no menu at all
+                return {"payee": payee, "supported": False, "enforced": False, "entries": {},
+                        "error": str(exc)[:160]}
+        return {
+            "payee": payee,
+            "supported": True,
+            "enforced": bool(self.tab.functions.priceListEnforced().call()),
+            "entries": entries,
+        }
 
     def remaining(self) -> tuple[int, int, int]:
         """(window left, lifetime left, per-charge left) in tUSD8 base units."""
@@ -274,10 +311,31 @@ class Tab402Client:
                 terms,
             )
         payee = tab402.Web3.to_checksum_address(terms["payTo"])
-        if self.preflight and self.session_id is not None:
-            self.steps.append("preflight: preview(%d, %s, %d)" % (int(self.session_id), payee[:10], amount))
+        memo = tab402.resource_memo(resource_path)
+        # The price is the contract's, not only the merchant's: when the tab enforces its menu, a
+        # challenge whose amount is not the published price for this resource would be refused at
+        # settlement, so the client checks it before signing and says what the difference is.
+        enforced = bool(terms.get("priceEnforcedOnChain"))
+        if enforced:
             try:
-                code, failing = tab402.preview(self.tab, int(self.session_id), payee, amount)
+                published = int(tab402.price_of(self.tab, payee, memo)["amount"])
+            except Exception as exc:
+                raise Tab402Error(
+                    f"the tab enforces a price list but its menu could not be read ({str(exc)[:120]}); "
+                    "refusing to sign"
+                ) from exc
+            if published != amount:
+                raise PriceMismatch(
+                    f"the merchant asks {tab402.fmt(amount)} tUSD8 for {resource_path}, but the price "
+                    f"published on chain is {tab402.fmt(published) if published else 'nothing (not on the menu)'}",
+                    terms,
+                )
+            self.steps.append("menu: the contract publishes %s tUSD8 for %s" % (tab402.fmt(published), resource_path))
+        if self.preflight and self.session_id is not None:
+            self.steps.append("preflight: quote(%d, %s, %d)" % (int(self.session_id), payee[:10], amount))
+            try:
+                q = tab402.quote(self.tab, int(self.session_id), payee, amount, memo)
+                code, failing = int(q["code"]), int(q["failing"])
             except Exception as exc:
                 # fail closed: if the policy cannot be read, the client does not know whether the
                 # charge is inside the mandate, so it does not sign (pass preflight=False to opt out)
@@ -289,10 +347,7 @@ class Tab402Client:
                 raise PaymentRequired(
                     f"the tab's policy would refuse this charge: session {failing} — {reason}", terms
                 )
-            try:
-                split = tab402.preview_charge(self.tab, int(self.session_id), payee, amount)
-            except Exception:
-                split = None  # an older tab may not expose the split; the payment itself is unchanged
+            split = q
             if split:
                 self.steps.append(
                     "preflight: merchant nets %s, tab fee %s of %s tUSD8"
@@ -305,7 +360,6 @@ class Tab402Client:
             raise PaymentRequired("the challenge's deadline has already passed", terms)
         if deadline > now + 600:
             raise PaymentRequired("the challenge asks for a deadline more than 10 minutes out", terms)
-        memo = tab402.resource_memo(resource_path)
         chain_id = int(terms.get("chainId") or (self.chain_id if self.chain_id is not None else self.w3.eth.chain_id))
         data = tab402.typed_data(
             self.tab_address, chain_id, int(self.session_id or 0), payee, amount, order_id, deadline, memo

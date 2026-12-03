@@ -10,7 +10,7 @@ Everything the challenge asks for is in this repository and live on chain 44005.
 | Requirement (from the official page) | Status | Where |
 |---|---|---|
 | Public GitHub repository with clean, readable code | **public** | <https://github.com/hhddyhiid/tab402> |
-| Aevum blockchain integration evidence | **done on chain** | factory `0xecC6c2Bfcc589F8F8Dc2dcF1BDE90e796845f446`, tab `0x64b6549d64De6B51CC75948932135f9C4203E4AD`, registry `0xc662A004c9AaaE0cb6a0Aaea1f0e70f0201df65D`; 5 `Charged` + 5 `FeePaid` settlements, 4 mined refusals in the adversarial run, 1 for the sibling overdraw (`TotalCapExceeded` on the parent) and 1 for an unissued session (`UnknownSession`), all in README §1, §1b, `evidence/SIBLING_RUN.md` and `evidence/unknown-session-run.json` |
+| Aevum blockchain integration evidence | **done on chain** | factory `0xf912a44d8A765C4136B0bE2547FA6fB1f345A3f3`, tab `0x5fC5AD048bB091A8Ba25110791a78D5Fb30ce6Ff`, registry `0xacB563f05BBC2caE4D237a9027eA75CEed96EF24`; 6 `Charged` + 6 `FeePaid` settlements, 5 mined refusals in `evidence/V3_RUN.md` (price mismatch, unpublished resource, over-cap, tightened cap, revoked ancestor), plus 3 more for the unregistered payee, the unissued session and the sibling overdraw — all in README §1, §1a, §1b and `evidence/v3-run.json` |
 | Live deployment / working demo | **live** | <https://tab402.amerb.com> — dashboard and the 402 merchant API against the funded tab; `Dockerfile` packages the same server |
 | Project documentation | done | `README.md`, `docs/ARCHITECTURE.md`, `docs/AUDIT_REPORT.md`, `TEST_REPORT.md`, `sdk/README.md` |
 | Video pitch and demo (required field) | **recorded** (2:36, 1080p, captioned, no narration) | <https://tab402.amerb.com/demo.mp4> (also [`docs/tab402-demo.mp4`](tab402-demo.mp4)), script in `docs/DEMO_SCRIPT.md` |
@@ -59,7 +59,7 @@ facilitator fee, Solidity, QDay, Aevum, developer SDK
 | 1:49 | The ten-line merchant integration |
 | 1:58 | The live 402 challenge from `/shop/signal` |
 | 2:04 | `/api/verify` re-reading the receipt and both events from chain |
-| 2:16 | Closing card: 305 tests, live URLs, 97/3 |
+| 2:36 | Closing card: 335 tests, live URLs, the on-chain menu, 97/3 |
 
 Every payment and refusal in the video is a real chain-44005 interaction. The screenshots in
 `evidence/` come from the same live deployment.
@@ -86,8 +86,8 @@ The CREATE2 address is reproducible from the source, which is the strongest chec
 cd contracts && forge build && cd ..
 python3 ops/verify_create2.py
 # creation code hash: 0xa43b7cb0cdc3daf8aba3679ec25ad7eafe88269056cbf5cd4331e3232adeace2
-# computed tab:       0x64b6549d64de6b51cc75948932135f9c4203e4ad
-# deployed tab:       0x64b6549d64De6B51CC75948932135f9C4203E4AD
+# computed tab:       0x5fc5ad048bb091a8ba25110791a78d5fb30ce6ff
+# deployed tab:       0x5fC5AD048bB091A8Ba25110791a78D5Fb30ce6Ff
 # MATCH
 ```
 
@@ -95,7 +95,7 @@ The full output of the last run is in `evidence/verify-create2.txt`. When the ve
 
 ```bash
 cd contracts
-forge verify-contract 0x64b6549d64De6B51CC75948932135f9C4203E4AD src/SpendTab.sol:SpendTab \
+forge verify-contract 0x5fC5AD048bB091A8Ba25110791a78D5Fb30ce6Ff src/SpendTab.sol:SpendTab \
   --chain-id 44005 --verifier blockscout --verifier-url https://explorer-test.qday.info/api/ \
   --constructor-args $(cast abi-encode "constructor(address,address)" \
       0x456569838f1d43009A91ebA4263147Afd7233483 \
@@ -116,7 +116,7 @@ docker build -t tab402 . && docker run --rm -p 8402:8402 --env-file .env tab402
 A judge can also pay the live demo with the SDK:
 
 ```bash
-TAB402_SESSION_KEY=<any funded session key> TAB_ADDRESS=0x64b6549d64De6B51CC75948932135f9C4203E4AD \
+TAB402_SESSION_KEY=<any funded session key> TAB_ADDRESS=0x5fC5AD048bB091A8Ba25110791a78D5Fb30ce6Ff \
 python3 sdk/tab402_client.py https://tab402.amerb.com/api/v1/sentiment --session 11 --max-price 0.25
 ```
 

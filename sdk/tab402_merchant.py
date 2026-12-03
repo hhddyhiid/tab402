@@ -287,8 +287,49 @@ class LiveChain(Chain):
     def session_key(self, session_id: int) -> str:
         return tab402.session(self._tab, int(session_id))["key"]
 
-    def preview(self, session_id: int, payee: str, amount: int) -> tuple[int, int]:
-        return tab402.preview(self._tab, int(session_id), payee, int(amount))
+    def preview(self, session_id: int, payee: str, amount: int, resource: str | bytes | None = None) -> tuple[int, int]:
+        """The contract's verdict on this exact charge, including the price the tab publishes.
+
+        `resource` is the path (or its 32-byte key): with the price list enforced the tab will not
+        settle an amount it cannot match to a published resource, so the merchant must ask with the
+        resource it is selling, not with the amount alone.
+        """
+        if resource is None:
+            return tab402.preview(self._tab, int(session_id), payee, int(amount))
+        q = tab402.quote(self._tab, int(session_id), payee, int(amount), resource)
+        return int(q["code"]), int(q["failing"])
+
+    def published_price(self, resource: str | bytes) -> dict:
+        """What the tab says this payee charges for one resource (v3)."""
+        return tab402.price_of(self._tab, self._account.address, resource)
+
+    def menu(self, resources: list[str]) -> dict:
+        """The payee's own menu as the contract holds it, plus whether the tab enforces it."""
+        entries = {r: {**tab402.price_of(self._tab, self._account.address, r), "resource": r} for r in resources}
+        enforced = bool(self._tab.functions.priceListEnforced().call())
+        return {"payee": self._account.address, "enforced": enforced, "entries": entries}
+
+    def publish(self, prices: dict[str, int], *, gas: int = 200_000) -> list[dict]:
+        """Publish (or reprice) this merchant's menu on chain. One transaction per changed resource.
+
+        A merchant that prices routes in code should publish the same numbers here: with the tab's
+        price list enforced, the contract settles only at the published price, so a stale menu means
+        every payment for that route is refused (fail closed, never overcharged).
+        """
+        out = []
+        for path, price in prices.items():
+            current = self.published_price(path)
+            if current["active"] and current["amount"] == int(price):
+                out.append({"resource": path, "price": int(price), "tx": None, "unchanged": True})
+                continue
+            tx = tab402.send(
+                self._w3, self._account,
+                self._tab.functions.setPrice(self._account.address, tab402.resource_memo(path), int(price), True),
+                gas=gas,
+            )
+            h = tx["transactionHash"].to_0x_hex() if hasattr(tx["transactionHash"], "to_0x_hex") else str(tx["transactionHash"])
+            out.append({"resource": path, "price": int(price), "tx": h, "block": int(tx["blockNumber"])})
+        return out
 
     def order_used(self, session_id: int, order_id: bytes) -> bool:
         return bool(self._tab.functions.orderUsed(int(session_id), order_id).call())
@@ -518,6 +559,19 @@ class Tab402Merchant:
         refetch = _header(headers, "X-PAYMENT-REFETCH")
         try:
             if not payment:
+                # Fail closed on a menu the merchant has not published: with the tab's price list
+                # enforced, a 402 at an unpublished price would be refunded by the contract, so the
+                # merchant refuses to take the order instead of taking money it cannot keep.
+                if self._menu_enforced():
+                    published = self.chain.published_price(path)
+                    if not published["active"] or int(published["amount"]) != int(self._prices[path]):
+                        return Answer(status=503, body={
+                            "error": "this route's price is not the one published on chain; nothing was charged",
+                            "resource": path,
+                            "merchantPrice": tab402.fmt(int(self._prices[path])),
+                            "chainPrice": tab402.fmt(int(published["amount"])) if published["active"] else "not published",
+                            "fix": "publish the menu first: tab.publish({...})",
+                        })
                 if refetch:
                     return self._redownload(path, refetch)
                 return self._challenge(path, "payment required")
@@ -565,11 +619,21 @@ class Tab402Merchant:
                 "memo": "0x" + _kei(path).hex(),
                 "memoNote": "must equal keccak256(resource path); the signature covers it",
                 "deadline": deadline,
+                # a v3 tab can hold this route's price itself; a client should check it there
+                "priceEnforcedOnChain": self._menu_enforced(),
+                "priceSource": "chain:priceOf" if self._menu_enforced() else "merchant",
                 "eip712": _eip712_template(self.tab, self.chain.chain_id),
             }],
         }
         header = base64.b64encode(json.dumps(terms).encode()).decode()
         return Answer(status=status, body=terms, headers={"X-PAYMENT-REQUIRED": header})
+
+    def _menu_enforced(self) -> bool:
+        """Whether the tab enforces its published menu (a v3 tab does; an older one does not)."""
+        try:
+            return bool(self.chain._tab.functions.priceListEnforced().call())
+        except Exception:
+            return False
 
     def _fee_bps(self) -> int:
         try:
@@ -649,7 +713,7 @@ class Tab402Merchant:
             raise Refused("cannot read order state", str(exc)[:160], status=503) from exc
 
         # 5. the contract's policy, not ours
-        code, failing = self.chain.preview(session_id, payee, amount)
+        code, failing = self.chain.preview(session_id, payee, amount, path)
         if code != 0:
             raise Refused("policy refused the charge",
                           f"session {failing}: {ERROR_NAME.get(code, 'Refused')} — "
@@ -801,9 +865,10 @@ class Tab402Merchant:
     # -- read-only helpers -------------------------------------------------
     def quote(self, path: str, session_id: int) -> dict:
         """Ask the contract what it would do, without a payment. Handy in a handler's `GET /price`."""
-        code, failing = self.chain.preview(session_id, self.payee, self._prices[path])
+        code, failing = self.chain.preview(session_id, self.payee, self._prices[path], path)
         return {"allowed": code == 0, "code": code, "reason": tab402.REASON.get(code, ""),
-                "failingSession": failing, "amount": self._prices[path]}
+                "failingSession": failing, "amount": self._prices[path],
+                "publishedOnChain": self.chain.published_price(path)}
 
 
 # ---------------------------------------------------------------------------

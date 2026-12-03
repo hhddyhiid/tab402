@@ -20,7 +20,7 @@
   })();
 
   let lastState = null, serverOffsetMs = 0, pollBusy = false, buySeq = 0, autoInspected = false;
-  let sigSessions = "", sigResources = "", sigReceipts = "", prevStats = null;
+  let sigSessions = "", sigResources = "", sigReceipts = "", sigMenu = "", prevStats = null;
   const prevSessions = new Map(), inFlightCards = new Map();
   const $ = (id) => document.getElementById(id);
   const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -185,6 +185,39 @@
       "); it goes to the facilitator ", explorerNode(state.explorer, "address", fee.facilitator || ""),
       " — a separate wallet from the merchant on this deployment; the merchant relays the settlement itself, so the fee is what a facilitator would earn for doing that work."
     );
+  }
+
+  function renderMenu(state) {
+    const menu = state.menu && typeof state.menu === "object" ? state.menu : {};
+    const entries = Array.isArray(menu.entries) ? menu.entries : [];
+    const grid = $("menu-grid"), badge = $("menu-badge"), note = $("menu-note");
+    if (!grid) return;
+    if (!entries.length) {
+      badge.className = "badge badge-muted";
+      badge.textContent = menu.supported === false ? "this tab predates the price list" : "no prices published";
+      grid.replaceChildren(el("p", { className: "muted", text: "This deployment does not publish a menu; a charge is bounded by its caps only." }));
+      note.textContent = "—";
+      return;
+    }
+    badge.className = menu.enforced ? "badge badge-ok" : "badge badge-muted";
+    badge.textContent = menu.enforced ? "enforced by the contract" : "published, not enforced";
+    const sig = JSON.stringify([state.explorer, menu]);
+    if (sig !== sigMenu) {
+      sigMenu = sig;
+      grid.replaceChildren(...entries.map((e) => {
+        const ok = Boolean(e.published) && Boolean(e.matches);
+        return el("article", { className: "menu-card" },
+          el("div", { className: "menu-path", text: String(e.path || "") }),
+          el("div", { className: "menu-price", text: formatUsd(num(e.price)) }),
+          el("div", { className: "menu-meta", text: (e.published ? "published" : "not published") + (e.updatedAt ? " · updated " + new Date(num(e.updatedAt) * 1000).toLocaleString() : "") }),
+          el("span", { className: "menu-flag " + (ok ? "ok" : "bad"), text: ok ? "settles at exactly this price" : (e.published ? "chain price ≠ the server's" : "no entry: refused (code 13)") })
+        );
+      }));
+    }
+    note.textContent = (menu.enforced
+      ? "A charge for one of these resources settles at this exact amount, or not at all. "
+      : "The menu is published but not enforced on this tab. ") +
+      "Ask the contract yourself below — the price list lab card offers one base unit more than the published price and the tab refuses it.";
   }
 
   function renderRegistry(state) {
@@ -414,6 +447,7 @@
     renderHeader(state);
     renderEconomics(state);
     renderRegistry(state);
+    renderMenu(state);
     renderSessions(state);
     renderResources(state);
     renderReceipts(state);
@@ -1154,6 +1188,9 @@
       card.append(el("p", { className: "lab-verdict bad", text: "Refused: " + r.reason + ". " + who }));
     }
     if (sc.note) card.append(el("p", { className: "lab-note muted", text: sc.note }));
+    if (r.publishedHuman) {
+      card.append(el("p", { className: "lab-note muted", text: "Published on chain: " + r.publishedHuman + " tUSD8 for " + (sc.resource || "this resource") + "." }));
+    }
     if (sc.evidence) {
       const ev = sc.evidence;
       card.append(el("p", { className: "lab-evidence" },
@@ -1188,13 +1225,14 @@
     box.replaceChildren(...list.map((sc) => renderLabCard(sc, d)));
   }
 
-  async function labAsk(sessionId, amount, payee) {
+  async function labAsk(sessionId, amount, payee, resource) {
     const box = $("lab-answer");
     box.hidden = false;
     box.className = "lab-answer muted";
     box.textContent = "Asking the contract…";
     const q = "/api/preview?session=" + encodeURIComponent(sessionId) + "&amount=" + encodeURIComponent(amount)
-      + (payee ? "&payee=" + encodeURIComponent(payee) : "");
+      + (payee ? "&payee=" + encodeURIComponent(payee) : "")
+      + (resource ? "&resource=" + encodeURIComponent(resource) : "");
     const res = await fetchJson(q, { timeoutMs: 25000 });
     const d = res.data && typeof res.data === "object" ? res.data : null;
     if (!res.ok || !d) {
@@ -1220,6 +1258,7 @@
     $("lab-form").addEventListener("submit", (ev) => {
       ev.preventDefault();
       const sid = $("lab-session").value.trim(), amount = $("lab-amount").value.trim(), payee = $("lab-payee").value.trim();
+      const resource = ($("lab-resource") && $("lab-resource").value.trim()) || "";
       if (!/^\d{1,5}$/.test(sid) || !/^\d+(\.\d+)?$/.test(amount)) {
         const box = $("lab-answer");
         box.hidden = false;
@@ -1227,7 +1266,7 @@
         box.textContent = "A session is a number and an amount is a decimal like 0.25.";
         return;
       }
-      labAsk(sid, amount, payee);
+      labAsk(sid, amount, payee, resource);
     });
     setTimeout(() => loadLab(false), 700);
   }

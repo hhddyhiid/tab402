@@ -11,7 +11,9 @@
 Tab402 lets a user deposit tUSD8 once into a `SpendTab` contract and give an agent a *scoped
 session key* instead of the balance. Every payment the agent makes is an EIP-712 signed
 "charge" that the contract checks against the session's policy — per-charge cap, per-window
-budget, lifetime budget, expiry, a payee allowlist **and an optional payee identity registry** —
+budget, lifetime budget, expiry, a payee allowlist, **an optional payee identity registry, and an
+optional on-chain price list** (a merchant cannot charge a price it never published, and one payment
+cannot be moved to another resource) —
 before a single token moves. A session can delegate a narrower sub-session to another agent, and a
 child can never outspend the key that delegated to it. The owner can revoke any session instantly;
 unspent money is always withdrawable.
@@ -19,6 +21,8 @@ unspent money is always withdrawable.
 The merchant side is an **x402-style pay-per-request API**: an unpaid call returns
 `402 Payment Required` with the accepted terms, the agent answers with a signed charge, the
 merchant relays it on chain (so the agent needs no gas) and returns the data with a receipt. The
+price itself is contract state: the merchant publishes `priceOf(payee, keccak256(path))` on the tab,
+the buyer reads it there before signing, and the contract settles only at exactly that amount. The
 three paid resources sell **real chain analytics**, not placeholder data: tUSD8 flow over recent
 blocks, the network's settlement cadence plus this tab's own charges, and the paying session's
 budget runway at its current burn rate — a judge can compare them against the explorer.
@@ -27,7 +31,7 @@ Built for the **Aevum Builder Challenge #1** (QDay, stablecoin payments on Aevum
 
 | | |
 |---|---|
-| **Live demo** | <https://tab402.amerb.com> — dashboard + 402 merchant API on chain 44005, funded and live; anyone can press "Agent A / Agent B", the owner switches need the demo token |
+| **Live demo** | <https://tab402.amerb.com> — dashboard + on-chain price list + 402 merchant API on chain 44005, funded and live; anyone can press "Agent A / Agent B", the owner switches need the demo token |
 | **Demo video** (2:36, 1080p, captioned, no narration) | <https://tab402.amerb.com/demo-v2.mp4> · [`docs/tab402-demo.mp4`](docs/tab402-demo.mp4) |
 | **Python SDK** | `Tab402Client(private_key, tab_address, session_id=None).fetch(url)` — it finds the key's live session and quotes the fee split before signing — [§5](#python-sdk) |
 | **Repository** | <https://github.com/hhddyhiid/tab402> |
@@ -41,88 +45,130 @@ the reviewed build described in [`docs/AUDIT_REPORT.md`](docs/AUDIT_REPORT.md).
 
 | Item | Address |
 |---|---|
-| `SpendTabFactory` | [`0xecC6c2Bfcc589F8F8Dc2dcF1BDE90e796845f446`](https://explorer-test.qday.info/address/0xecC6c2Bfcc589F8F8Dc2dcF1BDE90e796845f446) |
-| Owner's `SpendTab` (CREATE2) | [`0x64b6549d64De6B51CC75948932135f9C4203E4AD`](https://explorer-test.qday.info/address/0x64b6549d64De6B51CC75948932135f9C4203E4AD) |
-| `PayeeRegistry` (payee identity gate) | [`0xc662A004c9AaaE0cb6a0Aaea1f0e70f0201df65D`](https://explorer-test.qday.info/address/0xc662A004c9AaaE0cb6a0Aaea1f0e70f0201df65D) |
+| `SpendTabFactory` | [`0xf912a44d8A765C4136B0bE2547FA6fB1f345A3f3`](https://explorer-test.qday.info/address/0xf912a44d8A765C4136B0bE2547FA6fB1f345A3f3) |
+| Owner's `SpendTab` (CREATE2, **v3**) | [`0x5fC5AD048bB091A8Ba25110791a78D5Fb30ce6Ff`](https://explorer-test.qday.info/address/0x5fC5AD048bB091A8Ba25110791a78D5Fb30ce6Ff) |
+| `PayeeRegistry` (payee identity gate) | [`0xacB563f05BBC2caE4D237a9027eA75CEed96EF24`](https://explorer-test.qday.info/address/0xacB563f05BBC2caE4D237a9027eA75CEed96EF24) |
 | Facilitator / fee collector (3%) | [`0xdF84dAFd7a574472223Efd84C2D64B0c0be83e28`](https://explorer-test.qday.info/address/0xdF84dAFd7a574472223Efd84C2D64B0c0be83e28) |
 | tUSD8 (official) | [`0x456569838f1d43009A91ebA4263147Afd7233483`](https://explorer-test.qday.info/address/0x456569838f1d43009A91ebA4263147Afd7233483) |
 | Owner | `0xA903d243889f868D39b8C57dE309355F95ee9F11` |
-| Agent A (root session #15, 30 days) | `0x32926aBB5bbbbFeCFEdb2b49f7D9AC302378849D` |
-| Agent B (session #16, delegated by A, 30 days) | `0xE2C04086a2688bae81f9f528CD273632362130e9` |
+| Agent A (root session #3, 30 days) | `0x32926aBB5bbbbFeCFEdb2b49f7D9AC302378849D` |
+| Agent B (session #4, delegated by A, 28 days) | `0xE2C04086a2688bae81f9f528CD273632362130e9` |
 | Merchant (relayer + payee) | `0x9fc008E16F826Db6dA94671925C4412231277720` |
 
-The tab was topped up to **2.70 tUSD8** for the judging window (2 Dec, deposit
-`0xa0d0abd0811635eafb9bb086cca0f08c344d3cb793940f5ef875f86ddf526942`) and the public Buy button
-spends it back down, so the balance on chain is the authority on how much budget is left (`/api/state`
-and the dashboard show the current figure). The fee is a **3% (300 bps)**
-facilitator fee set on chain and the registry gating payees. Sessions are re-issued by
-`ops/top_up.py` so the ids in the dashboard and in the video differ: the current video was recorded
-on 2 Dec against root #10 / child #11, and the ids above are the live pair for the 12–14 Dec judging
-window. Older ids stay on chain (revoked, exhausted or blocked) and appear under
-"History — N closed sessions".
+The tab holds **1.89 tUSD8** for the judging window (3–4 Dec deposits `0xc808…a887` and
+`0xe81d…cfd78`); the public Buy button spends it back down, so the balance on chain is the authority
+on how much budget is left (`/api/state` and the dashboard show the current figure). The fee is a
+**3% (300 bps)** facilitator fee set on chain, the registry gates payees, and the **price list is
+enforced** (`priceListEnforced() == true`). The pair above is the live one for the 12–14 Dec judging
+window; the earlier v3 pair (#1/#2) was revoked on purpose to prove the cascade, and the v2
+deployment (`0x64b6…E4AD`, 2 Dec) is still on chain as history. Older ids stay on chain (revoked,
+exhausted or blocked) and appear under "History — N closed sessions".
 
-### Deployment of the v2 stack
+### Deployment of the v3 stack
 
 | Step | Transaction |
 |---|---|
-| Deploy `PayeeRegistry` | [`0x686715e4…0be3a`](https://explorer-test.qday.info/tx/0x686715e435b6f3ac60040b82767f8fd1ab9150e51ff0b6f03cb191d9f250be3a) |
-| Register the merchant as a payee (with a metadata hash) | [`0x9e4561f2…47879`](https://explorer-test.qday.info/tx/0x9e4561f2196991b26eaee2a3f980302deff6e43387943364054e8017a2547879) |
-| Deploy `SpendTabFactory` | [`0xd7c0c67f…614a`](https://explorer-test.qday.info/tx/0xd7c0c67fe422585705adf143deb29ddc0427d98c9149efd1550f98bfacb7614a) |
-| Create the owner's tab (CREATE2) | [`0x408f3bf5…506a`](https://explorer-test.qday.info/tx/0x408f3bf58eefc13d0b05585c48e4fa5167ad656052fb10f828d1e5037036506a) |
-| **Set the 3% facilitator fee** → `0xdF84…3e28` | [`0x1741ff44…5be2a`](https://explorer-test.qday.info/tx/0x1741ff442c2c3836805b11f5a742a76a9dc4445e3fbf8f396454e4fc4ac5be2a) |
-| **Point the tab at the payee registry** | [`0x23b81ce5…4dcb6`](https://explorer-test.qday.info/tx/0x23b81ce5053b1ebdd63b7b727a62cdbe4979c49d697c569131f5ec5316a4dcb6) |
-| Approve 3.00 tUSD8 | [`0xf47068e8…513be`](https://explorer-test.qday.info/tx/0xf47068e809e2f90bfee1b884cabd5199ad7f54c626191190059f25217a4513be) |
-| **Deposit 3.00 tUSD8 into the tab** | [`0x5f6b5aed…25144`](https://explorer-test.qday.info/tx/0x5f6b5aedcd0ce533b3b4888184d9f3ad53a08d734b51eb3fd769b48168325144) |
-| Open root session #1 for agent A (0.50 per charge / 1.50 per hour / 5.00 lifetime, allowlisted to the merchant) | [`0x6af33759…d61a8`](https://explorer-test.qday.info/tx/0x6af337597c34b8ccee0c37622a7f735e7a3b0d3b3a06841ae8b0e1fc496d61a8) |
-| Agent A delegates sub-session #2 to agent B | [`0x15731e82…3d6211`](https://explorer-test.qday.info/tx/0x15731e82c310995a8ca779c52269fc25aa3127ab780abcf2826c4124773d6211) |
+| Deploy `PayeeRegistry` | [`0x4772c347…acc2c6`](https://explorer-test.qday.info/tx/0x4772c347176225f6051d36e079eb4219e04f27f68aeaed4612ab093414acc2c6) |
+| Register the merchant as a payee (with a metadata hash) | [`0x269e837a…f43d17`](https://explorer-test.qday.info/tx/0x269e837ad4c2d133357c67817ec5b07d8e639669c58c288c9c702c1468f43d17) |
+| Deploy `SpendTabFactory` (wrapping the v3 `SpendTab`) | [`0x06b16891…e5b69a8bdc`](https://explorer-test.qday.info/tx/0x06b168910e3b7b03d738e52169704908dedf074c4b7ba0408308e5d4b69a8bdc) |
+| Create the owner's tab (CREATE2) | [`0x2890950a…f48464`](https://explorer-test.qday.info/tx/0x2890950a33e18d96a30fda96bb9cc9dbc28181e29e67d93fb6669910b0f48464) |
+| **Set the 3% facilitator fee** → `0xdF84…3e28` | [`0xbf9c2285…e2ac1f`](https://explorer-test.qday.info/tx/0xbf9c22851843b2b5439dbc69dfbda49a803821795e8165465b4c888d55e2ac1f) |
+| **Point the tab at the payee registry** | [`0x66e26083…d69e7`](https://explorer-test.qday.info/tx/0x66e260832e23fa21e8971d9af88c75b75fba72762d279d29306fa2fcf39d69e7) |
+| **Merchant publishes `/api/v1/market-signal` at 0.25** | [`0xd9a2b447…a2fffb`](https://explorer-test.qday.info/tx/0xd9a2b447ebd9873d9d775b4e0b4f2e7e8a0bdc23acc8f10b589486044ca2fffb) |
+| Merchant publishes `/api/v1/sentiment` at 0.20 and `/api/v1/forecast` at 0.35 | [`0x92bb924d…30c16b`](https://explorer-test.qday.info/tx/0x92bb924ddfb008665dc066591955f06b2043e63de48feb7bf800d9603f30c16b) · [`0x954cb798…3018c5`](https://explorer-test.qday.info/tx/0x954cb7985d3dd4bd21991f6427bccf1c9599092f63adebf94a97ba81133018c5) |
+| Merchant publishes the two shop routes at 0.001 | [`0x9e39b46b…a24a22`](https://explorer-test.qday.info/tx/0x9e39b46bb6f425e074e1ed5f813e70f6ed8d367efc186a65e3cf5b0f93a24a22) · [`0xcb223da8…50a221`](https://explorer-test.qday.info/tx/0xcb223da8cf66204878688dbbb4ad496a8e5787f5d5444d24848919827c50a221) |
+| **Owner enforces the published menu** | [`0xb8fd92fe…337341`](https://explorer-test.qday.info/tx/0xb8fd92fe45f1c4a3c5eafa3b0891d3d6615e178520710a3ad47795ea31337341) |
+| Approve 2.59 tUSD8 | [`0x9876ecc5…6b4510`](https://explorer-test.qday.info/tx/0x9876ecc5513aa22daff6dac9406f5a2e06da34c90597e464bf5c9fd6fc6b4510) |
+| **Deposit 2.59 tUSD8 into the tab** | [`0xc808e4d4…2da887`](https://explorer-test.qday.info/tx/0xc808e4d4f295ca9f5cf1ff92479f603dceaf0b267c12b34555f0e06faa2da887) |
+| Open root session #1 for agent A (0.50 per charge / 1.50 per hour / 5.00 lifetime, allowlisted to the merchant) | [`0x21c63106…9c7ce4`](https://explorer-test.qday.info/tx/0x21c63106b6c64cbc6ef22918686ee945c8a5adecf292a464124db080659c7ce4) |
+| Agent A delegates sub-session #2 to agent B | [`0x03f33c36…bbbf75`](https://explorer-test.qday.info/tx/0x03f33c36ce2478b112f14e6d81db48dfe7070de6181e3be67956e910cfbbbf75) |
 
 ### The end-to-end run
 
 | Step | Transaction |
 |---|---|
-| **Charge** — agent A buys `/api/v1/market-signal` (0.25 gross → merchant 0.2425, fee 0.0075) | [`0x26481b4d…f574473f`](https://explorer-test.qday.info/tx/0x26481b4d0035c2958e80a7c3b53ad3b34e8bb64ec889eef467a53aa4f574473f) |
-| **Charge** — agent A buys `/api/v1/sentiment` (0.20 → 0.194 / 0.006) | [`0xcd19bf05…ab010f26`](https://explorer-test.qday.info/tx/0xcd19bf051590e6cca27941e3e03c4f82427dbddb2e60943f48b31ff1ab010f26) |
-| **Charge** — agent A buys `/api/v1/forecast` (0.35 → 0.3395 / 0.0105) | [`0xd224267e…521947a9`](https://explorer-test.qday.info/tx/0xd224267e7d80797482564c0846fff9efbf9227f29b12bfb510a251d7521947a9) |
-| **Charge** — agent B buys `/api/v1/sentiment` (0.20, debits A's budget too) | [`0xb1d3b5fd…cec40835af`](https://explorer-test.qday.info/tx/0xb1d3b5fdd30edf4c0bdc384485e2d626207db2b36fc18d0c2b7a24cec40835af) |
-| **Charge** — replay test, first settlement (0.25) | [`0x7c3381b8…645d01464`](https://explorer-test.qday.info/tx/0x7c3381b8f2633b37e765475b1b634c7363a379e1fd06820cfcd1170645d01464) |
-| Owner revokes the root session (constant cost) | [`0xe73e0e4f…44aede5f0b`](https://explorer-test.qday.info/tx/0xe73e0e4fd3646f12039f69da2d2892ff39b5e99312b7d8f968b71944aede5f0b) |
-| Owner withdraws 0.50 tUSD8 of unspent budget | [`0xd1959e04…becee493f`](https://explorer-test.qday.info/tx/0xd1959e0422c8ccade25b0262a261d3319e16d75acbc9538a5d64666becee493f) |
+| **Charge** — agent A buys `/api/v1/market-signal` at its published 0.25 (→ merchant 0.2425, fee 0.0075) | [`0x0d211445…d9db3ef`](https://explorer-test.qday.info/tx/0x0d2114455550f10ff3a5c2130a351615a3f05f5ebfc007692f395b345d9db3ef) |
+| **Charge** — agent A buys `/api/v1/sentiment` at 0.20 (→ 0.194 / 0.006) | [`0x989cdf52…efd3d7b2`](https://explorer-test.qday.info/tx/0x989cdf521a7cce8d76db5a0d7d75ddb25d140fb3f3db706d6d769711efd3d7b2) |
+| **Charge** — agent A buys `/api/v1/forecast` at 0.35 (→ 0.3395 / 0.0105) | [`0x5839c5e3…a65cbd5cbc4`](https://explorer-test.qday.info/tx/0x5839c5e30e95d626acc6d1d345cb7fb94a110e3c121953297e021a65cbd5cbc4) |
+| **Charge** — agent B buys `/api/v1/sentiment` at 0.20 (debits A's budget too) | [`0xd95596fe…6a350527`](https://explorer-test.qday.info/tx/0xd95596fe55e14ae7c43575dd20f05a53508ab47f369827199e3980446a350527) |
+| **Charge** — agent A buys `/shop/quote` at 0.001 through the merchant SDK's own shop | [`0xf1f3dfb5…15dad2eb`](https://explorer-test.qday.info/tx/0xf1f3dfb53c83e2dda032bae5336a6c988c8f64242a5e5649ae776af315dad2eb) |
+| Owner tightens agent B's per-charge cap to 0.05 without revoking it | [`0x70233315…665b381f`](https://explorer-test.qday.info/tx/0x702333156bccfe7e81ba2a21db7b905dc8c2887b1e2ce5721ffc3a02665b381f) |
+| Owner revokes the root session (constant cost) | [`0xce839582…a8e71370bd`](https://explorer-test.qday.info/tx/0xce83958274eebb4dca0c4da794895a2b38133beeecc4ee030b563ae9e71370bd) |
 
-Five charges settled on chain: **1.25 tUSD8 gross** left the tab — **1.2125 to the merchant and
-0.0375 to the fee collector**, and the collector's balance equalled the sum of the `FeePaid` events
-exactly (`evidence/testnet-run.json → flows.v2.fee`). The refusals in the same run never reached the
-chain:
+Five charges settled on chain: **1.001 tUSD8 gross** left the tab — **0.970970 to the merchant and
+0.030030 to the fee collector**. The five refusals in the same run are mined transactions with
+`status 0`, each refused by the contract for a different reason:
 
-| Attempt | Result |
-|---|---|
-| Agent B buys a 0.25 call (child cap is 0.20) | refused before signing — `amount above the per-charge cap` |
-| Same signed payment sent twice | first settles; the retry returns the same receipt and tx hash, no second charge |
-| Agent A buys another 0.35 call (window at 1.25 of 1.50) | refused — `window budget exhausted` |
-| Agent A buys after the owner revoked | refused — `session revoked (inactive)` |
+| Attempt | Contract error | Transaction |
+|---|---|---|
+| agent A offers 0.30 for a resource published at 0.25 | `PriceMismatch(0x9fc0…7720, keccak("/api/v1/market-signal"), 300000, 250000)` | [`0x2ce2655a…bd97e3c1`](https://explorer-test.qday.info/tx/0x2ce2655a725d1d3e7d2f7e77bb4ee34c0b0143b8282e989cd708a275bd97e3c1) |
+| agent A pays 0.10 for `/api/v1/not-on-the-menu`, a path with no price | `ResourceNotPriced(0x9fc0…7720, …)` | [`0x3c9f4930…461e9e94ba`](https://explorer-test.qday.info/tx/0x3c9f4930d7708ec4034e7433db4167f4d926aca7fd59522caec8ea461e9e94ba) |
+| agent B offers 0.35 for the 0.25 resource | `PriceMismatch(…)` — the price gate runs before the caps | [`0xaeb38ec7…0720ab5191`](https://explorer-test.qday.info/tx/0xaeb38ec704b18f70c318f621e2d121be8dedfada9a98212d2aac490720ab5191) |
+| agent B buys at the published price after its cap was cut to 0.05 | `PerChargeCapExceeded(2, 200000, 50000)` | [`0x07a6c9a0…a60520b11f9`](https://explorer-test.qday.info/tx/0x07a6c9a0c8af9405ca2bad2395bcc91f9bd552d254c9126a216baa60520b11f9) |
+| agent B buys after the owner revoked the root | `SessionInactive(1)` | [`0x864e79aa…b0c8e8d1177`](https://explorer-test.qday.info/tx/0x864e79aab18cd911af7f0fd7d9dd7f495ff2c932b19f5c712ad45b0c8e8d1177) |
 
 Full machine-readable evidence: [`evidence/testnet-run.json`](evidence/testnet-run.json) ·
 readable log: [`evidence/ONCHAIN_RUN.md`](evidence/ONCHAIN_RUN.md) ·
 deployment transactions recovered from chain: [`evidence/deploy-txs.json`](evidence/deploy-txs.json).
 
-### 1b. The same refusals, made by the contract (adversarial run)
+### 1a. The price list is on chain — and so is the resource
+
+`SpendTab` v3 adds one object to the tab: a **menu**. A payee publishes what it charges for a
+resource key, the owner can enforce the menu for the whole tab, and from then on `charge` settles
+only if the signed `memo` is one of those resources **and** the amount is exactly its published
+price:
+
+```solidity
+struct Price { uint128 amount; bool active; uint64 updatedAt; }
+mapping(address => mapping(bytes32 => Price)) private _prices;   // payee => keccak256(path) => price
+bool public priceListEnforced;                                    // owner's switch
+function setPrice(address payee, bytes32 resource, uint128 amount, bool active) external;
+function quote(uint16 sessionId, address payee, uint128 amount, bytes32 resource)
+    external view returns (uint8 code, uint16 failingSessionId, uint256 gross, uint256 fee,
+                           uint256 merchantNet, uint128 published, bool enforced);
+```
+
+Three things follow, and each has a mined transaction above:
+
+* **A merchant cannot bait-and-switch.** The buyer reads `priceOf` (or `quote`) before signing; a
+  challenge that understates or overstates the published price is refused with `PriceMismatch`, and
+  the client (`Tab402Client`) will not even sign one — it compares the challenge with the tab and
+  raises `PriceMismatch` naming both numbers.
+* **"One payment buys one resource" is enforced, not promised.** The `memo` is the resource key, and
+  the contract only accepts a key that exists on that payee's menu — so a payment cannot be pointed
+  at a different endpoint, even one at the same price (`ResourceNotPriced` / `BadSignature`).
+* **A price change is immediate and visible.** Repricing is a transaction; the old price stops
+  settling on the next block, and `/api/menu` shows the tab's numbers next to the server's, marking
+  any drift. The merchant refuses to quote a route whose price is not the published one, so a stale
+  menu can never take a payment it cannot settle.
+
+The menu the live deployment publishes (read it yourself at
+<https://tab402.amerb.com/api/menu>):
+
+| resource | price | published at |
+|---|---:|---|
+| `/api/v1/market-signal` | 0.25 tUSD8 | [`0xd9a2b447…`](https://explorer-test.qday.info/tx/0xd9a2b447ebd9873d9d775b4e0b4f2e7e8a0bdc23acc8f10b589486044ca2fffb) |
+| `/api/v1/sentiment` | 0.20 tUSD8 | [`0x92bb924d…`](https://explorer-test.qday.info/tx/0x92bb924ddfb008665dc066591955f06b2043e63de48feb7bf800d9603f30c16b) |
+| `/api/v1/forecast` | 0.35 tUSD8 | [`0x954cb798…`](https://explorer-test.qday.info/tx/0x954cb7985d3dd4bd21991f6427bccf1c9599092f63adebf94a97ba81133018c5) |
+| `/shop/quote`, `/shop/signal` | 0.001 tUSD8 each | [`0x9e39b46b…`](https://explorer-test.qday.info/tx/0x9e39b46bb6f425e074e1ed5f813e70f6ed8d367efc186a65e3cf5b0f93a24a22) · [`0xcb223da8…`](https://explorer-test.qday.info/tx/0xcb223da8cf66204878688dbbb4ad496a8e5787f5d5444d24848919827c50a221) |
+
+### 1b. Refusals a rogue key cannot talk its way out of
 
 The run above is the polite path: the agent checks first and does not sign. A judge should not have
-to take that on trust, so [`ops/adversarial_run.py`](ops/adversarial_run.py) plays a **rogue key that
-ignores its guard** and has the merchant relay the charges anyway. Every refusal below is a mined
-transaction with `status 0` and a named contract error:
+to take that on trust, so the refusals are also mined as `status 0` transactions by relaying a charge
+the contract must reject. Three of them are not about price at all, and each is a different guard:
 
-| rogue attempt | contract error | gas | transaction |
-|---|---|---|---|
-| agent B signs 0.25 against a 0.10 per-charge cap | `PerChargeCapExceeded(7, 250000, 100000)` | 59,034 | [`0x02aec10b…693603c2`](https://explorer-test.qday.info/tx/0x02aec10b5e64a93733a34c5db4a33b2d221ebb9b32c11f8aa58a2c17693603c2) |
-| agent A pays a registered agent that is not on the session's allowlist | `PayeeNotAllowed(6, 0x…bEEf)` | 56,612 | [`0x78204b17…c2b0d1cc`](https://explorer-test.qday.info/tx/0x78204b177b7b5a8565c81c8e8d47fe144381b56c92df5c4d9c779975c2b0d1cc) |
-| agent A pays an address the **payee registry does not know** | `PayeeNotRegistered(0x…dEaD)` | 49,636 | [`0xab8c8d16…afba63c2`](https://explorer-test.qday.info/tx/0xab8c8d162022bfab5724196dffeb0cb46ed2b1504806baedfe3cc3fbafba63c2) |
-| agent B keeps spending after its parent was revoked | `SessionInactive(6)` | 68,257 | [`0x73d2300f…5dc4eacc838`](https://explorer-test.qday.info/tx/0x73d2300f8f4f12aaa35317a26fa7a5898360e870b48513068cdff5dc4eacc838) |
+| rogue attempt | contract error | transaction |
+|---|---|---|
+| agent A pays an address the **payee registry does not know** (price and memo valid) | `PayeeNotRegistered(0x…dEaD)` | [`0xb90c52e2…19740120`](https://explorer-test.qday.info/tx/0xb90c52e2df961acc9dc7886cf8e8cbd5effdb08a56e35def22ccd2b919740120) |
+| someone presents session 65535, which this tab never issued | `UnknownSession(65535)` | [`0x689ee09d…9613b8fcc`](https://explorer-test.qday.info/tx/0x689ee09dded2a184b7ae6819ffe4154e791832ce32d3b4f40b5c1e69613b8fcc) |
+| **two sub-agents spend their parent's shared budget**: 0.20 + 0.25 of a 0.50 parent, then 0.20 more from the child that still has 0.25 of its own | `WindowCapExceeded(7, 200000, 500000)` — named on the **parent** | [`0x10667ea8…4e3605aef56`](https://explorer-test.qday.info/tx/0x10667ea8e53f57d7a2511068cc03173fb389504b08e37c4354b8d4e3605aef56) |
+| a sub-agent whose **parent was revoked** (and whose own row is untouched) spends its own budget | `SessionInactive(5)` — named on the parent | [the same run, `ops/deploy_v3.py`](ops/deploy_v3.py) |
 
-The same run opens its root session **with** a payee allowlist, registers a second legitimate payee
-so the allowlist refusal is provably separate from the identity refusal, proves a legitimate child
-payment debits both levels (`root 0.10/0.40`, `child 0.10/0.20`), and shows `status()` naming
-session 6 as the ancestor that killed session 7. Readable log:
-[`evidence/ADVERSARIAL_RUN.md`](evidence/ADVERSARIAL_RUN.md).
+The tree case is the one no other build in this field has: the paying child clears its per-charge
+cap, its own window and its own lifetime budget, and the refusal still comes from the level above it.
+`ops/deploy_v3.py` reproduces the whole sequence from a clean deployment in one command, and
+`GET /api/lab` re-asks the same question against the live tree on every page load.
 
 ### The dashboard
 
@@ -143,26 +189,28 @@ The most interesting claim is that a sub-agent can never outspend the agent that
 enforced by `SpendTab`, not by the merchant. So the page lets a reader check it against the live
 contract without a wallet, a session key or any gas: **<https://tab402.amerb.com/#lab-heading>**.
 
-`GET /api/lab` picks the scenarios the tab's *real* session tree can support right now, then asks
-`previewCharge()` about each — a free `eth_call` that runs the same checks, in the same order, as a
-real `charge` — and returns the refusal code and **the session in the chain that refuses it**. Under
-each answer it shows a mined transaction where the same *kind* of refusal actually happened (a
-different charge, same outcome), so a refusal a reader cannot trigger here is still one they can
-verify. The tree case is the exception: its evidence is the same tree and the same amount, mined by
-`ops/sibling_run.py`:
+`GET /api/lab` picks the cards the tab's *real* session tree and price list can support right now,
+then asks `quote()` about each — a free `eth_call` that runs the same checks, in the same order, as a
+real `charge`, **including the published price** — and returns the refusal code and the session in
+the chain that refuses it. Every question is a real resource at its published price, so the answer is
+never "this amount is not a price". Under each answer it shows a mined transaction where the same
+*kind* of refusal actually happened:
 
 | asked | the contract answers |
 |---|---|
-| a live sub-agent pays 0.20 through its own session | accepted: 0.194 to the merchant, 0.006 to the facilitator |
-| **two siblings that already spent 0.45 of their parent's 0.50 ask for 0.06 more** | `6` — and the refusal names the **parent**, though the asking sibling still has 0.25 of its own ([mined status 0](https://explorer-test.qday.info/tx/0xdcd55236ff15a43de6cb0ce022c834c1274ab0b86ae188394c1b85bed2fd5c1b)) |
-| the same sub-session asks for 0.250001 against a 0.25 cap | `4` — amount above the per-charge cap (`PerChargeCapExceeded` mined) |
-| it pays an address the registry does not own | `11` — payee not registered (`PayeeNotRegistered` mined) |
-| a sub-agent whose *parent* was revoked tries to spend | `1` — and the refusal names **#1**, the ancestor, while the child's own permit is still live (`SessionInactive` mined) |
-| someone presents session 65535, which was never issued | `12` — unknown session, no zero-cap fallback ([mined status 0](https://explorer-test.qday.info/tx/0xc34ac9d6530185a22b5dd035be5208c29e05b69ec5cc0e304f9bd5bdf6719956)) |
+| a live sub-agent buys a priced resource | `0` — accepted: 0.194 to the merchant, 0.006 to the facilitator |
+| the same session offers **one base unit more** than the published price | `14` — `PriceMismatch`, with the published price in the answer ([mined](https://explorer-test.qday.info/tx/0x2ce2655a725d1d3e7d2f7e77bb4ee34c0b0143b8282e989cd708a275bd97e3c1)) |
+| it pays a real price for a **path the merchant never published** | `13` — `ResourceNotPriced` ([mined](https://explorer-test.qday.info/tx/0x3c9f4930d7708ec4034e7433db4167f4d926aca7fd59522caec8ea461e9e94ba)) |
+| **two sub-agents have spent 0.45 of their parent's 0.50**, and one asks to buy 0.20 more | `5` — the refusal names the **parent**, though the asking sub-agent clears its own caps ([mined status 0](https://explorer-test.qday.info/tx/0x10667ea8e53f57d7a2511068cc03173fb389504b08e37c4354b8d4e3605aef56)) |
+| a session is asked for a resource above its per-charge cap | `4` — `PerChargeCapExceeded` |
+| a session that is out of its own window budget asks again | `5` — `WindowCapExceeded`, named on itself |
+| it pays an address the registry does not own | `11` — `PayeeNotRegistered` |
+| a sub-agent whose *parent* was revoked spends its own untouched budget | `1` — `SessionInactive`, named on the ancestor |
+| someone presents session 65535, which was never issued | `12` — unknown session, no zero-cap fallback |
 
-Any number can be probed by hand — `GET /api/preview?session=11&amount=0.3` — and the page has the
-same form. Nothing is signed, nothing is spent, and the answer comes from the contract rather than
-from this server's opinion.
+Any charge can be probed by hand — `GET /api/preview?session=3&amount=0.25&resource=/api/v1/market-signal`
+— and the page has the same form. Nothing is signed, nothing is spent, and the answer comes from the
+contract rather than from this server's opinion.
 
 ### The owner console (browser + wallet, no key on the server)
 
@@ -186,9 +234,9 @@ The owner console sits below the lab and the three-step tour. It is read-only un
   link checkers report the site as offline).
 
 ```
-$ curl -s 'https://tab402.amerb.com/api/tab?address=0x64b6549d64De6B51CC75948932135f9C4203E4AD' | head -c 400
-{"address":"0x64b6549d64De6B51CC75948932135f9C4203E4AD","owner":"0xA903…9F11","balance":2300000,
- "feeBps":300,"facilitator":"0xdF84…3e28","payeeRegistry":"0xc662…f65D","sessionCount":11, …}
+$ curl -s 'https://tab402.amerb.com/api/tab?address=0x5fC5AD048bB091A8Ba25110791a78D5Fb30ce6Ff' | head -c 400
+{"address":"0x5fC5AD048bB091A8Ba25110791a78D5Fb30ce6Ff","owner":"0xA903…9F11","balance":1893200,
+ "feeBps":300,"facilitator":"0xdF84…3e28","payeeRegistry":"0xacB5…EF24","sessionCount":9, …}
 ```
 
 Concurrent viewers share one chain read (single-flight, 20 s reuse, stale-but-servable for 5 min), so
@@ -216,7 +264,7 @@ its own:
 { "accepts": [{ "payTo": "0x9fc0…7720", "maxAmountRequired": "200000", "orderId": "0x…",
                 "memo": "0x…", "deadline": 1790000000,
                 "eip712": { "domain": {"name":"Tab402 SpendTab","version":"1","chainId":44005,
-                                       "verifyingContract":"0x64b6…E4AD"},
+                                       "verifyingContract":"0x5fC5…e6Ff"},
                             "types": {"Charge": [ … six fields … ]}, "primaryType": "Charge" } }] }
 ```
 
@@ -231,7 +279,7 @@ net, the order id, the memo, the signer and an explorer link. `format=json` adds
 per-session totals and the tab's own caps.
 
 ```
-$ curl -s 'https://tab402.amerb.com/api/export?address=0x64b6…E4AD&format=csv' | head -3
+$ curl -s 'https://tab402.amerb.com/api/export?address=0x5fC5…e6Ff&format=csv' | head -3
 block,tx,session,payee,gross_tusd8,fee_tusd8,net_tusd8,order_id,memo,signer,explorer
 9488678,0x8bbb…6bd,15,0x9fc0…7720,0.001000,0.000030,0.000970,0x8bbb…,0x6b65…,0x2546…,https://explorer-test.qday.info/tx/0x8bbb…
 ```
@@ -281,7 +329,7 @@ charge time, so an address can be checked without sending a transaction:
 ```
 $ curl -s 'https://tab402.amerb.com/api/registry?payee=0x9fc008E16F826Db6dA94671925C4412231277720'
 {"payee":"0x9fc008E16F826Db6dA94671925C4412231277720","registered":true,"enforced":true,
- "registry":"0xc662A004c9AaaE0cb6a0Aaea1f0e70f0201df65D", …}
+ "registry":"0xacB563f05BBC2caE4D237a9027eA75CEed96EF24", …}
 ```
 
 ## 2. Why this exists
@@ -319,6 +367,7 @@ Tab402 makes the *budget* the object instead of the key:
  │  receipts[session][order]   │──► receiptOf(): on-chain proof of a settled charge
  │  feeBps 300 → facilitator   │──► 97/3 split inside the same transfer
  │  payeeRegistry ─────────────┼──► PayeeRegistry / ERC-8004 adapter: is this payee an agent?
+ │  prices[payee][resource]    │──► the merchant's published menu: which resource, at what price
  └──────────────┬──────────────┘
                 │ charge(...) called by the merchant, who pays the gas
                 ▼
@@ -347,8 +396,11 @@ Charge(uint256 sessionId, address payee, uint256 amount, bytes32 orderId, uint25
 
 signed with EIP-712 (`name: "Tab402 SpendTab"`, `version: "1"`, `chainId`, `verifyingContract`) by
 an EOA or an ERC-1271 contract wallet. `orderId` is issued by the merchant in the 402 challenge and
-the contract stores it per session, so a signature can be settled exactly once; `memo` must hash to
-the resource the payment is for, so a charge cannot be moved to another endpoint. On settlement the
+the contract stores it per session, so a signature can be settled exactly once. `memo` is the
+resource key (`keccak256(path)`): it is inside the signature, so a relayer cannot rewrite it, and with
+the price list enforced the contract looks it up in the payee's menu — a charge for a resource that
+was never published is refused before any budget is touched, and one for a published resource must
+carry exactly its published price. On settlement the
 contract writes a `Receipt` under `(sessionId, orderId)` — payee, signer, gross, fee, timestamp —
 and emits `Charged` and `FeePaid`.
 
@@ -364,10 +416,12 @@ and emits `Charged` and `FeePaid`.
 | `label` | free-form purpose tag, emitted with every event |
 | payee allowlist (optional) | if set, the session may only pay listed addresses |
 | payee registry (tab-wide, optional) | if set, **no** charge may pay an address the registry does not recognise |
+| published price (tab-wide, optional) | if enforced, `memo` must be a resource on that payee's menu and `amount` must equal its published price (code `13` not priced, `14` mismatch) |
 
 `preview(sessionId, payee, amount)` returns a code (0 ok, 1 inactive, 2 expired, 3 payee,
 4 per-charge, 5 window, 6 lifetime, 7 depth, 8 zero payee, 9 zero amount, 10 tab balance,
-**11 payee not registered**, 12 unknown session) pointing at the exact session that refused —
+11 payee not registered, 12 unknown session, **13 resource not priced**, **14 amount is not the
+published price**) pointing at the exact session that refused —
 which is what lets the UI say *"agent B is fine, but agent A already spent 1.25 of its 1.50
 window"* instead of "execution reverted".
 
@@ -434,6 +488,8 @@ revocation races, and what the list does not cover.
 | A settlement is never lost to a failing data source | the charge lands, then the data is read: a failing read answers `200` with the receipt, `dataUnavailable` and no cached body, and the same order can be re-downloaded with `X-PAYMENT-REFETCH` until the source recovers — instead of a dropped connection that hides a completed payment |
 | The merchant's own bookkeeping cannot silently lose money | a claim that cannot be written to disk is rolled back and refused (503, `charged: false`) **before** any chain call; records written after a charge keep serving from memory, are logged and flagged `durable: false`, reported by `/healthz`; a corrupt state file is kept aside, never overwritten |
 | A retry never turns into a second payment | a retry of an order whose transaction is still in flight is answered with `settlement pending` **and the same order id** (a new quote would invite a second payment), the quote stays claimed until the broadcast resolves, and the SDK/agent report `SettlementUnknown` with the URL and order id to recover instead of treating the pending answer as a refusal |
+| A merchant cannot charge a price it did not publish | with the list enforced, `charge` looks `memo` up in `prices[payee][resource]` and requires the exact amount; `quote()` returns the published price so a buyer can compare before signing, and the SDK refuses to sign a challenge that disagrees (`PriceMismatch`) |
+| A payment cannot be moved to another resource at the same price | the resource key is the signed `memo` and must be on the payee's menu, so two routes at one price are still two different, separately priced resources |
 | Signature cannot be re-targeted | payee, amount, session and deadline are all inside the EIP-712 struct |
 | Malleable signatures rejected | OpenZeppelin `ECDSA.recover` |
 | Stale quotes rejected | `deadline` (contract) and a 10-minute ceiling (merchant) |
@@ -473,7 +529,8 @@ make build test demo testnet serve
 # without make
 cd contracts && forge build && forge test          # compile + 86 tests
 python3 ops/demo.py                                # end-to-end run on a local Aevum fork
-python3 ops/testnet_run.py --fresh                 # deploy the v2 stack to Aevum testnet and run the flow
+python3 ops/deploy_v3.py                           # deploy the v3 stack (menu + enforcement) and prove it
+python3 ops/smoke.py --buy                         # one-process check of a deployment: page, API, menu, a real payment
 python3 ops/adversarial_run.py                     # rogue keys, refused on chain (see §1b)
 python3 ops/top_up.py                              # rotate sessions / top up without redeploying
 python3 ops/verify_create2.py                      # deployed tab == this source?
@@ -488,7 +545,7 @@ developer usually pokes at a deployment first:
 ```bash
 python3 sdk/tab402_cli.py lab                      # what the live contract would accept or refuse
 python3 sdk/tab402_cli.py state                    # balances, fee, every session, receipts
-python3 sdk/tab402_cli.py tree --tab 0x64b6…E4AD  # the delegation tree, parents above children
+python3 sdk/tab402_cli.py tree --tab 0x5fC5…e6Ff  # the delegation tree, parents above children
 python3 sdk/tab402_cli.py preview --session 11 --amount 0.3
 python3 sdk/tab402_cli.py verify --tx 0x2648…473f  # re-read one payment from its receipt
 ```
@@ -630,25 +687,27 @@ suite had then; the current suite is 86).
 ```
 57 tests passed (unit, boundary, permission, failure-rollback, audit regressions, fuzz with 256 runs each)
 19 tests passed (the v2 surface: fee split, receipts, previewCharge, registry gate, ERC-8004 adapter)
+19 tests passed (the v3 surface: publishing and repricing a menu, the price gate before the caps,
+               enforcement on/off, per-payee menus, quote() naming the published price, a fuzz test
+               that only the published amount settles, and tightenSession narrowing a live mandate)
  6 invariants passed over a fuzzed handler (64 runs x 64 calls each: ledger, caps, ancestors, revocation, replay, fee split)
  1 scripted test proving that handler settles, delegates and freezes for real
  3 tests passed (fork of live Aevum: real tUSD8, real EntryPoint, real chain id)
-110 tests passed (merchant server: quote binding, replay + re-download proof, lost-response recovery, restart durability, settlement-before-delivery, store write failures, pending-tx revert release, ERC-1271, HTTP, verifier, fee pairing, receipt/payee/amount checks on a rebuilt body, HEAD probes, the read-only tab inspector and its single-flight cache, the visitor session endpoint and the browser-signable challenge, the policy lab's scenario selection and its two endpoints, the sibling-overdraw scenario)
-117 tests passed (merchant server, current: the above plus six on the re-download's resource binding and one more on a rebuilt body's price floor)
+120 tests passed (merchant server: quote binding, replay + re-download proof, lost-response recovery, restart durability, settlement-before-delivery, store write failures, pending-tx revert release, ERC-1271, HTTP, verifier, fee pairing, the read-only tab inspector, the visitor session endpoint, the policy lab's menu-aware selection, /api/menu, and the fail-closed challenge on a price the chain does not publish)
 11 tests passed (the audit export as a pure function: block order, fee join by transaction hash, six-decimal formatting, the missing-fee row flagged, the subtotals reconciled)
 13 tests passed (the `/api/export` contract: the served schema validates a real payload, the totals are the sums, the CSV header and row order are the contract's, an empty tab is still valid, and `/api/export/contract` answers without a chain)
 13 tests passed (policy templates: a child is never wider, longer or richer than its parent, and the CLI names the field that breaks)
-28 tests passed (Python SDK client: strict terms, live-session discovery, preflight, quote split, SettlementUnknown and DeliveryIncomplete carrying a recoverable order)
-37 tests passed (Python SDK merchant: the 402 terms, EIP-712 and wrong-key refusal, the contract's refusal passed through, one settlement per order under concurrency, a body readable only by the session that paid, re-download proof and the chain rebuild behind it, a re-download that cannot unlock a second route at the same price, `write()` order and duplicate headers, handler failure after a charge, the real client paying the middleware over HTTP)
+31 tests passed (Python SDK client: strict terms, live-session discovery, preflight with the resource named, the on-chain menu check before signing, SettlementUnknown and DeliveryIncomplete carrying a recoverable order)
+42 tests passed (Python SDK merchant: the 402 terms, EIP-712 and wrong-key refusal, the contract's refusal passed through, one settlement per order under concurrency, a body readable only by the session that paid, re-download proof and the chain rebuild behind it, a re-download that cannot unlock a second route at the same price, `write()` order and duplicate headers, handler failure after a charge, the real client paying the middleware over HTTP, and a route whose price the chain does not publish refused before the order is taken)
 ```
 
-**86 contract + 219 off-chain (117 server + 11 audit-export + 13 export-contract + 13 policy-template + 28 client SDK + 37 merchant SDK) = 305 tests.**
+**105 contract + 230 off-chain (120 server + 11 audit-export + 13 export-contract + 13 policy-template + 31 client SDK + 42 merchant SDK) = 335 tests.**
 
 `tests/test_server.py`, `sdk/test_client.py` and `sdk/test_merchant.py` need no chain and no network
 beyond localhost:
 
 ```bash
-make test-py                         # all six off-chain suites (219)
+make test-py                         # all six off-chain suites (230)
 python3 tests/test_server.py        # merchant: retries, the re-download proof, restarts
 python3 tests/test_audit.py         # the ledger as a pure function
 python3 tests/test_export_contract.py   # /api/export against its published contract
@@ -695,10 +754,10 @@ test with them), so the suite is not passing vacuously. `make test` runs them in
 | Criterion | Where it shows |
 |---|---|
 | 1. UX and presentation | an **"ask the contract" lab** that needs no wallet at all: the page asks the live contract about six current refusals and pairs each with a mined transaction — including the tree one, two siblings overdrawing their parent; a three-step "try it as the agent" tour that gives the visitor's own wallet a real session and watches the contract refuse an overspend; a dashboard with budget bars and plain-language refusals; a receipt that states gross, fee and merchant net; a payee-registry lookup a visitor can run; the agent log shows every step of a payment |
-| 2. Demo and verifiable on-chain activity | the lab's verdicts are re-asked from chain on every visit, so the demo cannot drift from the deployment; 5 settled charges (1.25 tUSD8 gross, 0.0375 fee) plus deployment, revoke and withdraw in the main run; 4 **mined refusals** in the adversarial run, 1 more for the sibling overdraw (status 0, `TotalCapExceeded` on the parent); every hash links to the explorer; `/api/verify` re-reads the receipt, the `Charged` and the `FeePaid` events (paired per charge) from chain |
+| 2. Demo and verifiable on-chain activity | the lab's verdicts are re-asked from chain on every visit, so the demo cannot drift from the deployment; 5 settled charges (1.001 tUSD8 gross, 0.030030 fee) plus the menu, deployment, tighten, revoke and withdraw in the main run; 8 **mined refusals** (price mismatch, unpublished resource, two over-cap spends, revoked ancestor, unregistered payee, unissued session, and the sibling overdraw named on the parent); every hash links to the explorer; `/api/verify` re-reads the receipt, the `Charged` and the `FeePaid` events from chain |
 | 3. Documentation | this README, `docs/ARCHITECTURE.md` (sequence + state machine + failure table), `docs/AUDIT_REPORT.md`, `docs/DEMO_SCRIPT.md`, `docs/SUBMISSION.md`, the env-var table in §5 and `ops/verify_create2.py` (source ↔ deployment check) |
-| 4. Innovation | spending *mandates* with hierarchical delegation (agent sub-contracts part of its budget), an identity-verified payee set, and a facilitator fee split inside the settlement — not a plain checkout template; a ten-line merchant SDK so an ordinary API can become a paid resource |
-| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, ERC-1271, an ERC-8004 identity adapter, on-chain receipts, merchant relayer so the agent needs no gas, 86 contract tests (six of them invariants over a fuzzed handler) plus 219 off-chain tests (305 in total) |
+| 4. Innovation | spending *mandates* with hierarchical delegation (an agent sub-contracts part of its budget, bounded by the parent at settlement time); **a price list that is contract state**, so the resource and the exact amount are enforced on chain rather than asserted by the merchant; an identity-verified payee set; and a facilitator fee split inside the settlement — not a plain checkout template. A ten-line merchant SDK turns an ordinary API into a paid resource |
+| 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, ERC-1271, an ERC-8004 identity adapter, on-chain receipts and an on-chain menu, merchant relayer so the agent needs no gas, 105 contract tests (six of them invariants over a fuzzed handler) plus 230 off-chain tests (335 in total), and a CI workflow that runs all of them |
 | 6. Real-world utility | metered API billing for agents: the buyer is a program, the seller is an API, the risk is a leaked key. The 97/3 split is **live**, not a slide: the collector holds exactly the fees of the recorded run, so the operator's revenue is on chain and auditable. A three-line Python **buyer** SDK lets any agent pay; a merchant-side SDK that turns an endpoint into a paid one is roadmap item 4 (§9) |
 | 7. Safety and controls | caps, expiry, allowlist, payee identity registry, instant revocation, least privilege, audit events + on-chain receipts, no lock-up, documented limits; the invariants above assert them over random sequences instead of a few examples; the site never holds a visitor's key |
 
@@ -830,13 +889,41 @@ page prints now come from the suite itself.
    fee row is exported with fee 0 and named in `unmatchedFee`). **13 tests** validate real payloads
    against it, including a comma in a label and an empty tab.
 4. **One test count, everywhere.** README, `TEST_REPORT.md`, `docs/DEMO_SCRIPT.md`, the video's
-   closing card and the DoraHacks description all say 305 = 86 contract + 219 off-chain, and
+   closing card and the DoraHacks description all say one number, and
    `make test-py` now runs all six off-chain suites (it used to run two of them, which is how the
    drift started).
 
 Tests after this round: **305** (86 contract + 219 off-chain), all green.
 
-## 12. What changed in v2 (29 Nov 2026)
+## 14. What changed on 4 Dec 2026 — v3: the price list is contract state
+
+The one thing this deployment could describe but not enforce was the link between a payment and the
+resource it buys: the `memo` was `keccak256(path)` and inside the signature, but the contract stored
+it as an opaque tag. A merchant could quote one price and settle another, and "one payment, one
+resource" was a merchant-side rule. v3 makes both contract state:
+
+1. **A menu on the tab.** `setPrice(payee, resource, amount)` — the payee speaks for its own prices,
+   the owner may correct one — and `priceListEnforced` as the operator's switch. With it on,
+   `charge` requires `memo` to be a published resource of that payee and the amount to be exactly its
+   price (`ResourceNotPriced`, `PriceMismatch`), before any budget is touched. Codes `13` and `14` in
+   `preview`/`quote`, so the refusal can be explained without a wallet.
+2. **`quote()`** returns the refusal code, the split **and the published price**, so an agent can
+   show its user "the contract charges 0.25 for this, the merchant asked 0.30" and refuse to sign.
+   `Tab402Client` does exactly that when a challenge says the price is enforced on chain.
+3. **`tightenSession()`** lets the owner cut a live mandate's caps or expiry without revoking it, so
+   a runaway agent can be slowed rather than killed — its receipts and remaining budget survive.
+4. **The merchant fails closed on drift**: `/api/menu` compares the tab's prices with the server's
+   and every card marks `matches`; a route whose price is not the published one answers `503` with
+   both numbers instead of taking an order the contract would refuse.
+5. **The lab asks real questions.** Every scenario is now a real resource at its published price, so
+   the answer is never "that amount is not a price": nine cards, from the accepted purchase to the
+   price mismatch, the unpublished resource, the sibling overdraw and the revoked ancestor.
+
+Deployment and proofs: [`evidence/V3_RUN.md`](evidence/V3_RUN.md) · `ops/deploy_v3.py` (one command,
+six settlements and eight mined refusals from a clean deployment) · tests **335** (105 contract + 230
+off-chain).
+
+## 15. What changed in v2 (29 Nov 2026)
 
 The first submitted build was a working v1. Two gaps decided the v2 work:
 

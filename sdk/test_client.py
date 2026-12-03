@@ -13,6 +13,7 @@ import secrets
 import sys
 import threading
 import time
+import types
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,7 +26,7 @@ from eth_account.messages import encode_typed_data  # noqa: E402
 
 from lib import tab402  # noqa: E402
 from sdk.tab402_client import (  # noqa: E402
-    DeliveryIncomplete, PaymentRequired, SettlementUnknown, Tab402Client, Tab402Error,
+    DeliveryIncomplete, PaymentRequired, PriceMismatch, SettlementUnknown, Tab402Client, Tab402Error,
 )
 
 TAB = "0xEcdc7Ccb888E2737a5a2853fa8ddab44B27179a5"
@@ -415,9 +416,11 @@ class PreflightTest(unittest.TestCase):
         client = Tab402Client(SESSION_KEY, TAB, session_id=SESSION_ID, network="http://127.0.0.1:1",
                               max_price=PRICE, chain_id=CHAIN_ID)
         client._tab = types.SimpleNamespace()
-        orig = tab402.preview
-        tab402.preview = lambda _tab, sid, payee, amount: (4, 7)
-        self.addCleanup(setattr, tab402, "preview", orig)
+        orig = tab402.quote
+        tab402.quote = lambda _tab, sid, payee, amount, memo=None: {
+            "code": 4, "failing": 7, "reason": "amount above the per-charge cap",
+            "gross": amount, "fee": 0, "merchantNet": amount, "published": 0, "priceListEnforced": False}
+        self.addCleanup(setattr, tab402, "quote", orig)
         with self.assertRaises(PaymentRequired) as ctx:
             client._sign({
                 "tab": TAB, "chainId": CHAIN_ID, "payTo": PAYEE, "maxAmountRequired": str(PRICE),
@@ -431,9 +434,11 @@ class PreflightTest(unittest.TestCase):
         client = Tab402Client(SESSION_KEY, TAB, session_id=SESSION_ID, network="http://127.0.0.1:1",
                               max_price=PRICE, chain_id=CHAIN_ID)
         client._tab = types.SimpleNamespace()
-        orig = tab402.preview
-        tab402.preview = lambda _tab, sid, payee, amount: (0, 0)
-        self.addCleanup(setattr, tab402, "preview", orig)
+        orig = tab402.quote
+        tab402.quote = lambda _tab, sid, payee, amount, memo=None: {
+            "code": 0, "failing": 0, "reason": "ok",
+            "gross": amount, "fee": 0, "merchantNet": amount, "published": amount, "priceListEnforced": False}
+        self.addCleanup(setattr, tab402, "quote", orig)
         header = client._sign({
             "tab": TAB, "chainId": CHAIN_ID, "payTo": PAYEE, "maxAmountRequired": str(PRICE),
             "orderId": "0x" + "12" * 32, "expiresIn": 240,
@@ -549,6 +554,73 @@ class DiscoveryTest(unittest.TestCase):
         client = self._client(sessions, live={1: False})
         with self.assertRaises(Tab402Error):
             client.discover_session()
+
+
+class MenuTest(unittest.TestCase):
+    """The price an agent pays is the one the tab publishes, and the client checks it before signing."""
+
+    def _client(self):
+        client = Tab402Client(SESSION_KEY, TAB, session_id=SESSION_ID, network="http://127.0.0.1:1",
+                              max_price=PRICE, chain_id=CHAIN_ID)
+        client._tab = types.SimpleNamespace()
+        return client
+
+    def test_the_menu_is_read_from_the_tab_not_from_the_merchant(self):
+        orig = tab402.price_of
+        orig_enforced = tab402.price_of
+
+        def fake_price_of(tab, payee, resource):
+            key = resource if isinstance(resource, bytes) else tab402.resource_memo(resource)
+            return {"amount": 250_000 if key == tab402.resource_memo("/a") else 0,
+                    "active": key == tab402.resource_memo("/a"), "updatedAt": 1_800_000_000}
+
+        class Functions:
+            @staticmethod
+            def priceListEnforced():
+                return types.SimpleNamespace(call=lambda: True)
+
+        client = self._client()
+        client._tab = types.SimpleNamespace(functions=Functions())
+        tab402.price_of = fake_price_of
+        self.addCleanup(setattr, tab402, "price_of", orig)
+        menu = client.menu(PAYEE, ["/a", "/b"])
+        self.assertTrue(menu["supported"])
+        self.assertTrue(menu["enforced"])
+        self.assertEqual(menu["entries"]["/a"]["amount"], 250_000)
+        self.assertFalse(menu["entries"]["/b"]["active"])
+
+    def test_a_challenge_that_disagrees_with_the_published_price_is_not_signed(self):
+        orig = tab402.price_of
+        tab402.price_of = lambda tab, payee, resource: {"amount": 300_000, "active": True, "updatedAt": 0}
+        self.addCleanup(setattr, tab402, "price_of", orig)
+        client = self._client()
+        with self.assertRaises(PriceMismatch) as ctx:
+            client._sign({
+                "tab": TAB, "chainId": CHAIN_ID, "payTo": PAYEE, "maxAmountRequired": str(PRICE),
+                "orderId": "0x" + "12" * 32, "expiresIn": 240,
+                "priceEnforcedOnChain": True, "resource": "/api/v1/market-signal",
+            }, "/api/v1/market-signal")
+        self.assertIn("published on chain is 0.3", str(ctx.exception))
+
+    def test_a_challenge_at_the_published_price_signs(self):
+        orig = tab402.price_of
+        orig_quote = tab402.quote
+        tab402.price_of = lambda tab, payee, resource: {"amount": PRICE, "active": True, "updatedAt": 0}
+        tab402.quote = lambda tab, sid, payee, amount, memo=None: {
+            "code": 0, "failing": 0, "reason": "ok", "gross": amount, "fee": 0,
+            "merchantNet": amount, "published": amount, "priceListEnforced": True}
+        self.addCleanup(setattr, tab402, "price_of", orig)
+        self.addCleanup(setattr, tab402, "quote", orig_quote)
+        client = self._client()
+        header = client._sign({
+            "tab": TAB, "chainId": CHAIN_ID, "payTo": PAYEE, "maxAmountRequired": str(PRICE),
+            "orderId": "0x" + "12" * 32, "expiresIn": 240,
+            "priceEnforcedOnChain": True,
+        }, "/api/v1/market-signal")
+        payload = json.loads(base64.b64decode(header))
+        self.assertEqual(payload["amount"], str(PRICE))
+        self.assertTrue(any("menu:" in s for s in client.steps))
+
 
 
 if __name__ == "__main__":

@@ -59,6 +59,19 @@ Nothing here is a third-party audit. It is a list of what we thought of and how 
 | C6 | Some sequence of the above in a random order | A fuzzed handler over the whole state machine | `testHandlerSettlesDelegatesAndFreezes`, `testFuzzChargeAccounting`, `testFuzzLifetimeCapHolds` |
 | C7 | `preview` says yes and `charge` says no (or the reverse) | A differential test asks both for every limit | `testPreviewAgreesWithChargeForEveryLimit` |
 
+## D. The price list (v3: the merchant is not trusted with the price either)
+
+| # | Attack | What stops it | Test |
+| --- | --- | --- | --- |
+| D1 | The merchant quotes 0.30 and settles 0.35 | The contract compares `amount` with `priceOf(payee, memo)` and reverts `PriceMismatch` | `Tab402V3Test.testChargeAboveThePublishedPriceIsRefused`, `testChargeBelowThePublishedPriceIsRefusedToo` |
+| D2 | The merchant charges for a resource it never published | `ResourceNotPriced` before any budget is touched | `testChargeForAnUnpublishedResourceIsRefused` |
+| D3 | It withdraws an entry, then charges the old price | A deactivated entry stops settling; `quote` answers 13 | `testAWithdrawnEntryClosesTheResource` |
+| D4 | It reprices between the quote and the settlement | The old amount is now a mismatch; the buyer's client checks `priceOf` before it signs | `testRepricingAppliesToTheNextChargeImmediately`, `sdk/test_client.py::MenuTest` |
+| D5 | It moves a payment for resource A to resource B at the same price | The resource key is the signed `memo`, and it must be on the menu | `testPaymentCannotBeMovedToAnotherResourceAtTheSamePrice` |
+| D6 | A vendor understates its price to look cheap and charges more later | Only the payee (or the tab's owner) writes the entry, and a charge settles only at it | `testOnlyThePayeeOrTheOwnerWritesAnEntry` |
+| D7 | The operator's own server drifts from the chain's menu | `/api/menu` marks `matches`, and the challenge answers `503` instead of taking an order | `tests/test_server.py::MenuTest.test_a_price_that_does_not_match_the_chain_is_never_quoted`, `sdk/test_merchant.py::MenuTest.test_an_unpublished_route_is_not_sold` |
+| D8 | The owner wants to slow a live agent without revoking it | `tightenSession` can only narrow caps or expiry | `testTightenSessionNarrowsLiveCaps`, `testTightenCanOnlyNarrow` |
+
 ## D. What this list does not cover
 
 - **The chain itself.** Aevum testnet is the venue; reorgs deeper than the RPC's finality are out of

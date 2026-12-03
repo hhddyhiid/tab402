@@ -413,3 +413,14 @@ code { font-family: var(--mono); font-size: 0.875em; color: #dbeafe; }
   .lab-form { align-items: stretch; flex-direction: column; }
   .lab-form #lab-session, .lab-form #lab-amount, .lab-form #lab-payee { width: 100%; }
 }
+
+/* The on-chain menu: one row per priced resource, the numbers read from the tab. */
+.menu-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+.menu-card { border: 1px solid var(--line, #223); border-radius: 12px; padding: 14px; background: var(--panel-2, rgba(255,255,255,.02)); }
+.menu-card .menu-path { font-family: var(--mono, monospace); font-size: 12px; color: var(--muted, #8aa); }
+.menu-card .menu-price { font-size: 22px; font-weight: 700; margin: 6px 0 2px; }
+.menu-card .menu-meta { font-size: 12px; color: var(--muted, #8aa); }
+.menu-card .menu-flag { display: inline-block; margin-top: 8px; font-size: 11px; padding: 2px 8px; border-radius: 999px; }
+.menu-card .menu-flag.ok { background: rgba(34,211,238,.14); color: #22d3ee; }
+.menu-card .menu-flag.bad { background: rgba(248,113,113,.14); color: #f87171; }
+.menu-note { margin-top: 12px; font-size: 13px; }

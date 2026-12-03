@@ -19,6 +19,7 @@ import os
 import secrets
 import sys
 import time
+from urllib.parse import urlparse as _urlparse
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -172,7 +173,12 @@ class Agent:
                 f"window {tab402.fmt(window_left)}, lifetime {tab402.fmt(total_left)} left",
             )
         )
-        code, failing = tab402.preview(self.tab, self.session_id, payee, price)
+        # Ask with the resource named: with the tab's price list enforced the amount alone is not
+        # enough to clear the price gate, and the agent should refuse to sign rather than discover
+        # the refusal after a gas-paying relay.
+        q = tab402.quote(self.tab, self.session_id, payee, price,
+                         tab402.resource_memo(_urlparse(challenge.get("resource") or "").path))
+        code, failing = int(q["code"]), int(q["failing"])
         if code != 0 or price > cap:
             reason = tab402.REASON.get(code) or "amount above the remaining budget"
             if tab402.REASON.get(code) == "ok" and price > cap:
@@ -187,7 +193,6 @@ class Agent:
         deadline = int(time.time()) + 240
         # the merchant signs and checks the memo against the *path*: a query string is not part of
         # the resource and must not change the hash
-        from urllib.parse import urlparse as _urlparse
         memo = tab402.resource_memo(_urlparse(resource).path or resource)
         signature = tab402.sign_charge(
             self.key, tab402.Web3.to_checksum_address(self.tab.address), self.w3.eth.chain_id,

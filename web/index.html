@@ -71,7 +71,7 @@
 <section id="lab-section" class="section" aria-labelledby="lab-heading">
       <div class="section-head">
         <h2 id="lab-heading" class="section-title">Ask the contract <span class="badge badge-ok">no wallet · no gas</span></h2>
-        <p class="section-lead">Every rule here is checked by <span class="mono">SpendTab</span> itself, so you can check it too. Each card below asks the live contract <span class="mono">previewCharge()</span> — a free read that runs the same checks, in the same order, as a real charge — about the tab's own current session tree. Under each answer is a mined transaction in which the same kind of refusal actually happened, so a refusal you cannot trigger here is still one you can verify — no wallet, no test tokens, no signing.</p>
+        <p class="section-lead">Every rule here is checked by <span class="mono">SpendTab</span> itself, so you can check it too. Each card asks the live contract <span class="mono">quote()</span> — a free read that runs the same checks, in the same order, as a real charge, including the payee's published price — about the tab's own current session tree and price list. Under each answer is a mined transaction in which the same kind of refusal actually happened, so a refusal you cannot trigger here is still one you can verify — no wallet, no test tokens, no signing.</p>
       </div>
       <div class="panel lab-panel">
         <div class="lab-toolbar">
@@ -87,11 +87,24 @@
           <input id="lab-amount" type="text" inputmode="decimal" autocomplete="off" value="0.30">
           <label for="lab-payee">Payee</label>
           <input id="lab-payee" type="text" spellcheck="false" autocomplete="off" placeholder="0x… (default: this merchant)">
+          <label for="lab-resource">Resource</label>
+          <input id="lab-resource" type="text" spellcheck="false" autocomplete="off" value="/api/v1/market-signal">
           <button type="submit" class="btn btn-secondary">Ask</button>
         </form>
         <div id="lab-answer" class="lab-answer" aria-live="polite" hidden></div>
       </div>
     </section>
+<section id="menu-section" class="section" aria-labelledby="menu-heading">
+      <div class="section-head">
+        <h2 id="menu-heading" class="section-title">The price list is contract state <span class="badge badge-ok" id="menu-badge">reading the tab…</span></h2>
+        <p class="section-lead">A merchant cannot charge a price it never published. Each entry below is <span class="mono">priceOf(payee, keccak256(path))</span> read from the tab: with the price list enforced, a charge settles only if its signed <span class="mono">memo</span> is one of these resources <em>and</em> its amount is exactly the published price. Change a price and the next charge at the old one is refused — by the contract, with <span class="mono">PriceMismatch</span>.</p>
+      </div>
+      <div class="panel menu-panel">
+        <div id="menu-grid" class="menu-grid" aria-live="polite"><p class="muted">Reading the menu from chain 44005…</p></div>
+        <p id="menu-note" class="muted menu-note">—</p>
+      </div>
+    </section>
+
 <section id="try-section" class="section" aria-labelledby="try-heading">
       <div class="section-head">
         <h2 id="try-heading" class="section-title">Try it as the agent <span class="badge badge-ok">your wallet, three clicks</span></h2>

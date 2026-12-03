@@ -967,7 +967,7 @@ class RedownloadResourceBindingTest(unittest.TestCase):
                         for oid, memo in own.memos.items()]
 
         tab.events = SimpleNamespace(Charged=lambda: Charged())
-        self._saved = (merchant.CHAIN, merchant.tab402.session, merchant.tab402.preview,
+        self._saved = (merchant.CHAIN, merchant.tab402.session, merchant.tab402.quote,
                        merchant.dataset, merchant.refresh_state_async, merchant.QUOTES)
         merchant.CHAIN = SimpleNamespace(
             w3=SimpleNamespace(eth=SimpleNamespace(chain_id=44005, block_number=1_000,
@@ -977,12 +977,14 @@ class RedownloadResourceBindingTest(unittest.TestCase):
         merchant.tab402.session = lambda t, sid: {
             "key": SESSION_ADDRESS, "id": sid, "depth": 1, "perChargeCap": 500_000,
         }
-        merchant.tab402.preview = lambda t, sid, payee, amount: (0, 0)
+        merchant.tab402.quote = lambda t, sid, payee, amount, memo=None: {
+            "code": 0, "failing": 0, "reason": "ok", "gross": amount, "fee": 0, "merchantNet": amount,
+            "published": amount, "priceListEnforced": False}
         merchant.dataset = lambda path, session_id=None: {"path": path}
         merchant.refresh_state_async = lambda: None
 
     def tearDown(self):
-        (merchant.CHAIN, merchant.tab402.session, merchant.tab402.preview,
+        (merchant.CHAIN, merchant.tab402.session, merchant.tab402.quote,
          merchant.dataset, merchant.refresh_state_async, merchant.QUOTES) = self._saved
 
     # -- helpers ---------------------------------------------------------
@@ -1108,7 +1110,7 @@ class SettledPurchaseTest(unittest.TestCase):
             charge=lambda *a, **k: SimpleNamespace(call=lambda *a, **k: None),
             receiptOf=lambda sid, oid: SimpleNamespace(call=lambda: self.paid[oid]),
         )
-        self._saved = (merchant.CHAIN, merchant.tab402.session, merchant.tab402.preview,
+        self._saved = (merchant.CHAIN, merchant.tab402.session, merchant.tab402.quote,
                        merchant.tab402.charge, merchant.dataset, merchant.refresh_state_async,
                        merchant.QUOTES)
         merchant.CHAIN = SimpleNamespace(
@@ -1120,12 +1122,14 @@ class SettledPurchaseTest(unittest.TestCase):
         merchant.tab402.session = lambda t, sid: {
             "key": SESSION_ADDRESS, "id": sid, "depth": 1, "perChargeCap": 500_000,
         }
-        merchant.tab402.preview = lambda t, sid, payee, amount: (0, 0)
+        merchant.tab402.quote = lambda t, sid, payee, amount, memo=None: {
+            "code": 0, "failing": 0, "reason": "ok", "gross": amount, "fee": 0, "merchantNet": amount,
+            "published": amount, "priceListEnforced": False}
         merchant.tab402.charge = self._charge
         merchant.refresh_state_async = lambda: None
 
     def tearDown(self):
-        (merchant.CHAIN, merchant.tab402.session, merchant.tab402.preview,
+        (merchant.CHAIN, merchant.tab402.session, merchant.tab402.quote,
          merchant.tab402.charge, merchant.dataset, merchant.refresh_state_async,
          merchant.QUOTES) = self._saved
 
@@ -1908,8 +1912,29 @@ class LabPlanTest(unittest.TestCase):
                        "reason": tab402.REASON.get(code, "")},
         }
 
-    def _snap(self, sessions, enforced=True):
-        return {"sessions": sessions, "registry": {"enforced": enforced}, "fee": {"bps": 300}}
+    @staticmethod
+    def _menu(entries=None, enforced=True):
+        """The merchant's published menu, as `/api/menu` returns it."""
+        rows = [
+            ("/api/v1/market-signal", 250_000),
+            ("/api/v1/sentiment", 200_000),
+            ("/api/v1/forecast", 350_000),
+            ("/shop/quote", 1_000),
+        ] if entries is None else entries
+        return {
+            "enforced": enforced,
+            "supported": True,
+            "entries": [
+                {"path": p, "price": v, "priceHuman": tab402.fmt(v), "published": True,
+                 "matches": True, "updatedAt": 1_800_000_000}
+                for p, v in rows
+            ],
+        }
+
+    def _snap(self, sessions, enforced=True, menu=None):
+        return {"sessions": sessions, "registry": {"enforced": enforced},
+                "menu": self._menu(enforced=enforced) if menu is None else menu,
+                "fee": {"bps": 300}}
 
     def _by_key(self, snap):
         return {sc["key"]: sc for sc in merchant.lab_plan(snap)}
@@ -1922,13 +1947,20 @@ class LabPlanTest(unittest.TestCase):
                       window_left=0, total_left=0, per_charge=0),
         ])
         plan = self._by_key(snap)
-        self.assertEqual(set(plan), {"allowed", "per-charge", "payee", "revoked", "unknown"})
+        self.assertEqual(set(plan), {"allowed", "price", "unpriced", "per-charge", "payee", "revoked", "unknown"})
         # a delegated session is the better story for "this works", so it is the one asked
         self.assertEqual(plan["allowed"]["sessionId"], 11)
-        self.assertEqual(plan["allowed"]["amount"], 200_000)
+        # ... and what it buys is a real resource at the price the merchant published for it
+        self.assertEqual(plan["allowed"]["amount"], 250_000)
+        self.assertEqual(plan["allowed"]["resource"], "/api/v1/market-signal")
         self.assertEqual(plan["allowed"]["expect"], 0)
+        # the same session offers one base unit more for the next-priced resource
+        self.assertEqual(plan["price"]["amount"], 200_001)
+        self.assertEqual(plan["price"]["resource"], "/api/v1/sentiment")
+        self.assertEqual(plan["price"]["expect"], 14)
+        self.assertEqual(plan["unpriced"]["expect"], 13)
         self.assertEqual(plan["per-charge"]["expect"], 4)
-        self.assertEqual(plan["per-charge"]["amount"], 250_001)
+        self.assertEqual(plan["per-charge"]["amount"], 350_000)   # past the 0.25 cap, published price
         self.assertEqual(plan["payee"]["payee"], merchant.LAB_BURNED)
         self.assertEqual(plan["payee"]["expect"], 11)
         self.assertEqual(plan["revoked"]["sessionId"], 3)
@@ -1938,11 +1970,12 @@ class LabPlanTest(unittest.TestCase):
 
     def test_an_exhausted_budget_gets_its_own_question(self):
         snap = self._snap([
-            self._row(12, cap=300_000, window_left=100_000, total_left=100_000, per_charge=100_000),
+            self._row(12, cap=300_000, window=300_000, total=300_000, spent=200_000,
+                      window_spent=200_000, window_left=100_000, total_left=100_000, per_charge=300_000),
         ])
         sc = self._by_key(snap)["budget"]
         self.assertEqual(sc["sessionId"], 12)
-        self.assertEqual(sc["amount"], 100_001)
+        self.assertEqual(sc["amount"], 200_000)     # the cheapest published price above 0.10 left
         self.assertEqual(sc["expect"], 5)
 
     def test_identity_is_only_asked_when_the_gate_is_on(self):
@@ -1959,14 +1992,14 @@ class LabPlanTest(unittest.TestCase):
                       spent=200_000, window_spent=200_000),
         ])
         sc = self._by_key(snap)["siblings"]
-        # the mined transaction asked #19 for 0.10 of #17's budget, so the card asks exactly that:
-        # the evidence and the live question are then the same charge, not merely the same rule
-        self.assertEqual(sc["sessionId"], 19)
+        # 0.05 left at the parent, 0.25 published for the cheapest resource the child can afford:
+        # the child's own caps clear it, so the refusal has to come from the parent
+        self.assertEqual(sc["sessionId"], 18)
         self.assertEqual(sc["parent"], 17)
         self.assertEqual(sc["expect"], 6)              # TotalCapExceeded, named on the parent
-        self.assertEqual(sc["amount"], 100_000)
-        self.assertIn("TotalCapExceeded", sc["evidence"]["error"])
-        self.assertTrue(sc["evidence"]["tx"].startswith("0xdcd5"))
+        self.assertEqual(sc["amount"], 200_000)
+        self.assertEqual(sc["resource"], "/api/v1/sentiment")
+        self.assertNotIn("evidence", sc)               # not the mined charge: the same rule, new numbers
 
     def test_the_sibling_claim_falls_back_when_the_mined_session_is_gone(self):
         snap = self._snap([
@@ -1979,7 +2012,7 @@ class LabPlanTest(unittest.TestCase):
         sc = self._by_key(snap)["siblings"]
         self.assertEqual(sc["parent"], 27)
         self.assertEqual(sc["sessionId"], 28)          # the sibling that spent the most
-        self.assertEqual(sc["amount"], 60_000)         # 0.05 left at the parent, one step above
+        self.assertEqual(sc["amount"], 200_000)        # a published price the 0.05 at the parent cannot cover
         self.assertNotIn("evidence", sc)               # so the lab cites the rule, not this charge
 
     def test_no_sibling_card_without_two_live_children(self):
@@ -2000,11 +2033,13 @@ class LabPlanTest(unittest.TestCase):
         ])
         sc = self._by_key(snap)["siblings"]
         self.assertEqual(sc["expect"], 6)
-        self.assertEqual(sc["amount"], 110_000)        # 0.10 left at the parent, not 0.05 of a dead window
+        self.assertEqual(sc["amount"], 200_000)        # priced resource, and the live parent budget is 0.10
 
     def test_a_quiet_tab_still_offers_the_unknown_session_proof(self):
         plan = merchant.lab_plan(self._snap([]))
         self.assertEqual([sc["key"] for sc in plan], ["unknown"])
+        # and nothing at all when the merchant has published no price to ask about
+        self.assertEqual(merchant.lab_plan(self._snap([], menu=self._menu([], enforced=True))), [])
 
     def test_every_scenario_is_a_valid_uint128_charge_on_a_uint16_session(self):
         snap = self._snap([
@@ -2035,20 +2070,21 @@ class PreviewAnswerTest(unittest.TestCase):
         merchant.CHAIN = cls._chain
 
     def setUp(self):
-        self._preview = merchant.tab402.preview_charge
+        self._quote = merchant.tab402.quote
         self._status = merchant.tab402.status
         merchant.tab402.status = lambda tab, sid: {"live": True, "failing": 0, "code": 0, "reason": "ok"}
 
     def tearDown(self):
-        merchant.tab402.preview_charge = self._preview
+        merchant.tab402.quote = self._quote
         merchant.tab402.status = self._status
 
     def _answer(self, code, failing):
-        merchant.tab402.preview_charge = lambda tab, sid, payee, amount: {
+        merchant.tab402.quote = lambda tab, sid, payee, amount, memo=None: {
             "code": code, "failing": failing, "reason": tab402.REASON.get(code, ""),
             "gross": amount, "fee": 0, "merchantNet": amount,
+            "published": 250_000, "priceListEnforced": True,
         }
-        return merchant.preview_answer(11, merchant.MERCHANT_ADDRESS, 250_000)
+        return merchant.preview_answer(11, merchant.MERCHANT_ADDRESS, 250_000, "/api/v1/market-signal")
 
     def test_an_ancestor_that_refuses_is_named_not_the_signer(self):
         out = self._answer(1, 10)
@@ -2101,14 +2137,14 @@ class LabEndpointTest(unittest.TestCase):
         cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
         cls._plan = merchant.lab_plan
         cls._snapshot = merchant._lab_snapshot
-        cls._preview = merchant.tab402.preview_charge
+        cls._quote = merchant.tab402.quote
         cls._status = merchant.tab402.status
 
     @classmethod
     def tearDownClass(cls):
         merchant.lab_plan = cls._plan
         merchant._lab_snapshot = cls._snapshot
-        merchant.tab402.preview_charge = cls._preview
+        merchant.tab402.quote = cls._quote
         merchant.tab402.status = cls._status
         merchant.CHAIN = cls._chain
         cls.httpd.shutdown()
@@ -2121,10 +2157,12 @@ class LabEndpointTest(unittest.TestCase):
             "sessionId": 11, "sessionName": "sub-session #11", "parent": 10,
             "payee": merchant.MERCHANT_ADDRESS, "payeeLabel": "this merchant",
             "amount": 200_000, "amountHuman": "0.2", "expect": 0,
+            "resource": "/api/v1/sentiment",
         }]
         merchant._lab_snapshot = lambda: {"sessions": [], "registry": {"enforced": True}, "fee": {"bps": 300}}
-        merchant.tab402.preview_charge = lambda tab, sid, payee, amount: {
-            "code": 0, "failing": 0, "reason": "ok", "gross": amount, "fee": 6_000, "merchantNet": amount - 6_000}
+        merchant.tab402.quote = lambda tab, sid, payee, amount, memo=None: {
+            "code": 0, "failing": 0, "reason": "ok", "gross": amount, "fee": 6_000, "merchantNet": amount - 6_000,
+            "published": amount, "priceListEnforced": True}
         merchant.tab402.status = lambda tab, sid: {"live": True, "failing": 0, "code": 0, "reason": "ok"}
 
     def _get(self, path):
@@ -2142,7 +2180,7 @@ class LabEndpointTest(unittest.TestCase):
         sc = body["scenarios"][0]
         self.assertTrue(sc["result"]["allowed"])
         self.assertEqual(sc["result"]["feeHuman"], "0.006")
-        self.assertIn("0x26481b4d", sc["evidence"]["tx"])
+        self.assertTrue(sc["evidence"]["tx"].startswith("0x"), "the card cites a mined charge")
         self.assertTrue(sc["evidence"]["explorer"].startswith("https://explorer-test.qday.info/tx/"))
 
     def test_a_bad_preview_request_is_a_400_before_any_chain_read(self):
@@ -2153,11 +2191,98 @@ class LabEndpointTest(unittest.TestCase):
         self.assertEqual(self._get("/api/preview?session=11&amount=1&payee=hello")[0], 400)
 
     def test_a_preview_answers_with_the_code_and_the_named_session(self):
-        code, body = self._get("/api/preview?session=11&amount=0.25")
+        code, body = self._get("/api/preview?session=11&amount=0.25&resource=/api/v1/market-signal")
         self.assertEqual(code, 200)
         self.assertTrue(body["allowed"])
         self.assertEqual(body["amount"], "250000")
+        self.assertEqual(body["resource"], "/api/v1/market-signal")
+        self.assertEqual(body["published"], 250_000)
         self.assertEqual(body["merchantNet"], 244_000)  # gross minus the 3% fee
+
+
+class MenuTest(unittest.TestCase):
+    """The published menu: what the merchant charges is contract state, so the page must read it there.
+
+    Three things are worth a test: the endpoint answers with the chain's numbers, a challenge whose
+    price is *not* the published one is refused before it can take a payment, and the terms tell the
+    buyer that the price came from the chain rather than from this server.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls._chain = merchant.CHAIN
+        chain_prices = {p: r["price"] for p, r in merchant.RESOURCES.items()}
+
+        def menu_view(*_a, **_k):
+            """The chain's prices are fixed; `matches` compares them with what the server charges."""
+            entries = [
+                {"path": p, "price": v, "priceHuman": tab402.fmt(v), "published": True,
+                 "matches": v == int(merchant.RESOURCES[p]["price"]), "updatedAt": 1_800_000_000}
+                for p, v in chain_prices.items()
+            ]
+            return {"enforced": True, "supported": True, "payee": merchant.MERCHANT_ADDRESS,
+                    "entries": entries, "inSync": True}
+
+        cls._menu = menu_view
+        merchant.CHAIN = SimpleNamespace(
+            w3=SimpleNamespace(eth=SimpleNamespace(chain_id=44005, block_number=1_000)),
+            menu_view=cls._menu,
+            tab=SimpleNamespace(), lock=threading.Lock(),
+            fee_view=lambda: {"bps": 0, "percent": 0, "facilitator": merchant.PAYEE, "collected": 0,
+                              "collectedTusd8": "0", "charges": 0},
+        )
+        cls.httpd = merchant.Server(("127.0.0.1", 0), merchant.Handler)
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        merchant.CHAIN = cls._chain
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def _get(self, path):
+        try:
+            with urllib.request.urlopen(self.base + path, timeout=15) as resp:
+                return resp.status, json.loads(resp.read() or b"{}")
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read() or b"{}")
+
+    def test_the_menu_endpoint_answers_from_the_contract(self):
+        code, body = self._get("/api/menu")
+        self.assertEqual(code, 200)
+        self.assertTrue(body["enforced"])
+        self.assertEqual(body["payee"], merchant.MERCHANT_ADDRESS)
+        prices = {e["path"]: e["price"] for e in body["entries"]}
+        self.assertEqual(prices["/api/v1/market-signal"], 250_000)
+        self.assertIn("priceOf", body["how"])
+
+    def test_a_challenge_says_the_price_came_from_the_chain(self):
+        code, _, headers = self._headers("/api/v1/market-signal")
+        self.assertEqual(code, 402)
+        terms = json.loads(base64.b64decode(headers["X-PAYMENT-REQUIRED"]))
+        accept = terms["accepts"][0]
+        self.assertTrue(accept["priceEnforcedOnChain"])
+        self.assertTrue(accept["priceSource"].startswith("chain:priceOf"))
+        self.assertEqual(accept["memo"], "0x" + tab402.resource_memo("/api/v1/market-signal").hex())
+
+    def test_a_price_that_does_not_match_the_chain_is_never_quoted(self):
+        saved = merchant.RESOURCES["/api/v1/sentiment"]["price"]
+        merchant.RESOURCES["/api/v1/sentiment"]["price"] = 999_999
+        self.addCleanup(lambda: merchant.RESOURCES["/api/v1/sentiment"].__setitem__("price", saved))
+        code, body = self._get("/api/v1/sentiment")
+        self.assertEqual(code, 503)
+        self.assertIn("not the one published on chain", body["error"])
+        self.assertFalse(body.get("charged", False))
+        self.assertEqual(body["chainPrice"], "0.2")
+
+    def _headers(self, path):
+        try:
+            with urllib.request.urlopen(self.base + path, timeout=15) as resp:
+                return resp.status, json.loads(resp.read() or b"{}"), dict(resp.headers)
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read() or b"{}"), dict(exc.headers)
+
 
 
 if __name__ == "__main__":

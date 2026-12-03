@@ -18,7 +18,7 @@ revocable session keys". The one thing almost none of them does is a budget an a
 |---|---|
 | Dashboard | <https://tab402.amerb.com> — buys are open to any visitor; the owner buttons need `?token=…` (`secrets/public-demo.json` on the host) |
 | Owner actions | open the URL with `?token=<DEMO_ADMIN_TOKEN>`; the page keeps it in `sessionStorage` and strips it from the address bar |
-| Explorer | <https://explorer-test.qday.info/address/0x64b6549d64De6B51CC75948932135f9C4203E4AD> |
+| Explorer | <https://explorer-test.qday.info/address/0x5fC5AD048bB091A8Ba25110791a78D5Fb30ce6Ff> |
 | Local fallback | `make serve` (merchant API + dashboard on `http://127.0.0.1:8402` with `.env.testnet`) |
 | Material | `python3 ops/record_demo_v3.py --prepare` (the CSV + JSON once, the policy CLI, the shop check) then `--record` (drives Chromium, cuts the MP4) |
 | Session budget | the demo's agent A/B pair is what the buy buttons spend; `ops/top_up.py --deposit 0.5 --child-total 1.0` opens a fresh pair when the child runs out, then redeploy so the server picks the new ids up |
@@ -72,5 +72,5 @@ the EIP-712 shape a wallet needs.
 **2:04 — verify without trusting the merchant (10 s).** `/api/verify?tx=…` re-reads the receipt, the
 `Charged` and the `FeePaid` events from chain.
 
-**2:16 — closing card (10 s).** 305 tests (86 contract + 219 off-chain), the live URLs, the 97/3
+**2:36 — closing card (10 s).** 335 tests (105 contract + 230 off-chain), the live URLs, the on-chain price list, the 97/3
 split.
