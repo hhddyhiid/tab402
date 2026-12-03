@@ -1,0 +1,35 @@
+# Tab402 in one page — for a reviewer with ten minutes
+
+**What it is.** A stablecoin account for AI agents: the owner funds one tab, hands an agent a
+*scoped session key*, and the contract — not the agent, not the merchant — decides what each payment
+may do. An agent can sub-contract part of its budget to another agent, and the child can never
+outspend the parent. The merchant publishes its price **on chain**, so a charge settles only for a
+published resource at exactly its published price.
+
+**Live, on chain 44005.** <https://tab402.amerb.com> · tab
+[`0x5fC5…e6Ff`](https://explorer-test.qday.info/address/0x5fC5AD048bB091A8Ba25110791a78D5Fb30ce6Ff) ·
+demo video 2:57 <https://tab402.amerb.com/demo-v2.mp4> · repo
+<https://github.com/hhddyhiid/tab402>
+
+| criterion | what to look at | where |
+|---|---|---|
+| **UX / presentation** | a page that asks the live contract nine questions (no wallet, no gas, no test tokens) and pairs each answer with a mined transaction; a price-list panel read from the tab; a delegation tree with live budget bars | <https://tab402.amerb.com/#lab-heading> · `web/` |
+| **Demo & verifiable on-chain activity** | 13 settled charges (2.20 tUSD8 gross, 0.078 fee) and 8 mined `status 0` refusals, every one linked to the explorer; any hash can be re-read with `/api/verify` | `evidence/V3_RUN.md` · [§1–1b of the README](README.md#1-live-on-qday-aevum-testnet-chain-44005) |
+| **Documentation** | README (architecture, security table, economics, what changed and why), `docs/ARCHITECTURE.md`, `docs/AUDIT_REPORT.md`, `TEST_REPORT.md` (every test named) | `README.md` · `docs/` |
+| **Innovation** | (1) a budget tree enforced at settlement: a child's charge is checked against every ancestor; (2) **an on-chain price list**: the resource key and the exact amount are contract state, so a merchant cannot quote one price and settle another; (3) a 3% facilitator fee split inside the same transfer | `contracts/src/SpendTab.sol` · `testChargeAboveThePublishedPriceIsRefused` · [§1a](README.md#1a-the-price-list-is-on-chain--and-so-is-the-resource) |
+| **Technical quality & integration** | EIP-712 charges, ERC-1271 keys, an ERC-8004 identity adapter, on-chain receipts; a buyer SDK (3 lines) and a merchant SDK (10 lines, live at `/shop`); **335 tests** — 105 contract (6 invariants over a fuzzed handler, 19 for the price list) + 230 off-chain; CI green on every push | `TEST_REPORT.md` · `.github/workflows/ci.yml` |
+| **Real-world utility** | metered API billing for agents where the buyer is a program and the risk is a leaked key; the ledger an accountant can take away (`/api/export` CSV/JSON + a published schema); the fee is revenue on chain, not a slide | `server/audit.py` · `/api/export/contract` |
+| **Safety & controls** | per-charge / window / lifetime caps, expiry, payee allowlist, payee identity registry, **price gate**, instant revocation, `tightenSession` (the owner's brake), audit events + on-chain receipts; 36 risks mapped to the test that answers each | `docs/ATTACKS.md` |
+
+**The honest limits.** Everything is on a testnet; nobody pays real money through it yet. The
+contract verifies *who* was paid, *how much* and *for which resource key* — it cannot see whether the
+merchant delivered good data. The payee registry on this deployment is the operator-curated
+`PayeeRegistry`, not a decentralised ERC-8004 registry (the adapter ships and is tested).
+
+**Three commands prove it without trusting me.**
+
+```bash
+python3 ops/smoke.py --buy        # page, API, menu, and one real payment, in one process
+cd contracts && forge test        # 105 contract tests, incl. the invariants
+python3 sdk/test_client.py        # the buyer SDK against a merchant it can check
+```

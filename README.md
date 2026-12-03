@@ -35,6 +35,7 @@ Built for the **Aevum Builder Challenge #1** (QDay, stablecoin payments on Aevum
 | **Demo video** (2:57, 1080p, captioned, no narration) | <https://tab402.amerb.com/demo-v2.mp4> · [`docs/tab402-demo.mp4`](docs/tab402-demo.mp4) |
 | **Python SDK** | `Tab402Client(private_key, tab_address, session_id=None).fetch(url)` — it finds the key's live session and quotes the fee split before signing — [§5](#python-sdk) |
 | **Repository** | <https://github.com/hhddyhiid/tab402> |
+| **One page for a reviewer** | [`JUDGE.md`](JUDGE.md) — the seven criteria, each pointing at the evidence |
 
 ---
 
