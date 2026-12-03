@@ -1,0 +1,59 @@
+{
+  "resource": "/api/v1/market-signal",
+  "orderId": "0xa06a03c3cdc90b41913ea46d7c8d85be68c47fc1c6685a2a4cbf8a5d32b003ea",
+  "tx": "0x01b9fa0807c200434e2c183594b814c69a613a4149d5b093b6e38d699942d1a9",
+  "amount": "250000",
+  "sessionId": 15,
+  "sameResource": {
+    "status": 200,
+    "dataMatches": true
+  },
+  "otherResources": [
+    {
+      "resource": "/api/v1/sentiment",
+      "status": 403,
+      "error": "that order was settled for another resource",
+      "detail": "order 0xa06a03c3cd\u2026 paid for /api/v1/market-signal; a re-download reads the resource that was paid for, never a second one"
+    },
+    {
+      "resource": "/api/v1/forecast",
+      "status": 403,
+      "error": "that order was settled for another resource",
+      "detail": "order 0xa06a03c3cd\u2026 paid for /api/v1/market-signal; a re-download reads the resource that was paid for, never a second one"
+    }
+  ],
+  "coldStart": {
+    "server": "total 36\ndrwxr-xr-x  2 tab402 tab402    52 Dec  3 14:27 .\ndrwxr-xr-x 14 tab402 tab402  4096 Dec  3 14:23 ..\n-rw-------  1 tab402 tab402  3218 Dec  3 14:27 quotes.json\n-rw-r--r--  1 tab402 tab402 27029 Dec  3 14:25 state-snapshot.json\n\n(empty)\n",
+    "sameResource": {
+      "status": 200,
+      "dataMatches": false,
+      "resourceBinding": "memo keccak256(path) verified in the Charged event",
+      "recovered": "rebuilt from receiptOf after a lost response"
+    },
+    "otherResources": [
+      {
+        "resource": "/api/v1/sentiment",
+        "status": 403,
+        "error": "that order was settled for another resource",
+        "detail": "order 0xa06a03c3cd\u2026 paid for /api/v1/market-signal; a re-download reads the resource that was paid for, never a second one"
+      },
+      {
+        "resource": "/api/v1/forecast",
+        "status": 403,
+        "error": "that order was settled for another resource",
+        "detail": "order 0xa06a03c3cd\u2026 paid for /api/v1/market-signal; a re-download reads the resource that was paid for, never a second one"
+      }
+    ]
+  },
+  "chargedOnce": true,
+  "window": [
+    "0.75",
+    "0.5",
+    "0.5"
+  ],
+  "lifetime": [
+    "1.249",
+    "0.999",
+    "0.999"
+  ]
+}

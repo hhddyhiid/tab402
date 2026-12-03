@@ -13,7 +13,7 @@ Everything the challenge asks for is in this repository and live on chain 44005.
 | Aevum blockchain integration evidence | **done on chain** | factory `0xecC6c2Bfcc589F8F8Dc2dcF1BDE90e796845f446`, tab `0x64b6549d64De6B51CC75948932135f9C4203E4AD`, registry `0xc662A004c9AaaE0cb6a0Aaea1f0e70f0201df65D`; 5 `Charged` + 5 `FeePaid` settlements, 4 mined refusals in the adversarial run, 1 for the sibling overdraw (`TotalCapExceeded` on the parent) and 1 for an unissued session (`UnknownSession`), all in README §1, §1b, `evidence/SIBLING_RUN.md` and `evidence/unknown-session-run.json` |
 | Live deployment / working demo | **live** | <https://tab402.amerb.com> — dashboard and the 402 merchant API against the funded tab; `Dockerfile` packages the same server |
 | Project documentation | done | `README.md`, `docs/ARCHITECTURE.md`, `docs/AUDIT_REPORT.md`, `TEST_REPORT.md`, `sdk/README.md` |
-| Video pitch and demo (required field) | **recorded** (2:15, 1080p, captioned, no narration) | <https://tab402.amerb.com/demo.mp4> (also [`docs/tab402-demo.mp4`](tab402-demo.mp4)), script in `docs/DEMO_SCRIPT.md` |
+| Video pitch and demo (required field) | **recorded** (2:36, 1080p, captioned, no narration) | <https://tab402.amerb.com/demo.mp4> (also [`docs/tab402-demo.mp4`](tab402-demo.mp4)), script in `docs/DEMO_SCRIPT.md` |
 | No malicious code | n/a | — |
 
 ## 2. Fields to paste into DoraHacks
@@ -42,21 +42,24 @@ facilitator fee, Solidity, QDay, Aevum, developer SDK
 `https://tab402.amerb.com` · video `https://tab402.amerb.com/demo.mp4` (or upload
 `docs/tab402-demo.mp4` itself).
 
-## 3. The demo video (2:15)
+## 3. The demo video (2:36)
 
 | Time | What it shows |
 |---|---|
 | 0:00 | Title: *give an AI agent a budget, not your wallet* |
-| 0:09 | Live dashboard on chain 44005 — balances, charges and fee earned read from the tab |
-| 0:16 | The root session (agent A) and the delegated child (agent B) with their budget bars — ids are re-issued for each demo run |
-| 0:40 | Agent B buys a 0.20 tUSD8 call: 402 challenge → policy → signature → relayed settlement → receipt with the fee split |
-| 1:00 | Both bars moved: B spent its budget and A's window was debited |
-| 1:10 | Agent B tries a 0.35 call against its 0.25 per-charge cap — refused, with the session named |
-| 1:22 | The owner revokes the root in one constant-gas transaction |
-| 1:32 | Agent B buys again — the tab itself refuses: the parent session is revoked |
-| 1:43 | Economics: the 3% fee is live, merchant nets 97%, ~$0.0077 on a $0.25 call |
-| 1:56 | Payee identity: looking up an unregistered address returns "not registered — the tab refuses every charge to it (preview code 11)" |
-| 2:10 | Three-line SDK, repository and live URLs |
+| 0:06 | The lab with no wallet: seven `previewCharge()` questions to the live contract, each with a mined transaction — including a sibling refused by its parent |
+| 0:22 | The delegation tree read from chain: the root session (agent A) and the narrower child it delegated (agent B) |
+| 0:30 | Agent B buys a 0.20 call: 402 challenge → policy → signature → relayed settlement → receipt with the 97/3 split |
+| 0:47 | `GET /api/export/contract`: the ledger's field names, CSV columns, status codes and invariants |
+| 0:53 | `GET /api/export`: 41 charges, gross 7.259000, fee 0.217770, net 7.041230 tUSD8, no unmatched fee rows |
+| 1:03 | The same CSV opened as a sheet: one row per charge, totals that are the sums of the rows |
+| 1:14 | A policy template refused because it is wider, longer and richer than its parent — each field named |
+| 1:25 | The sibling overdraw on the explorer: block 4,720,934, **Failed**, `TotalCapExceeded(17, 100000, 500000)` |
+| 1:37 | One payment buys one resource: the SDK's shop, two routes at one price, a 403 on the one not paid for |
+| 1:49 | The ten-line merchant integration |
+| 1:58 | The live 402 challenge from `/shop/signal` |
+| 2:04 | `/api/verify` re-reading the receipt and both events from chain |
+| 2:16 | Closing card: 305 tests, live URLs, 97/3 |
 
 Every payment and refusal in the video is a real chain-44005 interaction. The screenshots in
 `evidence/` come from the same live deployment.

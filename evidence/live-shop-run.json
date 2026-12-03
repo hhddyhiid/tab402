@@ -1,0 +1,18 @@
+{
+  "resource": "/shop/signal",
+  "orderId": "0xc149c1366a0705a576f200979a45cda5a71bf86cf8157f8601cefbfb959c0295",
+  "tx": "0xedfa653e47d9fb0786bf7731ae17eb568f7240f3c8084bafe74befd45a61f71e",
+  "amount": "1000",
+  "sessionId": 22,
+  "body": null,
+  "sameResource": {
+    "status": 200,
+    "same": true
+  },
+  "twinResource": {
+    "resource": "/shop/quote",
+    "status": 403,
+    "error": "that order was paid for another resource",
+    "detail": "order 0xc149c1366a\u2026 bought /shop/signal; a re-download reads only what was paid for"
+  }
+}

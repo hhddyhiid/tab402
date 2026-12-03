@@ -17,3 +17,6 @@ evidence/*.log
 
 # local scratch
 .run/
+
+# recorded material and scratch cards
+downloads/
