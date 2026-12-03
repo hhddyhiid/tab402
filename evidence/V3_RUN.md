@@ -79,6 +79,7 @@ merchant telling you no. `GET /api/verify?tx=…` decodes any of them.
 | the parent names itself when the third buy would overdraw it | — | `0x10667ea8e53f57d7a2511068cc03173fb389504b08e37c4354b8d4e3605aef56` (status 0) |
 | an unregistered payee is refused | — | `0xb90c52e2df961acc9dc7886cf8e8cbd5effdb08a56e35def22ccd2b919740120` (status 0) |
 | a session id that was never issued | — | `0x689ee09dded2a184b7ae6819ffe4154e791832ce32d3b4f40b5c1e69613b8fcc` (status 0) |
+| a sub-agent under the revoked parent, with its whole budget intact | session #6 | `0xa36ce5be468268f57af49aa9004b158f8c8549058559e62eadc221b32a9cd2d0` (status 0, `SessionInactive(5)`) |
 
 Every one of these was produced by `ops/deploy_v3.py` (`--run-only` re-runs the proof against
 `secrets/testnet-state.json`), and the page's lab re-asks the same questions on every load.

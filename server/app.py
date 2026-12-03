@@ -1613,9 +1613,9 @@ LAB_EVIDENCE = {
     0: {"error": "Charged (status 1)",
         "tx": "0x0d2114455550f10ff3a5c2130a351615a3f05f5ebfc007692f395b345d9db3ef",
         "of": "agent A buys /api/v1/market-signal at the 0.25 the merchant published, and the tab settles 0.2425 to the merchant plus 0.0075 fee"},
-    1: {"error": "SessionInactive(3)",
-        "tx": "0x864e79aab18cd911af7f0fd7d9dd7f495ff2c932b19f5c712ad45b0c8e8d1177",
-        "of": "agent B keeps spending after the parent session was revoked"},
+    1: {"error": "SessionInactive(5)",
+        "tx": "0xa36ce5be468268f57af49aa9004b158f8c8549058559e62eadc221b32a9cd2d0",
+        "of": "a sub-agent with its whole budget untouched keeps spending after only its parent was revoked"},
     3: {"error": "PayeeNotAllowed(6, 0x…bEEF)",
         "tx": "0x78204b177b7b5a8565c81c8e8d47fe144381b56c92df5c4d9c779975c2b0d1cc",
         "of": "agent A pays a registered agent that is not on its allowlist (v2 deployment)"},
@@ -1625,9 +1625,9 @@ LAB_EVIDENCE = {
     5: {"error": "WindowCapExceeded(7, 200000, 500000)",
         "tx": "0x10667ea8e53f57d7a2511068cc03173fb389504b08e37c4354b8d4e3605aef56",
         "of": "two sub-agents spent 0.45 of their parent's 0.50, and the next 0.20 — inside the paying sub-agent's own caps — was refused by the parent"},
-    6: {"error": "TotalCapExceeded(17, 100000, 500000)",
-        "tx": "0xdcd55236ff15a43de6cb0ce022c834c1274ab0b86ae188394c1b85bed2fd5c1b",
-        "of": "two siblings spent 0.45 of their parent's 0.50 and the next call was refused by the parent (v2 deployment)"},
+    6: {"error": "TotalCapExceeded(7, 200000, 500000)",
+        "tx": "0x4507a9277ca012d990e63be5055f970db14c4f8b8868b32e841b97837d0a4b90",
+        "of": "two sub-agents spent 0.45 of their parent's 0.50 lifetime budget, and the next 0.20 was refused by the parent"},
     11: {"error": "PayeeNotRegistered(0x…dEaD)",
          "tx": "0xb90c52e2df961acc9dc7886cf8e8cbd5effdb08a56e35def22ccd2b919740120",
          "of": "an agent tries to pay an address the payee registry does not know"},
@@ -1645,9 +1645,9 @@ LAB_EVIDENCE = {
 # 0.20 and 0.25 of their parent's 0.50 budget, and the next 0.20 — inside the paying child's own
 # caps — is refused by the parent. ops/deploy_v3.py reproduces it.
 SIBLING_EVIDENCE = {
-    "error": "WindowCapExceeded(7, 200000, 500000)",
-    "tx": "0x10667ea8e53f57d7a2511068cc03173fb389504b08e37c4354b8d4e3605aef56",
-    "sessionId": 9, "parent": 7, "amount": 200_000, "code": 5,
+    "error": "TotalCapExceeded(7, 200000, 500000)",
+    "tx": "0x4507a9277ca012d990e63be5055f970db14c4f8b8868b32e841b97837d0a4b90",
+    "sessionId": 9, "parent": 7, "amount": 200_000, "code": 6,
     "of": "two sub-sessions settled 0.20 and 0.25 of their parent's 0.50; the next 0.20 was "
           "refused by the parent, though the paying sub-agent's own caps all cleared it",
 }

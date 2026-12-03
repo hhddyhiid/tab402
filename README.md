@@ -162,8 +162,8 @@ the contract must reject. Three of them are not about price at all, and each is 
 |---|---|---|
 | agent A pays an address the **payee registry does not know** (price and memo valid) | `PayeeNotRegistered(0x…dEaD)` | [`0xb90c52e2…19740120`](https://explorer-test.qday.info/tx/0xb90c52e2df961acc9dc7886cf8e8cbd5effdb08a56e35def22ccd2b919740120) |
 | someone presents session 65535, which this tab never issued | `UnknownSession(65535)` | [`0x689ee09d…9613b8fcc`](https://explorer-test.qday.info/tx/0x689ee09dded2a184b7ae6819ffe4154e791832ce32d3b4f40b5c1e69613b8fcc) |
-| **two sub-agents spend their parent's shared budget**: 0.20 + 0.25 of a 0.50 parent, then 0.20 more from the child that still has 0.25 of its own | `WindowCapExceeded(7, 200000, 500000)` — named on the **parent** | [`0x10667ea8…4e3605aef56`](https://explorer-test.qday.info/tx/0x10667ea8e53f57d7a2511068cc03173fb389504b08e37c4354b8d4e3605aef56) |
-| a sub-agent whose **parent was revoked** (and whose own row is untouched) spends its own budget | `SessionInactive(5)` — named on the parent | [the same run, `ops/deploy_v3.py`](ops/deploy_v3.py) |
+| **two sub-agents spend their parent's shared budget**: 0.20 + 0.25 of a 0.50 parent, then 0.20 more from the child that still has 0.25 of its own | `TotalCapExceeded(7, 200000, 500000)` — named on the **parent** | [`0x4507a927…7d0a4b90`](https://explorer-test.qday.info/tx/0x4507a9277ca012d990e63be5055f970db14c4f8b8868b32e841b97837d0a4b90) |
+| a sub-agent whose **parent was revoked** (and whose own row is untouched) spends its own budget | `SessionInactive(5)` — named on the parent | [`0xa36ce5be…9cd2d0`](https://explorer-test.qday.info/tx/0xa36ce5be468268f57af49aa9004b158f8c8549058559e62eadc221b32a9cd2d0) |
 
 The tree case is the one no other build in this field has: the paying child clears its per-charge
 cap, its own window and its own lifetime budget, and the refusal still comes from the level above it.
@@ -201,7 +201,7 @@ never "this amount is not a price". Under each answer it shows a mined transacti
 | a live sub-agent buys a priced resource | `0` — accepted: 0.194 to the merchant, 0.006 to the facilitator |
 | the same session offers **one base unit more** than the published price | `14` — `PriceMismatch`, with the published price in the answer ([mined](https://explorer-test.qday.info/tx/0x2ce2655a725d1d3e7d2f7e77bb4ee34c0b0143b8282e989cd708a275bd97e3c1)) |
 | it pays a real price for a **path the merchant never published** | `13` — `ResourceNotPriced` ([mined](https://explorer-test.qday.info/tx/0x3c9f4930d7708ec4034e7433db4167f4d926aca7fd59522caec8ea461e9e94ba)) |
-| **two sub-agents have spent 0.45 of their parent's 0.50**, and one asks to buy 0.20 more | `5` — the refusal names the **parent**, though the asking sub-agent clears its own caps ([mined status 0](https://explorer-test.qday.info/tx/0x10667ea8e53f57d7a2511068cc03173fb389504b08e37c4354b8d4e3605aef56)) |
+| **two sub-agents have spent 0.45 of their parent's 0.50**, and one asks to buy 0.20 more | `6` — the refusal names the **parent**, though the asking sub-agent clears its own caps ([mined status 0](https://explorer-test.qday.info/tx/0x4507a9277ca012d990e63be5055f970db14c4f8b8868b32e841b97837d0a4b90)) |
 | a session is asked for a resource above its per-charge cap | `4` — `PerChargeCapExceeded` |
 | a session that is out of its own window budget asks again | `5` — `WindowCapExceeded`, named on itself |
 | it pays an address the registry does not own | `11` — `PayeeNotRegistered` |
