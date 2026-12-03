@@ -55,8 +55,8 @@ the reviewed build described in [`docs/AUDIT_REPORT.md`](docs/AUDIT_REPORT.md).
 | Agent B (session #4, delegated by A, 28 days) | `0xE2C04086a2688bae81f9f528CD273632362130e9` |
 | Merchant (relayer + payee) | `0x9fc008E16F826Db6dA94671925C4412231277720` |
 
-The tab holds **1.89 tUSD8** for the judging window (3–4 Dec deposits `0xc808…a887` and
-`0xe81d…cfd78`); the public Buy button spends it back down, so the balance on chain is the authority
+The tab held **2.59 tUSD8** at deployment (deposit `0xc808…a887`, plus a 1.50 top-up `0xe81d…cfd78`
+on 4 Dec) and the public Buy button spends it back down; `/api/state` shows the live figure. the public Buy button spends it back down, so the balance on chain is the authority
 on how much budget is left (`/api/state` and the dashboard show the current figure). The fee is a
 **3% (300 bps)** facilitator fee set on chain, the registry gates payees, and the **price list is
 enforced** (`priceListEnforced() == true`). The pair above is the live one for the 12–14 Dec judging
