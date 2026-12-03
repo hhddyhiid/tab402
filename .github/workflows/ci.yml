@@ -33,7 +33,7 @@ jobs:
         run: forge test --no-match-path 'test/fork/*' -vv
 
   offchain:
-    name: Merchant server + buyer SDK + merchant SDK (pytest)
+    name: Server, ledger contract, policies, buyer SDK, merchant SDK (pytest)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -44,8 +44,9 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pytest
-      - name: pytest (server + both SDKs, no chain needed)
-        run: python -m pytest tests/test_server.py sdk/test_client.py sdk/test_merchant.py -q
+      - name: pytest (server, audit, export contract, policies and both SDKs — no chain needed)
+        run: |
+          python -m pytest -q tests/test_server.py tests/test_audit.py tests/test_export_contract.py tests/test_policies.py sdk/test_client.py sdk/test_merchant.py
 
   fork:
     name: Fork tests against live Aevum state (non-blocking)
