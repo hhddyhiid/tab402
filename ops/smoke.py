@@ -111,12 +111,12 @@ def main() -> int:
         if args.buy:
             from sdk.tab402_client import Tab402Client
 
-            client = Tab402Client(merchant.AGENT_A_KEY, merchant.TAB_ADDRESS,
+            client = Tab402Client(os.environ["AGENT_A_KEY"], merchant.TAB_ADDRESS,
                                   session_id=int(os.environ["AGENT_A_SESSION"]),
                                   network=base, chain_id=merchant.CHAIN.w3.eth.chain_id)
             payment = client.pay(base + "/api/v1/sentiment")
-            check("sdk payment settled", bool(payment.receipt.get("txHash")),
-                  f"tx {payment.receipt.get('txHash')} order {payment.order_id}")
+            tx = payment.receipt.tx_hash if payment.receipt else ""
+            check("sdk payment settled", bool(tx), f"tx {tx} order {payment.receipt.order_id if payment.receipt else ''}")
             print("    steps: " + " | ".join(payment.steps))
     finally:
         httpd.shutdown()
