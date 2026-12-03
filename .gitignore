@@ -20,3 +20,6 @@ evidence/*.log
 
 # recorded material and scratch cards
 downloads/
+
+# the merchant's own quote store (paid bodies live here at runtime)
+.tab402-state/
