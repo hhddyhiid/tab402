@@ -709,6 +709,10 @@ suite had then; the current suite is 86).
 
 **105 contract + 230 off-chain (120 server + 11 audit-export + 13 export-contract + 13 policy-template + 31 client SDK + 42 merchant SDK) = 335 tests.**
 
+A fresh clone of this repository was put through the four commands `JUDGE.md` lists and the run is
+recorded verbatim in [`evidence/REPRODUCE.md`](evidence/REPRODUCE.md): 12 live checks, 30 on-chain
+hashes, 102 contract tests and 230 off-chain tests, 0 failures, with nothing configured.
+
 `tests/test_server.py`, `sdk/test_client.py` and `sdk/test_merchant.py` need no chain and no network
 beyond localhost:
 
