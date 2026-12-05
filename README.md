@@ -535,6 +535,7 @@ make build test demo testnet serve
 cd contracts && forge build && forge test          # compile + 86 tests
 python3 ops/demo.py                                # end-to-end run on a local Aevum fork
 python3 ops/deploy_v3.py                           # deploy the v3 stack (menu + enforcement) and prove it
+python3 ops/smoke_public.py                        # read-only check of the public deployment, no key needed
 python3 ops/smoke.py --buy                         # one-process check of a deployment: page, API, menu, a real payment
 python3 ops/adversarial_run.py                     # rogue keys, refused on chain (see §1b)
 python3 ops/top_up.py                              # rotate sessions / top up without redeploying

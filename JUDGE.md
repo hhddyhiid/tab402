@@ -26,10 +26,13 @@ contract verifies *who* was paid, *how much* and *for which resource key* — it
 merchant delivered good data. The payee registry on this deployment is the operator-curated
 `PayeeRegistry`, not a decentralised ERC-8004 registry (the adapter ships and is tested).
 
-**Three commands prove it without trusting me.**
+**Four commands prove it without trusting me.**
 
 ```bash
-python3 ops/smoke.py --buy        # page, API, menu, and one real payment, in one process
-cd contracts && forge test        # 105 contract tests, incl. the invariants
+python3 ops/smoke_public.py       # the live deployment, read-only: page, chain state, menu, a 402, the lab
+python3 ops/verify_chain.py       # every hash below, re-read from chain; each refusal replayed to its error
+cd contracts && forge test        # 102 unit/fuzz/invariant tests here, 3 more against the live fork
 python3 sdk/test_client.py        # the buyer SDK against a merchant it can check
 ```
+
+`ops/smoke.py --buy` adds a real settlement; it needs a funded session key from `.env.example`.
