@@ -8,13 +8,13 @@ published resource at exactly its published price.
 
 **Live, on chain 44005.** <https://tab402.amerb.com> · tab
 [`0x5fC5…e6Ff`](https://explorer-test.qday.info/address/0x5fC5AD048bB091A8Ba25110791a78D5Fb30ce6Ff) ·
-demo video 2:57 <https://tab402.amerb.com/demo-v2.mp4> · repo
+demo video 3:43 <https://tab402.amerb.com/demo-v3.mp4> · repo
 <https://github.com/hhddyhiid/tab402>
 
 | criterion | what to look at | where |
 |---|---|---|
 | **UX / presentation** | a page that asks the live contract nine questions (no wallet, no gas, no test tokens) and pairs each answer with a mined transaction; a price-list panel read from the tab; a delegation tree with live budget bars | <https://tab402.amerb.com/#lab-heading> · `web/` |
-| **Demo & verifiable on-chain activity** | 15 settled charges on the live tab (3.002 tUSD8 gross, 0.0901 fee) and 9 mined `status 0` refusals, every one linked to the explorer; any hash can be re-read with `ops/verify_chain.py` (stdlib only) or `/api/verify`, and a refusal can be replayed and decoded to the contract's own error | `evidence/PROOF.md` · `evidence/V3_RUN.md` |
+| **Demo & verifiable on-chain activity** | 15 settled charges at `PROOF.md`'s block-4,947,875 snapshot (3.002 tUSD8 gross, 0.0901 fee; three more since the demo take, and `/api/export` is the running total) and 9 mined `status 0` refusals, every one linked to the explorer; any hash can be re-read with `ops/verify_chain.py` (stdlib only) or `/api/verify`, and a refusal can be replayed and decoded to the contract's own error | `evidence/PROOF.md` · `evidence/V3_RUN.md` |
 | **Documentation** | README (architecture, security table, economics, what changed and why), `docs/ARCHITECTURE.md`, `docs/AUDIT_REPORT.md`, `TEST_REPORT.md` (every test named) | `README.md` · `docs/` |
 | **Innovation** | (1) a budget tree enforced at settlement: a child's charge is checked against every ancestor; (2) **an on-chain price list**: the resource key and the exact amount are contract state, so a merchant cannot quote one price and settle another; (3) a 3% facilitator fee split inside the same transfer | `contracts/src/SpendTab.sol` · `testChargeAboveThePublishedPriceIsRefused` · [§1a](README.md#1a-the-price-list-is-on-chain--and-so-is-the-resource) |
 | **Technical quality & integration** | EIP-712 charges, ERC-1271 keys, an ERC-8004 identity adapter, on-chain receipts; a buyer SDK (3 lines) and a merchant SDK (10 lines, live at `/shop`); **335 tests** — 105 contract (6 invariants over a fuzzed handler, 19 for the price list) + 230 off-chain; CI green on every push; a fresh clone re-run recorded in `evidence/REPRODUCE.md` | `TEST_REPORT.md` · `.github/workflows/ci.yml` |

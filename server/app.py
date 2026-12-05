@@ -2208,7 +2208,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._file(WEB / "app.js", "text/javascript; charset=utf-8")
         if path == "/static/style.css":
             return self._file(WEB / "style.css", "text/css; charset=utf-8")
-        if path in ("/demo.mp4", "/static/demo.mp4", "/demo-v2.mp4"):
+        if path in ("/demo-v3.mp4", "/demo.mp4", "/static/demo.mp4"):
+            # the current cut: the 2:57 tour with the one-take live payment in front of it
+            return self._media(WEB / "demo-v3.mp4", "video/mp4")
+        if path == "/demo-v2.mp4":
+            # the previous cut, kept because the 2–4 December updates on the submission page link it
             return self._media(WEB / "demo.mp4", "video/mp4")
         if path == "/healthz":
             return self._json(200, {"ok": True, "chainId": CHAIN.w3.eth.chain_id if CHAIN else None,

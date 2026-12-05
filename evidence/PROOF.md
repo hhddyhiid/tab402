@@ -46,6 +46,14 @@ It prints block, status and gas for every transaction this repository cites, and
 
 Each of these emits `Charged` and `FeePaid`; the fee column is read from the `FeePaid` event of the same transaction, so merchant net + fee = gross holds per charge, not just in aggregate.
 
+> **After this snapshot** the demo was recorded, which settled three more 0.001 tUSD8 charges on
+> session #3 — blocks 4,950,182, 4,950,906 and 4,951,060 (`0xac3168…3202`, `0xcf1e63…8b71`,
+> `0x04f9f6…00a2`). Each emits `Charged` with memo `0xcd56…8893`, the same bytes as
+> `keccak256("/shop/quote")`; the take itself is `0x04f9f6…00a2`, and
+> `python3 ops/verify_chain.py --tx 0x04f9f6… --memo 0xcd56… --text` prints it.
+> `GET /api/export` on the live tab is the running total; the tables above stay the block-4,947,875
+> snapshot they say they are.
+
 ## Refusals on the live tab — 9 mined `status 0` transactions, replayed to the error
 
 | block | transaction | what was attempted | the contract raised |

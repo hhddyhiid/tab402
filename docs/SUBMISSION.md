@@ -13,7 +13,7 @@ Everything the challenge asks for is in this repository and live on chain 44005.
 | Aevum blockchain integration evidence | **done on chain** | factory `0xf912a44d8A765C4136B0bE2547FA6fB1f345A3f3`, tab `0x5fC5AD048bB091A8Ba25110791a78D5Fb30ce6Ff`, registry `0xacB563f05BBC2caE4D237a9027eA75CEed96EF24`; 6 `Charged` + 6 `FeePaid` settlements, 5 mined refusals in `evidence/V3_RUN.md` (price mismatch, unpublished resource, over-cap, tightened cap, revoked ancestor), plus 3 more for the unregistered payee, the unissued session and the sibling overdraw — all in README §1, §1a, §1b and `evidence/v3-run.json` |
 | Live deployment / working demo | **live** | <https://tab402.amerb.com> — dashboard and the 402 merchant API against the funded tab; `Dockerfile` packages the same server |
 | Project documentation | done | `README.md`, `docs/ARCHITECTURE.md`, `docs/AUDIT_REPORT.md`, `TEST_REPORT.md`, `sdk/README.md` |
-| Video pitch and demo (required field) | **recorded** (2:57, 1080p, captioned, no narration) | <https://tab402.amerb.com/demo.mp4> (also [`docs/tab402-demo.mp4`](tab402-demo.mp4)), script in `docs/DEMO_SCRIPT.md` |
+| Video pitch and demo (required field) | **recorded** (3:43, 1080p, captioned, no narration) | <https://tab402.amerb.com/demo-v3.mp4> (also [`docs/tab402-demo.mp4`](tab402-demo.mp4)), script in `docs/DEMO_SCRIPT.md` |
 | No malicious code | n/a | — |
 
 ## 2. Fields to paste into DoraHacks
@@ -39,10 +39,10 @@ facilitator fee, Solidity, QDay, Aevum, developer SDK
 **Track / category:** Payments & agentic commerce (as offered by the host)
 
 **Links to fill in:** repository `https://github.com/hhddyhiid/tab402` · live demo
-`https://tab402.amerb.com` · video `https://tab402.amerb.com/demo.mp4` (or upload
+`https://tab402.amerb.com` · video `https://tab402.amerb.com/demo-v3.mp4` (or upload
 `docs/tab402-demo.mp4` itself).
 
-## 3. The demo video (2:57)
+## 3. The demo video (3:43)
 
 | Time | What it shows |
 |---|---|

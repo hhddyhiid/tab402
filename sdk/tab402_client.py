@@ -131,7 +131,8 @@ class Receipt:
             session_id=int(payload.get("sessionId", 0) or 0),
             explorer=str(payload.get("explorer", "")),
             fee=str(payload.get("fee", "0")),
-            merchant_amount=str(payload.get("merchantAmount", "")),
+            # the merchant SDK names the split `merchantNet`; accept either spelling
+            merchant_amount=str(payload.get("merchantAmount") or payload.get("merchantNet") or ""),
         )
 
 
