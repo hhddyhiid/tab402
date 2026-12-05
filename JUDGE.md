@@ -24,7 +24,8 @@ demo video 2:57 <https://tab402.amerb.com/demo-v2.mp4> · repo
 **The honest limits.** Everything is on a testnet; nobody pays real money through it yet. The
 contract verifies *who* was paid, *how much* and *for which resource key* — it cannot see whether the
 merchant delivered good data. The payee registry on this deployment is the operator-curated
-`PayeeRegistry`, not a decentralised ERC-8004 registry (the adapter ships and is tested).
+`PayeeRegistry`, not a decentralised ERC-8004 registry (the adapter ships and is tested). Depth is
+capped at 4, where a settlement measures 237k gas for a 0.20 tUSD8 charge (`evidence/DEPTH_GAS.md`).
 
 **Four commands prove it without trusting me.**
 

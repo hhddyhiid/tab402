@@ -472,7 +472,11 @@ settlement time, checking and debiting **every** level. So:
 * revoking a session is one flag and constant gas; descendants are refused at charge time because
   their chain contains an inactive session, and `status(id)` says which one;
 * a delegated key under a revoked or expired ancestor cannot open new sessions;
-* depth is capped at 4 (`MAX_DEPTH`); the initial allowlist is capped at 32 entries.
+* depth is capped at 4 (`MAX_DEPTH`); the initial allowlist is capped at 32 entries;
+* that walk is linear and cheap: a settlement costs 159k gas at depth 1 and 237k at depth 4 — about
+  **27.5k per extra ancestor**, measured by `forge script script/GasByDepth.s.sol` and tabulated in
+  [`evidence/DEPTH_GAS.md`](evidence/DEPTH_GAS.md). At a 1 gwei base fee the deepest allowed charge
+  is 0.000237 tQDAY against a 0.20 tUSD8 payment, paid by the merchant's relayer, not the agent.
 
 ## 4. Security model
 
