@@ -89,5 +89,5 @@ the EIP-712 shape a wallet needs.
 **2:56 — verify without trusting the merchant (10 s).** `/api/verify?tx=…` re-reads the receipt, the
 `Charged` and the `FeePaid` events from chain.
 
-**3:33 — closing card (10 s).** 335 tests (105 contract + 230 off-chain), the live URLs, the on-chain price list, the 97/3
+**3:39 — closing card (10 s).** 335 tests (105 contract + 230 off-chain), the live URLs, the on-chain price list, the 97/3
 split.
