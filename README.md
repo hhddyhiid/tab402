@@ -106,7 +106,11 @@ Five charges settled on chain: **1.001 tUSD8 gross** left the tab — **0.970970
 | agent A pays 0.10 for `/api/v1/not-on-the-menu`, a path with no price | `ResourceNotPriced(0x9fc0…7720, …)` | [`0x3c9f4930…461e9e94ba`](https://explorer-test.qday.info/tx/0x3c9f4930d7708ec4034e7433db4167f4d926aca7fd59522caec8ea461e9e94ba) |
 | agent B offers 0.35 for the 0.25 resource | `PriceMismatch(…)` — the price gate runs before the caps | [`0xaeb38ec7…0720ab5191`](https://explorer-test.qday.info/tx/0xaeb38ec704b18f70c318f621e2d121be8dedfada9a98212d2aac490720ab5191) |
 | agent B buys at the published price after its cap was cut to 0.05 | `PerChargeCapExceeded(2, 200000, 50000)` | [`0x07a6c9a0…a60520b11f9`](https://explorer-test.qday.info/tx/0x07a6c9a0c8af9405ca2bad2395bcc91f9bd552d254c9126a216baa60520b11f9) |
-| agent B buys after the owner revoked the root | `SessionInactive(1)` | [`0x864e79aa…b0c8e8d1177`](https://explorer-test.qday.info/tx/0x864e79aab18cd911af7f0fd7d9dd7f495ff2c932b19f5c712ad45b0c8e8d1177) |
+| agent B buys after the owner revoked the root | `PerChargeCapExceeded(2, 200000, 50000)` — the cap that was cut a moment earlier is checked at B before the ancestor's inactive flag; the revocation cascade itself is the `SessionInactive(5)` refusal further down | [`0x864e79aa…b0c8e8d1177`](https://explorer-test.qday.info/tx/0x864e79aab18cd911af7f0fd7d9dd7f495ff2c932b19f5c712ad45b0c8e8d1177) |
+
+Full machine-readable evidence: [`evidence/PROOF.md`](evidence/PROOF.md) — every hash above (and every
+settlement on the tab) with its block, status and the error the contract raised on replay, re-checkable
+with one command: `python3 ops/verify_chain.py` (standard library only, no key).
 
 Full machine-readable evidence: [`evidence/testnet-run.json`](evidence/testnet-run.json) ·
 readable log: [`evidence/ONCHAIN_RUN.md`](evidence/ONCHAIN_RUN.md) ·
@@ -613,7 +617,7 @@ its own terms, and the operator paid it through the buyer SDK —
 0.001 tUSD8, session #15, memo `keccak("/shop/quote")`. A merchant two files away from its first
 settlement.
 `sdk/test_merchant.py` runs the middleware behind a real WSGI server and pays it with the real
-client: **33 tests**, no chain needed (that is the one piece a merchant already has). See
+client: **42 tests**, no chain needed (that is the one piece a merchant already has). See
 [`sdk/README.md`](sdk/README.md#merchant-side).
 
 ### Docker
@@ -755,7 +759,7 @@ test with them), so the suite is not passing vacuously. `make test` runs them in
 | Criterion | Where it shows |
 |---|---|
 | 1. UX and presentation | an **"ask the contract" lab** that needs no wallet at all: the page asks the live contract about six current refusals and pairs each with a mined transaction — including the tree one, two siblings overdrawing their parent; a three-step "try it as the agent" tour that gives the visitor's own wallet a real session and watches the contract refuse an overspend; a dashboard with budget bars and plain-language refusals; a receipt that states gross, fee and merchant net; a payee-registry lookup a visitor can run; the agent log shows every step of a payment |
-| 2. Demo and verifiable on-chain activity | the lab's verdicts are re-asked from chain on every visit, so the demo cannot drift from the deployment; 5 settled charges (1.001 tUSD8 gross, 0.030030 fee) plus the menu, deployment, tighten, revoke and withdraw in the main run; 8 **mined refusals** (price mismatch, unpublished resource, two over-cap spends, revoked ancestor, unregistered payee, unissued session, and the sibling overdraw named on the parent); every hash links to the explorer; `/api/verify` re-reads the receipt, the `Charged` and the `FeePaid` events from chain |
+| 2. Demo and verifiable on-chain activity | the lab's verdicts are re-asked from chain on every visit, so the demo cannot drift from the deployment; 5 settled charges in the main run (1.001 tUSD8 gross, 0.030030 fee) and 15 on the live tab as a whole (3.002 gross, 0.0901 fee), plus the menu, deployment, tighten, revoke and withdraw steps; 9 **mined refusals** (price mismatch, unpublished resource, two over-cap spends, a revoked ancestor, an unregistered payee, an unissued session, a parent's window cap, and the sibling overdraw named on the parent); every hash links to the explorer; `ops/verify_chain.py` re-reads every receipt and replays each refusal to the error the contract raised, and `/api/verify` does the same over HTTP |
 | 3. Documentation | this README, `docs/ARCHITECTURE.md` (sequence + state machine + failure table), `docs/AUDIT_REPORT.md`, `docs/DEMO_SCRIPT.md`, `docs/SUBMISSION.md`, the env-var table in §5 and `ops/verify_create2.py` (source ↔ deployment check) |
 | 4. Innovation | spending *mandates* with hierarchical delegation (an agent sub-contracts part of its budget, bounded by the parent at settlement time); **a price list that is contract state**, so the resource and the exact amount are enforced on chain rather than asserted by the merchant; an identity-verified payee set; and a facilitator fee split inside the settlement — not a plain checkout template. A ten-line merchant SDK turns an ordinary API into a paid resource |
 | 5. Technical quality and platform integration | Solidity 0.8.24 for Aevum's Shanghai EVM, real tUSD8 (6 dp), EIP-712, ERC-1271, an ERC-8004 identity adapter, on-chain receipts and an on-chain menu, merchant relayer so the agent needs no gas, 105 contract tests (six of them invariants over a fuzzed handler) plus 230 off-chain tests (335 in total), and a CI workflow that runs all of them |

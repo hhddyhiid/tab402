@@ -54,7 +54,7 @@ Four settlements moved **1.001 tUSD8** gross — 0.97097 to the merchant and 0.0
 | pay for a resource with no menu entry | status 0 | [0x3c9f4930d7…](https://explorer-test.qday.info/tx/0x3c9f4930d7708ec4034e7433db4167f4d926aca7fd59522caec8ea461e9e94ba) |
 | the sub-agent offers 0.35 for a 0.25 resource | status 0 | [0xaeb38ec704…](https://explorer-test.qday.info/tx/0xaeb38ec704b18f70c318f621e2d121be8dedfada9a98212d2aac490720ab5191) |
 | the sub-agent pays 0.20 after its cap was cut to 0.05 | status 0 | [0x07a6c9a0c8…](https://explorer-test.qday.info/tx/0x07a6c9a0c8af9405ca2bad2395bcc91f9bd552d254c9126a216baa60520b11f9) |
-| the sub-agent pays after the root was revoked | status 0 | [0x864e79aab1…](https://explorer-test.qday.info/tx/0x864e79aab18cd911af7f0fd7d9dd7f495ff2c932b19f5c712ad45b0c8e8d1177) |
+| the sub-agent pays 0.20 with its per-charge cap cut to 0.05 minutes earlier (the root had just been revoked too; the cap is checked at the child first) | status 0, `PerChargeCapExceeded(2, 200000, 50000)` | [0x864e79aab1…](https://explorer-test.qday.info/tx/0x864e79aab18cd911af7f0fd7d9dd7f495ff2c932b19f5c712ad45b0c8e8d1177) |
 
 The transaction calldata carries the signature, so the refusal is the contract's own
 `PriceMismatch` / `ResourceNotPriced` / `PerChargeCapExceeded` / `SessionInactive`, not a
@@ -76,7 +76,7 @@ merchant telling you no. `GET /api/verify?tx=…` decodes any of them.
 | judging sub-session (agent B, 28 days) | session #4 | `0x970c87e1e1e972a073a5f2cf4df05e4ad06be4f2d5d7de2816c0d4509eec67f1` |
 | a short-lived pair, revoked to show the cascade | #5 → #6 | `0x4558898b…`, `0x583e9243…`, `0xf0843801…` (revoke) |
 | a team lead with two workers, for the tree proof | #7 → 8, 9 | `0xe6d01723…` opens it; two settlements `0x7ef713b9…` (0.20) and `0xa1e521d8…` (0.25) |
-| the parent names itself when the third buy would overdraw it | — | `0x10667ea8e53f57d7a2511068cc03173fb389504b08e37c4354b8d4e3605aef56` (status 0) |
+| the parent names itself when the third buy exceeds its **window** budget | status 0, `WindowCapExceeded(7, 200000, …)` | [0x10667ea8e5…](https://explorer-test.qday.info/tx/0x10667ea8e53f57d7a2511068cc03173fb389504b08e37c4354b8d4e3605aef56) |
 | an unregistered payee is refused | — | `0xb90c52e2df961acc9dc7886cf8e8cbd5effdb08a56e35def22ccd2b919740120` (status 0) |
 | a session id that was never issued | — | `0x689ee09dded2a184b7ae6819ffe4154e791832ce32d3b4f40b5c1e69613b8fcc` (status 0) |
 | a sub-agent under the revoked parent, with its whole budget intact | session #6 | `0xa36ce5be468268f57af49aa9004b158f8c8549058559e62eadc221b32a9cd2d0` (status 0, `SessionInactive(5)`) |
