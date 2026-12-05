@@ -450,6 +450,8 @@
     renderMenu(state);
     renderSessions(state);
     renderResources(state);
+    const buyTab = $("buy-tab");
+    if (buyTab && state.tab) buyTab.textContent = String(state.tab);
     renderReceipts(state);
     renderTry();
     const owner = $("owner-section");

@@ -53,7 +53,8 @@ Ran 5 test suites in 5.11s (7.82s CPU time): 102 tests passed, 0 failed, 0 skipp
 
 The three fork tests against live Aevum state are excluded here because they need the public RPC;
 CI runs them in a separate, non-blocking job (`.github/workflows/ci.yml`), so a testnet outage
-cannot paint the repository red.
+cannot paint the repository red. That is the whole difference between the 102 here and the 105 the
+README quotes: 102 + 3 fork tests = 105 contract tests, 105 + 230 off-chain = 335.
 
 ## `python3 -m pytest …` / `python3 sdk/test_client.py` — the off-chain suites
 

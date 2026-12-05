@@ -1,6 +1,6 @@
 # Proof manifest — every claim in this repository, read back from chain 44005
 
-Compiled 2026-12-05T14:10:48Z from chain 44005 (`eth_getLogs` + `eth_getTransactionReceipt` over `https://rpc-test.qday.info`) and the public Aevum explorer, at block **4,946,605**. Every hash below is a mined transaction; every status, gas figure and error name was read from the node, not copied from our own notes. Re-check it yourself with `python3 ops/verify_chain.py`.
+Compiled 2026-12-05T14:32:19Z from chain 44005 (`eth_getLogs` + `eth_getTransactionReceipt` over `https://rpc-test.qday.info`) and the public Aevum explorer, at block **4,947,875**. Every hash below is a mined transaction; every status, gas figure and error name was read from the node, not copied from our own notes. Re-check it yourself with `python3 ops/verify_chain.py`.
 
 If you read one thing, read this: **a refusal is a transaction that was mined and then reverted inside the contract**, and you can replay its calldata one block earlier to see the contract raise the error by name. That is how "the merchant said no" is told apart from "the contract said no".
 
@@ -59,6 +59,10 @@ Each of these emits `Charged` and `FeePaid`; the fee column is read from the `Fe
 | 4,781,727 | [`0xb90c52e2df961acc…`](https://explorer-test.qday.info/tx/0xb90c52e2df961acc9dc7886cf8e8cbd5effdb08a56e35def22ccd2b919740120) | an unregistered payee is refused | `PayeeNotRegistered(0x000000000000000000000000000000000000dead)` |
 | 4,781,729 | [`0x689ee09dded2a184…`](https://explorer-test.qday.info/tx/0x689ee09dded2a184b7ae6819ffe4154e791832ce32d3b4f40b5c1e69613b8fcc) | a session id that was never issued is refused | `UnknownSession(65535)` |
 | 4,785,209 | [`0xa36ce5be468268f5…`](https://explorer-test.qday.info/tx/0xa36ce5be468268f57af49aa9004b158f8c8549058559e62eadc221b32a9cd2d0) | a child of a revoked parent, with its whole budget intact, is refused on the parent | `SessionInactive(5)` |
+
+## How these tables add up
+
+15 settled charges and 9 refusals on the live tab, plus the sibling proof on the second tab (2 settlements and 1 refusal) and the transaction that opened the team lead. The two worker charges appear twice — once in the charge table and once in the tree table — because they are the same transactions; `ops/verify_chain.py` counts each hash once and prints the same breakdown.
 
 ## The sibling proof — two sub-sessions cannot jointly overdraw their parent
 

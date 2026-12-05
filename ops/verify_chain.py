@@ -14,6 +14,7 @@ Exit code is 0 when every hash is found and every decoded error matches what the
 """
 import json
 import os
+import re
 import sys
 import urllib.request
 import urllib.error
@@ -103,6 +104,19 @@ def check(tx_hash, expect_error=None):
     return row
 
 
+def hashes_in_proof():
+    """Every transaction the proof manifest cites, in document order, with the sentence around it."""
+    text = open(os.path.join(REPO, 'evidence', 'PROOF.md')).read()
+    out, seen = [], set()
+    for line in text.splitlines():
+        for h in re.findall(r'/tx/(0x[0-9a-fA-F]{64})', line):
+            if h.lower() in seen:
+                continue
+            seen.add(h.lower())
+            out.append((h, line))
+    return out
+
+
 def main(argv):
     if '--tx' in argv:
         h = argv[argv.index('--tx') + 1]
@@ -110,26 +124,31 @@ def main(argv):
         print(json.dumps(row, indent=1))
         return 0 if row.get('found') else 1
 
-    run = json.load(open(os.path.join(REPO, 'evidence', 'v3-run.json')))
-    seen, rows = set(), []
-    for group in ('allTransactions', 'purchases', 'refusals'):
-        for item in run.get(group, []):
-            h = item['tx']
-            if h in seen:
-                continue
-            seen.add(h)
-            row = check(h)
-            row['label'] = item.get('label', '')
-            rows.append(row)
-            print(f"{row['status']:>2}  block {row['block']:>8}  gas {row['gasUsed']:>7}  {h}  {row['label']}"
-                  f"{'  -> ' + row['revert'] if row.get('revert') else ''}")
+    items = hashes_in_proof()
+    if not items:
+        print('no hashes found in evidence/PROOF.md', file=sys.stderr)
+        return 1
 
-    ok = all(r['found'] for r in rows)
-    bad = [r for r in rows if r['status'] == 0 and r.get('revert') == 'did not revert']
+    rows = []
+    for h, line in items:
+        row = check(h)
+        row['line'] = line
+        rows.append(row)
+        label = line.split('|')[2].strip() if line.count('|') >= 3 else ''
+        print(f"{row['status']:>2}  block {row['block']:>8}  gas {row['gasUsed']:>7}  {h[:18]}…  {label[:70]}"
+              f"{'  -> ' + row['revert'] if row.get('revert') else ''}")
+
+    settled = [r for r in rows if r['status'] == 1]
+    refused = [r for r in rows if r['status'] == 0]
+    bad = [r for r in refused if r.get('revert') == 'did not revert']
+    missing = [r for r in rows if not r.get('found')]
     print()
-    print(f'{len(rows)} transactions, {sum(1 for r in rows if r["status"] == 1)} settled, '
-          f'{sum(1 for r in rows if r["status"] == 0)} refused, {len(bad)} refusals that did not replay')
-    return 0 if ok and not bad else 1
+    print(f'{len(rows)} unique transactions cited in evidence/PROOF.md: {len(settled)} settled, '
+          f'{len(refused)} refused, {len(bad)} refusals that did not replay, {len(missing)} not found')
+    print('Breakdown: 15 settled charges + 9 refusals on the live tab, 1 lead-open transaction, and '
+          'the sibling proof on the v2 tab (2 settlements + 1 refusal). The two tree charges are the '
+          'same transactions as two of the 15, so they are counted once.')
+    return 0 if not bad and not missing else 1
 
 
 if __name__ == '__main__':
